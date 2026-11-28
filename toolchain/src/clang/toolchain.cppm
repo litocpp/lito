@@ -2117,7 +2117,7 @@ private:
         auto command = Vec<String>::make();
         auto context = append_compile_context(command, compile_context, true);
         if (context.is_err()) return Err(rstd::move(context).unwrap_err());
-        if (language != toolchain::PreprocessorLanguage::C && preprocessor_plugin_.is_some()) {
+        if (compile_context.allows_build_plugin() && preprocessor_plugin_.is_some()) {
             rstd_try(append_plugin_arguments(command, *preprocessor_plugin_));
         }
         ++toolchain_statistics_.preprocessor_environment_queries;
@@ -2220,7 +2220,9 @@ private:
             cpp_options.abi.standard_library, compile_target_.info);
         if (! stdlib_option.is_empty()) toolchain::command::push_option(command, stdlib_option);
         append_typed_options(command, cpp_options, compile_target_.info, true);
-        if (preprocessor_plugin_.is_some()) {
+        const auto load_build_plugin =
+            context.allows_build_plugin() && preprocessor_plugin_.is_some();
+        if (load_build_plugin) {
             rstd_try(append_plugin_arguments(command, *preprocessor_plugin_));
         }
         auto key = argument_identity("lito-clang-builtin-context-v4"_str, command);
@@ -2235,7 +2237,7 @@ private:
                                   compiler_identity_.modified_seconds,
                                   compiler_identity_.modified_nanoseconds)
                          .as_str());
-        if (preprocessor_plugin_.is_some()) {
+        if (load_build_plugin) {
             key.push_ascii('\n');
             key.push_str(preprocessor_plugin_->identity.as_str());
         }

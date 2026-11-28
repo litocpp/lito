@@ -96,14 +96,20 @@ struct CompileContext {
     LanguageCompileContext        language;
     Option<CSourceCompileContext> c_source;
     Vec<String>                   external_identities;
+    bool                          accepts_build_plugin { true };
+
+    auto allows_build_plugin() const noexcept -> bool {
+        return accepts_build_plugin && language.is_Cpp();
+    }
 
     auto clone() const -> CompileContext {
         return CompileContext {
-            .id                  = id.clone(),
-            .scan_id             = scan_id.clone(),
-            .language            = as<Clone>(language).clone(),
-            .c_source            = as<Clone>(c_source).clone(),
-            .external_identities = as<Clone>(external_identities).clone(),
+            .id                   = id.clone(),
+            .scan_id              = scan_id.clone(),
+            .language             = as<Clone>(language).clone(),
+            .c_source             = as<Clone>(c_source).clone(),
+            .external_identities  = as<Clone>(external_identities).clone(),
+            .accepts_build_plugin = accepts_build_plugin,
         };
     }
 };

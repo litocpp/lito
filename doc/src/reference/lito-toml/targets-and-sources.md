@@ -86,11 +86,11 @@ safety = true
 ```
 
 Use `-c build.safety=true` or `-c build.safety=false` to override the setting for one
-invocation. Lito runs the checker on workspace C++ targets, including sources without any
-annotations. For external packages compiled by Lito, the plugin registers `[[unsafe]]` so
-function annotations survive in BMI files. External CMake projects use their own build settings.
-Safety checks require a Clang SDK matching the compiler, and Lito builds and caches its bundled
-host plugin on demand.
+invocation. Lito runs the checker on the C++ targets it compiles, including dependencies and
+sources without annotations. Compiler extensions, targets built only for them, and
+compiler-provided standard library modules are exempt. External CMake projects use their own
+build settings. Safety checks require a Clang SDK matching the compiler, and Lito builds and
+caches its bundled host plugin on demand.
 
 The checker diagnoses raw-pointer operations and calls to unsafe functions. An unsafe function
 declaration imposes a requirement on its callers, and its body still needs explicit unsafe blocks.

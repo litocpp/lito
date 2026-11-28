@@ -244,9 +244,9 @@ safety = true
 ```
 
 Use `lito build -c build.safety=true` to enable checks for one invocation or
-`lito build -c build.safety=false` to override a project setting. Lito checks workspace C++
-sources and preserves unsafe annotations in its external C++ dependencies. The selected Clang
-compiler needs a matching SDK to load the plugin.
+`lito build -c build.safety=false` to override a project setting. Lito checks the C++ targets it
+compiles, including dependencies. Compiler extensions and targets built only for them are exempt.
+The selected Clang compiler needs a matching SDK to load the checker.
 
 ## `[lock]`
 

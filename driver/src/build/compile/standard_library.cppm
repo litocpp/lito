@@ -148,8 +148,9 @@ auto prepare_standard_library_modules(PreparedBuildUnits&      prepared,
             return Err(rstd::into<BuildError>(cpp::StandardLibraryError::MissingProvider(
                 catalog.manifest.clone(), request.logical_name.clone())));
         }
-        auto  context     = request.context->clone();
-        auto& cpp_context = context.language.as_Cpp();
+        auto context                 = request.context->clone();
+        context.accepts_build_plugin = false;
+        auto& cpp_context            = context.language.as_Cpp();
         for (const auto& include : (*entry)->system_include_directories) {
             append_unique_system_include(cpp_context.options, include.as_path());
         }

@@ -426,6 +426,7 @@ auto scan_context_id(const CompileContext& context) -> String {
     result.push_ascii('\n');
     result.push_str(cpp_scan_identity(cpp.options).as_str());
     result.push_str(cpp_public_requirements_identity(cpp.public_requirements).as_str());
+    if (! context.accepts_build_plugin) result.push_str("build-plugin:disabled\n"_str);
     for (const auto& identity : context.external_identities) {
         result.push_str(
             rstd::format("external:{}:{}\n", identity.len(), identity.as_str()).as_str());
@@ -471,6 +472,7 @@ auto attachment_context(const CompileContext&   library,
     result_cpp.public_requirements = merge_cpp_public_requirements(
         rstd::move(result_cpp.public_requirements), consumer_cpp.public_requirements);
     append_unique(result.external_identities, consumer.external_identities);
+    result.accepts_build_plugin = consumer.accepts_build_plugin;
     result.id      = rstd::format("lito-attachment-context-v1\nconsumer:{}\nlibrary:{}\n{}",
                                   target_text(attachment.consumer_target).as_str(),
                                   target_text(attachment.library_target).as_str(),
@@ -1142,8 +1144,10 @@ auto resolve_native_targets(const PackageMetadata& package, SourceTargetSelectio
     for (auto target : target_order) {
         const auto& spec             = package.targets[target];
         const auto& selected_profile = package.profiles[profile];
-        auto        context          = CompileContext {};
-        const auto& exported_usage   = *public_usage[target];
+        auto        context          = CompileContext {
+            .accepts_build_plugin = ! compiler_extensions[target] || ordinary_targets[target],
+        };
+        const auto& exported_usage = *public_usage[target];
         if (spec.language == lito::manifest::PackageLanguage::C) {
             if (! exported_usage.arguments.is_C()) {
                 return Err(lito::package::PackageError::Message(

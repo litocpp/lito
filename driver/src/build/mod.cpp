@@ -759,7 +759,7 @@ auto build_with_environment_impl(const BuildRequest&                       reque
     auto safety_plugin      = Option<ResolvedCompilerPluginUsage> {};
     if (project.configuration.global_options.safety &&
         native_target_plan.target_order.iter().any([&](auto target) {
-            return native_target_plan.contexts[*target].language.is_Cpp();
+            return native_target_plan.contexts[*target].allows_build_plugin();
         })) {
         auto resolved_safety = stage_timing.measure(BuildStage::Plugin, [&] {
             return resolve_safety_plugin(
@@ -769,10 +769,7 @@ auto build_with_environment_impl(const BuildRequest&                       reque
         safety_plugin = Some(rstd::move(resolved_safety).unwrap());
         toolchain.set_preprocessor_plugin(*safety_plugin);
     }
-    const auto safety = SafetyCompilePolicy {
-        .plugin = safety_plugin.is_some() ? rstd::addressof(*safety_plugin) : nullptr,
-        .roots  = project.project_roots.as_slice(),
-    };
+    const auto* safety = safety_plugin.is_some() ? rstd::addressof(*safety_plugin) : nullptr;
     auto compiler_plugin_sdk =
         prepare_compiler_plugin_sdk(metadata, native_target_plan, toolchain, process_environment);
     if (compiler_plugin_sdk.is_err()) {
