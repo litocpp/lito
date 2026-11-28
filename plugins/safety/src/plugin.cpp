@@ -80,12 +80,25 @@ private:
     }
 };
 
-template<bool Borrowed>
-class BorrowAttribute final : public clang::ParsedAttrInfo {
-    static constexpr auto name = Borrowed ? borrowed_annotation : not_invalidating_annotation;
+enum class Marker
+{
+    Borrowed,
+    NotInvalidating,
+    Owner,
+    Consumes
+};
+
+template<Marker Kind>
+class MarkerAttribute final : public clang::ParsedAttrInfo {
+    static constexpr auto name = [] {
+        if constexpr (Kind == Marker::Borrowed) return borrowed_annotation;
+        if constexpr (Kind == Marker::NotInvalidating) return not_invalidating_annotation;
+        if constexpr (Kind == Marker::Owner) return owner_annotation;
+        return consumes_annotation;
+    }();
 
 public:
-    BorrowAttribute() {
+    MarkerAttribute() {
         static constexpr Spelling spellings[] = { { clang::ParsedAttr::AS_CXX11, name } };
         Spellings                             = spellings;
     }
@@ -93,23 +106,36 @@ public:
     auto diagAppertainsToDecl(clang::Sema&             sema,
                               const clang::ParsedAttr& attribute,
                               const clang::Decl*       declaration) const -> bool override {
-        if constexpr (Borrowed) {
+        if constexpr (Kind == Marker::Borrowed || Kind == Marker::Owner) {
             if (llvm::isa<clang::CXXRecordDecl>(declaration)) return true;
             attribute_diagnostic(
-                sema, attribute.getLoc(), "'safety::borrowed' applies to class types");
+                sema, attribute.getLoc(), std::format("'{}' applies to class types", name));
         } else {
             if (const auto* parameter = llvm::dyn_cast<clang::ParmVarDecl>(declaration)) {
                 auto type = parameter->getType();
-                if (type->isReferenceType() || type->isPointerType()) return true;
+                if constexpr (Kind == Marker::Consumes) {
+                    if (type->isReferenceType() && ! type.getNonReferenceType().isConstQualified())
+                        return true;
+                } else {
+                    if (type->isReferenceType() || type->isPointerType()) return true;
+                }
             }
             if (const auto* method = llvm::dyn_cast<clang::CXXMethodDecl>(declaration);
                 method != nullptr && method->isImplicitObjectMemberFunction() &&
-                ! llvm::isa<clang::CXXConstructorDecl, clang::CXXDestructorDecl>(method))
+                ! llvm::isa<clang::CXXConstructorDecl, clang::CXXDestructorDecl>(method) &&
+                (Kind != Marker::Consumes || ! method->isConst()))
                 return true;
-            attribute_diagnostic(sema,
-                                 attribute.getLoc(),
-                                 "'safety::not_invalidating' applies to an implicit-object method "
-                                 "or a pointer or reference parameter");
+            if constexpr (Kind == Marker::Consumes) {
+                attribute_diagnostic(sema,
+                                     attribute.getLoc(),
+                                     "'safety::consumes' applies to a non-const implicit-object "
+                                     "method or a writable reference parameter");
+            } else {
+                attribute_diagnostic(sema,
+                                     attribute.getLoc(),
+                                     "'safety::not_invalidating' applies to an implicit-object "
+                                     "method or a pointer or reference parameter");
+            }
         }
         return false;
     }
@@ -118,10 +144,8 @@ public:
                              clang::Decl*             declaration,
                              const clang::ParsedAttr& attribute) const -> AttrHandling override {
         if (attribute.getNumArgs() != 0) {
-            attribute_diagnostic(sema,
-                                 attribute.getLoc(),
-                                 Borrowed ? "'safety::borrowed' accepts no arguments"
-                                          : "'safety::not_invalidating' accepts no arguments");
+            attribute_diagnostic(
+                sema, attribute.getLoc(), std::format("'{}' accepts no arguments", name));
             return AttributeNotApplied;
         }
         declaration->addAttr(
@@ -159,9 +183,17 @@ public:
 
 static clang::ParsedAttrInfoRegistry::Add<safety_plugin::UnsafeAttribute>
     unsafe_attribute("unsafe", "marks unsafe functions and compound statements");
-static clang::ParsedAttrInfoRegistry::Add<safety_plugin::BorrowAttribute<true>>
+static clang::ParsedAttrInfoRegistry::Add<
+    safety_plugin::MarkerAttribute<safety_plugin::Marker::Borrowed>>
     borrowed_attribute("safety::borrowed", "marks a non-owning borrow type");
-static clang::ParsedAttrInfoRegistry::Add<safety_plugin::BorrowAttribute<false>>
+static clang::ParsedAttrInfoRegistry::Add<
+    safety_plugin::MarkerAttribute<safety_plugin::Marker::NotInvalidating>>
     not_invalidating_attribute("safety::not_invalidating", "marks a non-invalidating effect");
+static clang::ParsedAttrInfoRegistry::Add<
+    safety_plugin::MarkerAttribute<safety_plugin::Marker::Owner>>
+    owner_attribute("safety::owner", "marks a type whose move operations consume the source");
+static clang::ParsedAttrInfoRegistry::Add<
+    safety_plugin::MarkerAttribute<safety_plugin::Marker::Consumes>>
+    consumes_attribute("safety::consumes", "marks a consuming receiver or reference parameter");
 static clang::FrontendPluginRegistry::Add<safety_plugin::Plugin>
     safety_plugin_registration("safety", "checks explicit unsafe operations");

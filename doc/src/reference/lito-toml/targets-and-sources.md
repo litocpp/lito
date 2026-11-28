@@ -117,8 +117,48 @@ after possible invalidation, and a return of a view that borrows from a local ob
 Calls through a writable receiver, reference, or pointer can invalidate known borrows.
 `[[safety::not_invalidating]]` applies to a receiver or a pointer or reference parameter. The
 checker checks that contract against the modeled effects when it visits the function definition.
-The analysis covers storage invalidation. General alias analysis, exclusive borrows, ownership
-transfers, and arbitrary escapes through wrappers or callbacks are outside its current scope.
+
+`[[safety::owner]]` marks a class whose move constructor and move assignment consume their
+source. The checker tracks whole local objects and by-value parameters. It uses the constructor or
+assignment operator selected by overload resolution, including moves that initialize by-value
+arguments. A cast such as `std::move(handle)` leaves the source available until a consuming
+operation occurs. A complete assignment makes the destination available again. If any reachable
+path leaves an object moved from, a subsequent read reports a possible use after move.
+
+`[[safety::consumes]]` describes a writable reference parameter or the implicit receiver of a
+non-const method that is consumed on every normal return. Virtual functions cannot declare this
+effect. Put the attribute on the first declaration. Export that declaration to carry the contract
+through the BMI.
+Lito checks the effect in the implementation and applies it at the call site. A writable
+rvalue-reference parameter or non-const `&&`-qualified receiver without a known effect can
+leave a tracked object possibly moved from.
+
+```cpp
+class [[safety::owner]] Handle {
+public:
+    Handle();
+    Handle(Handle&&);
+    Handle& operator=(Handle&&);
+    int read() const;
+    [[safety::consumes]] Handle take() &&;
+};
+
+Handle Handle::take() && {
+    return std::move(*this);
+}
+
+int read_after_transfer() {
+    Handle handle;
+    auto next = std::move(handle).take();
+    return next.read() + handle.read(); // Error on handle.read().
+}
+```
+
+A move or consuming call is diagnosed at the transfer if a known borrow of that owner can still
+be used afterward. A borrow whose last use comes before the transfer allows the move. These
+checks preserve normal C++ destruction. The analysis covers whole local owners and recognized
+borrow origins. Moves of individual fields, general alias analysis, exclusive borrows, and
+arbitrary escapes through wrappers or callbacks are outside this scope.
 
 Bounds checks are the responsibility of the container. Raw indirect function calls require an
 unsafe block, and unsafe destructors are rejected. System-header and imported implementation

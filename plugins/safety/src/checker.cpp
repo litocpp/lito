@@ -45,6 +45,11 @@ enum class Operation : unsigned
     InvalidatedBorrow,
     EscapingBorrow,
     BorrowContract,
+    MovedOwner,
+    PossiblyMovedOwner,
+    MoveWithBorrow,
+    ConsumeContract,
+    ConsumeDeclaration,
     Dereference,
     Arrow,
     Subscript,
@@ -64,6 +69,7 @@ struct Evaluation {
     const clang::Expr*    direct_reference {};
     clang::SourceLocation use;
     bool*                 creates_borrow {};
+    bool*                 uses_owner {};
 };
 
 class Checker : public clang::RecursiveASTVisitor<Checker> {
@@ -137,6 +143,13 @@ class Checker : public clang::RecursiveASTVisitor<Checker> {
 
     auto function(clang::FunctionDecl& function) -> void {
         validate_function(function);
+        validate_consume_contract(function, [&](auto location, auto message, auto original) {
+            if (report(location, Operation::ConsumeDeclaration, message) && original.isValid())
+                compiler_.getDiagnostics().Report(
+                    original,
+                    compiler_.getDiagnostics().getCustomDiagID(clang::DiagnosticsEngine::Note,
+                                                               "first declaration is here"));
+        });
         if (function.isDependentContext() || function.getDescribedFunctionTemplate() != nullptr ||
             ! function.isThisDeclarationADefinition() ||
             ! functions_.insert(function.getCanonicalDecl()).second)
@@ -147,17 +160,23 @@ class Checker : public clang::RecursiveASTVisitor<Checker> {
                 method->getOverloadedOperator() != clang::OO_Call)
                 return;
         }
+        bool             creates_borrow = false;
+        bool             uses_owner     = false;
+        const Evaluation evaluation { .creates_borrow = &creates_borrow,
+                                      .uses_owner     = &uses_owner };
         if (auto* constructor = llvm::dyn_cast<clang::CXXConstructorDecl>(&function))
             for (const auto* initializer : constructor->inits())
                 if (! initializer->isInClassMemberInitializer())
-                    statement(initializer->getInit(), {});
-        bool creates_borrow = false;
-        statement(function.getBody(), { .creates_borrow = &creates_borrow });
-        check_borrows(
-            function, creates_borrow, [&](BorrowProblem problem, auto location, auto related) {
+                    statement(initializer->getInit(), evaluation);
+        statement(function.getBody(), evaluation);
+        check_function_effects(
+            function,
+            creates_borrow,
+            uses_owner,
+            [&](SafetyProblem problem, auto location, auto related) {
                 auto& diagnostics = compiler_.getDiagnostics();
                 switch (problem) {
-                case BorrowProblem::Invalidated:
+                case SafetyProblem::InvalidatedBorrow:
                     if (report(location,
                                Operation::InvalidatedBorrow,
                                "safety: use of a potentially invalidated borrow"))
@@ -166,7 +185,7 @@ class Checker : public clang::RecursiveASTVisitor<Checker> {
                             diagnostics.getCustomDiagID(clang::DiagnosticsEngine::Note,
                                                         "the borrow can become invalid here"));
                     break;
-                case BorrowProblem::Escaping:
+                case SafetyProblem::EscapingBorrow:
                     if (report(location,
                                Operation::EscapingBorrow,
                                "safety: returning a borrow of a local object"))
@@ -175,7 +194,7 @@ class Checker : public clang::RecursiveASTVisitor<Checker> {
                             diagnostics.getCustomDiagID(clang::DiagnosticsEngine::Note,
                                                         "borrowed object is declared here"));
                     break;
-                case BorrowProblem::Contract:
+                case SafetyProblem::BorrowContract:
                     if (report(location,
                                Operation::BorrowContract,
                                "safety: operation can invalidate a borrow protected by "
@@ -184,6 +203,42 @@ class Checker : public clang::RecursiveASTVisitor<Checker> {
                                            diagnostics.getCustomDiagID(
                                                clang::DiagnosticsEngine::Note,
                                                "protected receiver or parameter is declared here"));
+                    break;
+                case SafetyProblem::MovedOwner:
+                case SafetyProblem::PossiblyMovedOwner: {
+                    const auto possible = problem == SafetyProblem::PossiblyMovedOwner;
+                    if (report(location,
+                               possible ? Operation::PossiblyMovedOwner : Operation::MovedOwner,
+                               possible ? "safety: use of a possibly moved owner"
+                                        : "safety: use of a moved owner"))
+                        diagnostics.Report(
+                            related,
+                            possible
+                                ? diagnostics.getCustomDiagID(clang::DiagnosticsEngine::Note,
+                                                              "the owner may have been moved here")
+                                : diagnostics.getCustomDiagID(clang::DiagnosticsEngine::Note,
+                                                              "the owner was moved here"));
+                    break;
+                }
+                case SafetyProblem::MoveWithBorrow:
+                    if (report(location,
+                               Operation::MoveWithBorrow,
+                               "safety: cannot move an owner while a borrow is still live"))
+                        diagnostics.Report(
+                            related,
+                            diagnostics.getCustomDiagID(clang::DiagnosticsEngine::Note,
+                                                        "the live borrow is declared here"));
+                    break;
+                case SafetyProblem::ConsumeContract:
+                    if (report(location,
+                               Operation::ConsumeContract,
+                               "safety: 'safety::consumes' contract does not leave the owner moved "
+                               "on every normal return"))
+                        diagnostics.Report(
+                            related,
+                            diagnostics.getCustomDiagID(
+                                clang::DiagnosticsEngine::Note,
+                                "the consumed receiver or parameter is declared here"));
                     break;
                 }
             });
@@ -315,6 +370,10 @@ class Checker : public clang::RecursiveASTVisitor<Checker> {
                       clang::RequiresExpr,
                       clang::CXXUuidofExpr>(node))
             return;
+        if (evaluation.uses_owner != nullptr && ! *evaluation.uses_owner)
+            if (const auto* expression = llvm::dyn_cast<clang::Expr>(node);
+                expression != nullptr && is_owner(expression->getType()))
+                *evaluation.uses_owner = true;
         if (auto* typeid_expression = llvm::dyn_cast<clang::CXXTypeidExpr>(node)) {
             if (typeid_expression->isPotentiallyEvaluated())
                 statement(typeid_expression->getExprOperand(), evaluation);

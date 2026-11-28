@@ -6,14 +6,31 @@ namespace safety_plugin
 inline constexpr char borrowed_annotation[] = "safety::borrowed";
 inline constexpr char not_invalidating_annotation[] = "safety::not_invalidating";
 
-enum class BorrowProblem { Invalidated, Escaping, Contract };
+inline constexpr char owner_annotation[] = "safety::owner";
+inline constexpr char consumes_annotation[] = "safety::consumes";
+
+enum class SafetyProblem {
+    InvalidatedBorrow,
+    EscapingBorrow,
+    BorrowContract,
+    MovedOwner,
+    PossiblyMovedOwner,
+    MoveWithBorrow,
+    ConsumeContract,
+};
 
 auto is_borrowed(clang::QualType type) -> bool;
 
-auto check_borrows(
+auto is_owner(clang::QualType type) -> bool;
+auto validate_consume_contract(
+    const clang::FunctionDecl& function,
+    llvm::function_ref<void(clang::SourceLocation, llvm::StringRef, clang::SourceLocation)> diagnose)
+    -> void;
+auto check_function_effects(
     const clang::FunctionDecl& function,
     bool creates_borrow,
-    llvm::function_ref<void(BorrowProblem, clang::SourceLocation, clang::SourceLocation)> diagnose)
+    bool uses_owner,
+    llvm::function_ref<void(SafetyProblem, clang::SourceLocation, clang::SourceLocation)> diagnose)
     -> void;
 
 } // namespace safety_plugin
