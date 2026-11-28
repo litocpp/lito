@@ -6,7 +6,7 @@ standard = "c++23"
 
 [plugin]
 module = "safety"
-sources = ["src/lib.cppm", "src/plugin.cpp", "src/checker.cpp"]
+sources = ["src/lib.cppm", "src/plugin.cpp", "src/checker.cpp", "src/borrow.cpp"]
 
 [profile.base]
 exceptions = false

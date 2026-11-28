@@ -109,9 +109,20 @@ Build the producer and consumer modules with the same safety setting. With safet
 function contracts are preserved in BMI files. With safety disabled, Lito ignores `[[unsafe]]`.
 Unsafe blocks do not authorize the bodies of nested lambdas or local-class methods.
 
-The initial checker does not insert bounds checks or implement ownership, borrow, or
-`Send`/`Sync` analysis. Raw indirect function calls require an unsafe block; unsafe destructors
-are rejected. System-header and imported implementation bodies remain library trust boundaries.
+`[[safety::borrowed]]` marks a non-owning class type. For a returned view,
+`[[clang::lifetimebound]]` associates the result with the receiver or a parameter. The checker
+tracks recognized local origins through copies, assignments and control flow. It reports a use
+after possible invalidation, and a return of a view that borrows from a local object.
+
+Calls through a writable receiver, reference, or pointer can invalidate known borrows.
+`[[safety::not_invalidating]]` applies to a receiver or a pointer or reference parameter. The
+checker checks that contract against the modeled effects when it visits the function definition.
+The analysis covers storage invalidation. General alias analysis, exclusive borrows, ownership
+transfers, and arbitrary escapes through wrappers or callbacks are outside its current scope.
+
+Bounds checks are the responsibility of the container. Raw indirect function calls require an
+unsafe block, and unsafe destructors are rejected. System-header and imported implementation
+bodies remain library trust boundaries.
 
 ## `[pmacro]`
 

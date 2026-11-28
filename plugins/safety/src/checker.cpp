@@ -12,11 +12,13 @@ module;
 #include <clang/AST/TypeLoc.h>
 #include <clang/Basic/DiagnosticFrontend.h>
 #include <clang/Frontend/CompilerInstance.h>
+#include <llvm/ADT/STLFunctionalExtras.h>
 
 module safety;
 
 import std;
 
+#include "borrow.hpp"
 #include "checker.hpp"
 
 namespace safety_plugin
@@ -40,6 +42,9 @@ auto own_unsafe_contract(const clang::FunctionDecl& function) -> bool {
 enum class Operation : unsigned
 {
     Annotation,
+    InvalidatedBorrow,
+    EscapingBorrow,
+    BorrowContract,
     Dereference,
     Arrow,
     Subscript,
@@ -58,6 +63,7 @@ struct Evaluation {
     bool                  range_lowering {};
     const clang::Expr*    direct_reference {};
     clang::SourceLocation use;
+    bool*                 creates_borrow {};
 };
 
 class Checker : public clang::RecursiveASTVisitor<Checker> {
@@ -76,12 +82,13 @@ class Checker : public clang::RecursiveASTVisitor<Checker> {
     }
 
     auto report(clang::SourceLocation location, Operation operation, llvm::StringRef message)
-        -> void {
-        if (! local(location)) return;
+        -> bool {
+        if (! local(location)) return false;
         const auto key = (static_cast<std::uint64_t>(location.getRawEncoding()) << 8) |
                          static_cast<unsigned>(operation);
-        if (! reported_.insert(key).second) return;
+        if (! reported_.insert(key).second) return false;
         compiler_.getDiagnostics().Report(location, clang::diag::err_fe_backend_plugin) << message;
+        return true;
     }
 
     auto require(const clang::Stmt& statement,
@@ -144,7 +151,42 @@ class Checker : public clang::RecursiveASTVisitor<Checker> {
             for (const auto* initializer : constructor->inits())
                 if (! initializer->isInClassMemberInitializer())
                     statement(initializer->getInit(), {});
-        statement(function.getBody(), {});
+        bool creates_borrow = false;
+        statement(function.getBody(), { .creates_borrow = &creates_borrow });
+        check_borrows(
+            function, creates_borrow, [&](BorrowProblem problem, auto location, auto related) {
+                auto& diagnostics = compiler_.getDiagnostics();
+                switch (problem) {
+                case BorrowProblem::Invalidated:
+                    if (report(location,
+                               Operation::InvalidatedBorrow,
+                               "safety: use of a potentially invalidated borrow"))
+                        diagnostics.Report(
+                            related,
+                            diagnostics.getCustomDiagID(clang::DiagnosticsEngine::Note,
+                                                        "the borrow can become invalid here"));
+                    break;
+                case BorrowProblem::Escaping:
+                    if (report(location,
+                               Operation::EscapingBorrow,
+                               "safety: returning a borrow of a local object"))
+                        diagnostics.Report(
+                            related,
+                            diagnostics.getCustomDiagID(clang::DiagnosticsEngine::Note,
+                                                        "borrowed object is declared here"));
+                    break;
+                case BorrowProblem::Contract:
+                    if (report(location,
+                               Operation::BorrowContract,
+                               "safety: operation can invalidate a borrow protected by "
+                               "'safety::not_invalidating'"))
+                        diagnostics.Report(related,
+                                           diagnostics.getCustomDiagID(
+                                               clang::DiagnosticsEngine::Note,
+                                               "protected receiver or parameter is declared here"));
+                    break;
+                }
+            });
     }
 
     auto function_address(const clang::FunctionDecl& function,
@@ -214,6 +256,9 @@ class Checker : public clang::RecursiveASTVisitor<Checker> {
         if (call.isTypeDependent() || call.isValueDependent()) return;
         if (call.isUnevaluatedBuiltinCall(compiler_.getASTContext())) return;
         auto* callee = call.getDirectCallee();
+        if (evaluation.creates_borrow != nullptr && ! *evaluation.creates_borrow &&
+            call.isPRValue() && is_borrowed(call.getType()))
+            *evaluation.creates_borrow = true;
         if (callee == nullptr || contract(*callee))
             require(call,
                     evaluation,
@@ -228,6 +273,9 @@ class Checker : public clang::RecursiveASTVisitor<Checker> {
 
     auto construction(clang::CXXConstructExpr& expression, Evaluation evaluation) -> void {
         if (expression.isTypeDependent()) return;
+        if (evaluation.creates_borrow != nullptr && ! *evaluation.creates_borrow &&
+            is_borrowed(expression.getType()))
+            *evaluation.creates_borrow = true;
         const auto* constructor = expression.getConstructor();
         if (constructor != nullptr && contract(*constructor))
             require(expression,
