@@ -669,7 +669,7 @@ auto add_private_definition(ResolvedTarget& target, CompileContext& context, Str
         }
     }
     if (is_profile_owned_definition(definition.as_str()) || name == "LITO_PKG_VERSION"_str ||
-        name.starts_with("LITO_FEAT_"_str)) {
+        name == "LITO_COMPILER_EXTENSION"_str || name.starts_with("LITO_FEAT_"_str)) {
         return Err(rstd::format("generated definition '{}' overrides a Lito-owned setting",
                                 definition.as_str()));
     }
@@ -1337,6 +1337,14 @@ auto resolve_native_targets(const PackageMetadata& package, SourceTargetSelectio
                     erase_error(rstd::move(applied).unwrap_err())));
             }
             cpp.options = rstd::move(applied).unwrap();
+            for (const auto& macro : cpp.options.preprocessor.macros) {
+                auto value = macro.value.as_str();
+                if (value == "LITO_COMPILER_EXTENSION"_str ||
+                    value.starts_with("LITO_COMPILER_EXTENSION="_str))
+                    return Err(lito::package::PackageError::Message(rstd::format(
+                        "target '{}' overrides Lito-owned macro LITO_COMPILER_EXTENSION",
+                        target_text(spec.id))));
+            }
             if (compiler_extensions[target]) {
                 if (ordinary_targets[target] &&
                     (cpp.options.language.exceptions || cpp.options.language.rtti))
@@ -1347,6 +1355,11 @@ auto resolve_native_targets(const PackageMetadata& package, SourceTargetSelectio
                         target_text(spec.id))));
                 cpp.options.language.exceptions = false;
                 cpp.options.language.rtti       = false;
+                if (! ordinary_targets[target])
+                    cpp.options.preprocessor.macros.push(CppMacroDirective {
+                        .action = CppMacroAction::Define,
+                        .value  = "LITO_COMPILER_EXTENSION=1"_Str,
+                    });
             }
         }
         contexts[target]        = rstd::move(context);

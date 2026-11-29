@@ -1190,11 +1190,13 @@ auto is_token_stream_expected(clang::QualType type) -> bool {
     const auto* specialization =
         llvm::dyn_cast<clang::ClassTemplateSpecializationDecl>(record->getDecl());
     if (specialization == nullptr || specialization->getTemplateArgs().size() != 2 ||
-        specialization->getSpecializedTemplate()->getTemplatedDecl()->getQualifiedNameAsString() !=
-            "std::expected" ||
         specialization->getTemplateArgs()[0].getKind() != clang::TemplateArgument::Type ||
         specialization->getTemplateArgs()[1].getKind() != clang::TemplateArgument::Type)
         return false;
+    const auto* expected = specialization->getSpecializedTemplate();
+    auto*       scope    = expected->getDeclContext();
+    while (scope->isInlineNamespace()) scope = scope->getParent();
+    if (! scope->isStdNamespace() || expected->getName() != "expected") return false;
     return record_name(specialization->getTemplateArgs()[0].getAsType()) == "pmacro::TokenStream" &&
            enum_name(specialization->getTemplateArgs()[1].getAsType()) == "pmacro::Error";
 }

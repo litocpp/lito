@@ -241,11 +241,6 @@ auto build_proc_macro_aggregates(const cpp::BuildConfiguration&        configura
     if (provider_targets.is_empty()) {
         return Ok(rstd::move(output));
     }
-    if (platform.effective_target.platform == lito::system::TargetPlatform::Macos) {
-        return Err(BuildError::Message(
-            "proc-macro Clang plugin linking is not yet validated on macOS"_Str));
-    }
-
     const auto* support_product =
         rstd_try(compiler_plugin_for_package(compiler_plugins, "pmacro"_str));
     auto support = Option<cpp::TargetId> {};
@@ -354,14 +349,14 @@ auto build_proc_macro_aggregates(const cpp::BuildConfiguration&        configura
         rstd_try(create_parent(plugin.as_path()));
         auto aggregate_link_context   = link_context(configuration, platform, plan);
         aggregate_link_context.soname = Some(aggregate_name.clone());
-        auto linked = toolchain.link_shared_library(plugin.as_path(),
-                                                    no_objects,
-                                                    inputs,
-                                                    rstd::move(aggregate_link_context),
-                                                    link_lto(plan),
-                                                    aggregate_policy.requirements,
-                                                    aggregate_policy.options,
-                                                    package.root.as_path());
+        auto linked = toolchain.link_loadable_module(plugin.as_path(),
+                                                     no_objects,
+                                                     inputs,
+                                                     rstd::move(aggregate_link_context),
+                                                     link_lto(plan),
+                                                     aggregate_policy.requirements,
+                                                     aggregate_policy.options,
+                                                     package.root.as_path());
         if (linked.is_err()) {
             return Err(rstd::into<BuildError>(rstd::move(linked).unwrap_err()));
         }

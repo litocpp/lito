@@ -42,6 +42,11 @@ contracts, and package usage cannot set these fields.
 The built-in defaults are described in
 [Profiles, features, and conditions](../../guide/profiles-features-and-conditions.md).
 
+Lito defines `LITO_COMPILER_EXTENSION=1` in the C++ compilation of targets used exclusively
+by compiler extensions. These targets use the extension policy with exceptions and RTTI
+disabled. Ordinary targets have no such definition. A package feature can be active in both
+builds, so use this Lito-owned macro for implementation choices specific to the extension build.
+
 ## `[features.NAME]`
 
 Feature names start with an ASCII letter or `_`, followed by letters, digits, `-`, or `_`.

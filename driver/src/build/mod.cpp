@@ -1439,13 +1439,23 @@ auto build_impl(const BuildRequest&                       request,
         }
     }
 
+    auto provider_targets = Vec<u8>::with_capacity(package.targets.len());
+    for (auto target = cpp::TargetId {}; target < package.targets.len(); ++target)
+        provider_targets.emplace_back(u8 {});
+    for (auto target : package_plan.target_order) {
+        if (package.targets[target].artifact_kind != cpp::ArtifactKind::ProcMacroProvider) continue;
+        provider_targets[target] = u8(1);
+        for (const auto& input : package_plan.link_inputs[target])
+            if (input.is_Target()) provider_targets[input.as_Target().target] = u8(1);
+    }
+
     auto plugin_roots   = Vec<cpp::UnitId>::make();
     auto provider_roots = Vec<cpp::UnitId>::make();
     for (auto target : package_plan.target_order) {
         if (plugin_targets[target] != u8 {}) {
             for (auto unit : target_units[target]) plugin_roots.emplace_back(unit);
         }
-        if (package.targets[target].artifact_kind == cpp::ArtifactKind::ProcMacroProvider) {
+        if (provider_targets[target] != u8 {}) {
             for (auto unit : target_units[target]) provider_roots.emplace_back(unit);
         }
     }
@@ -1500,16 +1510,6 @@ auto build_impl(const BuildRequest&                       request,
         compiled += built.compiled;
         reused += built.reused;
         compile_statistics.merge(built.statistics);
-        auto provider_targets = Vec<u8>::with_capacity(package.targets.len());
-        for (auto target = cpp::TargetId {}; target < package.targets.len(); ++target)
-            provider_targets.emplace_back(u8 {});
-        for (auto target : package_plan.target_order) {
-            if (package.targets[target].artifact_kind != cpp::ArtifactKind::ProcMacroProvider)
-                continue;
-            provider_targets[target] = u8(1);
-            for (const auto& input : package_plan.link_inputs[target])
-                if (input.is_Target()) provider_targets[input.as_Target().target] = u8(1);
-        }
         for (auto target : package_plan.target_order) {
             if (provider_targets[target] == u8 {} || completed_targets[target] != u8 {}) continue;
             auto archive_scope        = stage_timing.scope(BuildStage::Archive);
