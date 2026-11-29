@@ -42,6 +42,7 @@ public:
           tools_(rstd::move(tools)),
           reporter_(rstd::move(reporter)) {}
 
+    auto environment() const noexcept -> const ResolvedProcessEnvironment& { return *environment_; }
     auto tools() const noexcept -> const ToolSpec& { return tools_; }
 
     auto probe(Tool tool) -> ToolResult<Option<ResolvedTool>> {

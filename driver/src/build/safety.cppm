@@ -139,14 +139,14 @@ auto publish_safety_usage(ref<rstd::path::Path> root,
 } // namespace
 
 auto resolve_safety_plugin(const Option<lito::config::LitoBootstrapConfig>& registries,
-                           const lito::tools::ToolSpec&                     tools,
                            const ClangToolchain&                            toolchain,
-                           const ResolvedProcessEnvironment&                environment)
+                           lito::tools::ToolResolver&                       tool_resolver)
     -> BuildResult<ResolvedCompilerPluginUsage> {
-    auto provider = registries.is_some() ? registries->embedded_packages()
-                                         : lito::registry::EmbeddedPackageProvider {};
-    auto input    = provider.resolve != nullptr ? provider.resolve(provider.context, "safety"_str)
-                                                : Option<lito::registry::EmbeddedPackageInput> {};
+    const auto& environment = tool_resolver.environment();
+    auto        provider    = registries.is_some() ? registries->embedded_packages()
+                                                   : lito::registry::EmbeddedPackageProvider {};
+    auto input = provider.resolve != nullptr ? provider.resolve(provider.context, "safety"_str)
+                                             : Option<lito::registry::EmbeddedPackageInput> {};
     if (input.is_none()) {
         return Err(
             BuildError::Message("build.safety requires the embedded safety plugin sources"_Str));
@@ -217,9 +217,8 @@ auto resolve_safety_plugin(const Option<lito::config::LitoBootstrapConfig>& regi
         lito::config::standard_library_selection(sdk->standard_library);
     request.configuration.language_standard = "c++20"_Str;
     request.sources.network                 = lito::source::NetworkPolicy::Offline;
-    request.tools                           = tools.clone();
     request.profile = Some(lito::manifest::BuildProfileName { .value = "release"_Str });
-    auto built      = rstd_try(build_with_environment(request, environment));
+    auto built      = rstd_try(build_with_tool_resolver(request, tool_resolver));
     for (const auto& plugin : built.compiler_plugins) {
         if (plugin.target.package != "safety"_str) continue;
         return publish_safety_usage(root.as_path(),

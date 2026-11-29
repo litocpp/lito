@@ -581,23 +581,21 @@ auto resolve_scan_execution(const ScanExecutionPolicy& policy)
 namespace lito
 {
 
-auto build_with_environment_impl(const BuildRequest&                       request,
-                                 const ResolvedProcessEnvironment&         process_environment,
-                                 Option<lito::workspace::WorkspaceCatalog> catalog,
-                                 Option<PreparedBuildProject>              prepared,
-                                 BuildStageTimingReport                    stage_timing,
-                                 bool                         prepared_defaults = false,
-                                 Option<ResolvedBuildProject> resolved_build    = None())
-    -> BuildResult<BuildSummary> {
+auto build_impl(const BuildRequest&                       request,
+                lito::tools::ToolResolver&                tool_resolver,
+                Option<lito::workspace::WorkspaceCatalog> catalog,
+                Option<PreparedBuildProject>              prepared,
+                BuildStageTimingReport                    stage_timing,
+                bool                                      prepared_defaults = false,
+                Option<ResolvedBuildProject> resolved_build = None()) -> BuildResult<BuildSummary> {
     if (request.selection.root.is_empty()) {
         return Err(BuildError::Message("build project root is required"_Str));
     }
-    auto tool_resolver = lito::tools::ToolResolver(
-        process_environment, request.tools.clone(), request.tool_reporter);
-    auto profile   = request.profile.is_some()
-                         ? request.profile->clone()
-                         : lito::package::default_build_profile(request.purpose);
-    auto execution = resolve_scan_execution(request.execution.scan);
+    const auto& process_environment = tool_resolver.environment();
+    auto        profile             = request.profile.is_some()
+                                          ? request.profile->clone()
+                                          : lito::package::default_build_profile(request.purpose);
+    auto        execution           = resolve_scan_execution(request.execution.scan);
     if (execution.is_err()) return Err(rstd::move(execution).unwrap_err());
     auto preparation_timing  = ExternalPreparationTimingReport {};
     auto preparation_context = PreparationObserverContext {
@@ -646,12 +644,12 @@ auto build_with_environment_impl(const BuildRequest&                       reque
     if (project.plugin_host.is_some()) {
         auto host  = rstd::move(project.plugin_host).unwrap();
         auto built = stage_timing.measure(BuildStage::Plugin, [&] {
-            return build_with_environment_impl(request,
-                                               process_environment,
-                                               None(),
-                                               Some(rstd::move(*host)),
-                                               BuildStageTimingReport {},
-                                               true);
+            return build_impl(request,
+                              tool_resolver,
+                              None(),
+                              Some(rstd::move(*host)),
+                              BuildStageTimingReport {},
+                              true);
         });
         if (built.is_err()) return Err(rstd::move(built).unwrap_err());
         plugin_host = Some(rstd::move(built).unwrap());
@@ -762,15 +760,14 @@ auto build_with_environment_impl(const BuildRequest&                       reque
             return native_target_plan.contexts[*target].allows_build_plugin();
         })) {
         auto resolved_safety = stage_timing.measure(BuildStage::Plugin, [&] {
-            return resolve_safety_plugin(
-                request.registries, request.tools, toolchain, process_environment);
+            return resolve_safety_plugin(request.registries, toolchain, tool_resolver);
         });
         if (resolved_safety.is_err()) return Err(rstd::move(resolved_safety).unwrap_err());
         safety_plugin = Some(rstd::move(resolved_safety).unwrap());
         toolchain.set_preprocessor_plugin(*safety_plugin);
     }
     const auto* safety = safety_plugin.is_some() ? rstd::addressof(*safety_plugin) : nullptr;
-    auto compiler_plugin_sdk =
+    auto        compiler_plugin_sdk =
         prepare_compiler_plugin_sdk(metadata, native_target_plan, toolchain, process_environment);
     if (compiler_plugin_sdk.is_err()) {
         return Err(rstd::move(compiler_plugin_sdk).unwrap_err());
@@ -2061,9 +2058,15 @@ namespace lito
 auto build_with_environment(const BuildRequest&               request,
                             const ResolvedProcessEnvironment& process_environment)
     -> BuildResult<BuildSummary> {
+    auto tool_resolver = lito::tools::ToolResolver(
+        process_environment, request.tools.clone(), request.tool_reporter);
+    return build_with_tool_resolver(request, tool_resolver);
+}
+
+auto build_with_tool_resolver(const BuildRequest& request, lito::tools::ToolResolver& tool_resolver)
+    -> BuildResult<BuildSummary> {
     auto total_started = rstd::time::Instant::now();
-    auto summary       = build_with_environment_impl(
-        request, process_environment, None(), None(), BuildStageTimingReport {});
+    auto summary = build_impl(request, tool_resolver, None(), None(), BuildStageTimingReport {});
     if (summary.is_err()) return Err(rstd::move(summary).unwrap_err());
     summary->stage_timing.record(BuildStage::Total, total_started.elapsed());
     return summary;
@@ -2080,19 +2083,24 @@ auto build_resolved_project(BuildRequest request, lito::workspace::ResolvedProje
     if (environment.is_err()) {
         return Err(rstd::into<BuildError>(rstd::move(environment).unwrap_err()));
     }
-    auto summary = build_with_environment_impl(
-        request, *environment, Some(rstd::move(project.catalog)), None(), rstd::move(stage_timing));
+    auto tool_resolver =
+        lito::tools::ToolResolver(*environment, request.tools.clone(), request.tool_reporter);
+    auto summary = build_impl(request,
+                              tool_resolver,
+                              Some(rstd::move(project.catalog)),
+                              None(),
+                              rstd::move(stage_timing));
     if (summary.is_err()) return Err(rstd::move(summary).unwrap_err());
     summary->stage_timing.record(BuildStage::Total, total_started.elapsed());
     return summary;
 }
 
-auto build_prepared_project(const BuildRequest&               request,
-                            const ResolvedProcessEnvironment& environment,
-                            PreparedBuildProject project) -> BuildResult<BuildSummary> {
+auto build_prepared_project(const BuildRequest&        request,
+                            lito::tools::ToolResolver& tool_resolver,
+                            PreparedBuildProject       project) -> BuildResult<BuildSummary> {
     auto total_started = rstd::time::Instant::now();
-    auto summary       = build_with_environment_impl(
-        request, environment, None(), Some(rstd::move(project)), BuildStageTimingReport {});
+    auto summary       = build_impl(
+        request, tool_resolver, None(), Some(rstd::move(project)), BuildStageTimingReport {});
     if (summary.is_err()) return Err(rstd::move(summary).unwrap_err());
     summary->stage_timing.record(BuildStage::Total, total_started.elapsed());
     return summary;
@@ -2139,13 +2147,15 @@ auto build_and_publish(const BuildRequest&                       request,
         environment         = Some(rstd::move(resolved_environment).unwrap());
         process_environment = rstd::addressof(*environment);
     }
-    auto summary = build_with_environment_impl(request,
-                                               *process_environment,
-                                               rstd::move(catalog),
-                                               None(),
-                                               rstd::move(stage_timing),
-                                               false,
-                                               rstd::move(resolved));
+    auto tool_resolver = lito::tools::ToolResolver(
+        *process_environment, request.tools.clone(), request.tool_reporter);
+    auto summary = build_impl(request,
+                              tool_resolver,
+                              rstd::move(catalog),
+                              None(),
+                              rstd::move(stage_timing),
+                              false,
+                              rstd::move(resolved));
     if (summary.is_err()) return Err(rstd::move(summary).unwrap_err());
     emit(request,
          BuildEventKind::ProductPublish,

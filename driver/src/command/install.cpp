@@ -326,13 +326,12 @@ auto install(InstallRequest request) -> InstallResult<InstallSummary> {
     for (const auto& variant : requirements.artifact_link_variants) {
         request.build.artifact_link_variants.push(variant.clone());
     }
-    auto summary =
-        rstd_try(build_prepared_project(request.build, *environment, rstd::move(prepared)));
-    auto plan = rstd_try(materialize_install_plan(rstd::move(recipes),
-                                                  requirements,
-                                                  summary.product,
-                                                  summary.product.profile.as_str(),
-                                                  summary.product.target.as_str()));
+    auto summary = rstd_try(build_prepared_project(request.build, resolver, rstd::move(prepared)));
+    auto plan    = rstd_try(materialize_install_plan(rstd::move(recipes),
+                                                     requirements,
+                                                     summary.product,
+                                                     summary.product.profile.as_str(),
+                                                     summary.product.target.as_str()));
     return publish_install(
         request, rstd::move(plan), InstallBuildOutcome::Built(rstd::move(summary)), *environment);
 }

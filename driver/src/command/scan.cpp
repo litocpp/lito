@@ -136,8 +136,7 @@ auto scan(const ScanRequest& request) -> CommandResult<ScanReport> {
 
     if (project.configuration.global_options.safety &&
         discovery.contexts[source_target].language.is_Cpp()) {
-        auto safety =
-            resolve_safety_plugin(request.registries, request.tools, toolchain, *environment);
+        auto safety = resolve_safety_plugin(request.registries, toolchain, tool_resolver);
         if (safety.is_err()) return Err(CommandError::Build(rstd::move(safety).unwrap_err()));
         toolchain.set_preprocessor_plugin(*safety);
     }

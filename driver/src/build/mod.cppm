@@ -25,6 +25,7 @@ export import :cache.error;
 export import :project.error;
 import lito.core;
 import lito.system;
+import lito.tools;
 
 using namespace rstd::prelude;
 using namespace lito::system;
@@ -34,6 +35,8 @@ namespace lito
 
 auto build_with_environment(const BuildRequest&               request,
                             const ResolvedProcessEnvironment& process_environment)
+    -> BuildResult<BuildSummary>;
+auto build_with_tool_resolver(const BuildRequest& request, lito::tools::ToolResolver& tool_resolver)
     -> BuildResult<BuildSummary>;
 
 } // namespace lito
