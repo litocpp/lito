@@ -233,6 +233,23 @@ dependencies and prepares the plugins; it does not receive rewritten C++ or resc
 Macros must preserve the module declaration and direct imports. Preprocessing within macro-handled
 source fragments is unsupported and remains the caller's responsibility.
 
+Use `[[pmacro::f(...)]]` as a complete argument to a formatting function. For example, if `num` is
+41, this call produces the C++ source `int count = 42;`.
+
+```cpp
+auto source = rstd::format([[pmacro::f("int count = ${num + 1};")]]);
+```
+
+The same syntax works with `std::format`. The macro expands to a format string followed by one
+parenthesized C++ argument per `${expression}`, in source order. Plain braces are escaped for the
+formatter. Write `$${` to produce literal `${`. Each expression uses the caller's scope and is
+evaluated when the formatting call runs, with ordinary C++ argument evaluation rules.
+
+The builtin pmacro plugin expands this syntax in the main source before Clang parses it, including
+in template bodies. Use a single ordinary narrow string or raw string. Write the entire argument
+directly in the main source, with preprocessing directives outside the call. In a package with no
+proc-macro dependencies, add `pmacro = { builtin = "pmacro" }` to `[dependencies]`.
+
 An attribute macro returns a complete item. Record transformations retain the existing declaration,
 type identity, and declaration head, and replace the unparsed definition contents. Renaming or
 deleting the record is rejected. Ordinary free-function declarations can produce a matching

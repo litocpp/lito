@@ -185,6 +185,28 @@ run("invoke-conditional", flags + plugin + [str(root / "tests/compiler/invoke-co
                                            "-nostdlib++", "-o", str(build / "invoke-conditional")])
 run("invoke-conditional-run", [str(build / "invoke-conditional")])
 
+interpolation = build / "interpolation.cpp"
+interpolation.write_text(r'''#include <format>
+
+#if 0
+auto inactive = std::format([[pmacro::f("broken ${")]]);
+#endif
+
+int main() {
+    int n = 40;
+    const auto code = std::format([[pmacro::f(R"cpp(int count() {
+    return ${[](int a, int b) { return a + b; }(++n, 1)};
+}
+// $${literal}${std::string_view("}")}
+)cpp")]]);
+    if (n != 41 || code != "int count() {\n    return 42;\n}\n// ${literal}}\n")
+        return 1;
+    return std::format([[pmacro::f("value ${n + 1}, \"ready\"")]]) == "value 42, \"ready\"" ? 0 : 2;
+}
+''')
+run("interpolation", flags + plugin + [str(interpolation), "-o", str(build / "interpolation")])
+run("interpolation-run", [str(build / "interpolation")])
+
 invoke_interface = build / "invoke-interface.cppm"
 invoke_interface.write_text('''export module invoked;
 import available;
@@ -222,6 +244,14 @@ export template<class T>
 constexpr T block_adjust(T value) {
     [[pmacro::invoke("compiler-test::statements", return value + 2;)]];
 }
+template<class T>
+constexpr T interpolation_value(const char (&pattern)[3], T value) {
+    return pattern[0] == '{' && pattern[1] == '}' ? value : T {};
+}
+export template<class T>
+constexpr T interpolated(T value) {
+    return interpolation_value([[pmacro::f("${value + 2}")]]);
+}
 ''')
 run("invoke-interface", flags + plugin + ["-c", str(invoke_interface),
                                          f"-fmodule-output={build / 'invoked.pcm'}",
@@ -236,6 +266,7 @@ static_assert(invoked_block::invoked_end() == sizeof(invoked_block::Later));
 static_assert(invoked_namespace::invoked_Namespace() == 42 && invoked_namespace::invoked_Inline() == 42);
 static_assert(export_deferred::invoked_after == 42);
 static_assert(block_adjust(40) == 42 && block_adjust(40L) == 42L);
+static_assert(interpolated(40) == 42 && interpolated(40L) == 42L);
 int main() { return make_input().value != 42; }
 ''')
 run("invoke-independent-importer", flags + [str(invoke_importer), str(build / "invoked.o"),

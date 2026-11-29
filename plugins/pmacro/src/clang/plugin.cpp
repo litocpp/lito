@@ -1376,11 +1376,13 @@ private:
 };
 
 #include "compilation.hpp"
+#include "interpolation.hpp"
 
 class Plugin final : public clang::PluginASTAction {
 public:
     auto CreateASTConsumer(clang::CompilerInstance& compiler, llvm::StringRef)
         -> std::unique_ptr<clang::ASTConsumer> override {
+        expand_interpolations(compiler);
         return std::make_unique<Compilation>(compiler, options_);
     }
 
