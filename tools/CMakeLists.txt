@@ -1,6 +1,6 @@
 add_library(lito.tools STATIC)
 target_compile_features(lito.tools PUBLIC cxx_std_20)
-target_sources(lito.tools PRIVATE src/cargo/flatpak.cpp)
+target_sources(lito.tools PRIVATE src/acquisition.cpp src/cargo/flatpak.cpp)
 target_sources(
   lito.tools
   PUBLIC FILE_SET

@@ -8,6 +8,7 @@ export import :c.lexical;
 export import :compiler;
 export import :lexical;
 export import :bmi;
+export import :bmi.plan;
 export import :build;
 export import :usage;
 export import :link;

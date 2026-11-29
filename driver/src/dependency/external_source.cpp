@@ -7,6 +7,7 @@ import rstd;
 import lito.tools;
 import lito.core;
 import :source;
+import :dependency.external_source;
 import lito.system;
 
 using namespace rstd::prelude;

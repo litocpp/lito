@@ -264,11 +264,12 @@ public:
 
     auto output_root() const -> ref<rstd::path::Path> { return owner_root_.as_path(); }
 
-    auto evaluate(ref<str>                       target,
-                  const cpp::PreparedUnit&       unit,
-                  ref<str>                       scan_receipt,
-                  const CompileInvocation&       invocation,
-                  const Vec<DependencyArtifact>& dependencies) const -> CacheResult<CacheDecision> {
+    auto evaluate(ref<str>                                  target,
+                  const cpp::PreparedUnit&                  unit,
+                  ref<str>                                  scan_receipt,
+                  const CompileInvocation&                  invocation,
+                  const Vec<cpp::ModuleArtifactDependency>& dependencies) const
+        -> CacheResult<CacheDecision> {
         auto source   = path_string(unit.unit.source.as_path());
         auto relative = path_string(unit.unit.relative_source.as_path());
         auto object   = Option<String> {};
@@ -296,11 +297,11 @@ public:
         auto direct = Vec<CacheModuleReceipt>::with_capacity(dependencies.len());
         for (const auto& dependency : dependencies) {
             direct.push(CacheModuleReceipt {
-                .artifact     = dependency.artifact.clone(),
+                .artifact     = dependency.artifact_key.value.clone(),
                 .logical_name = dependency.logical_name.clone(),
             });
             artifact_hash.write_zero_terminated(dependency.logical_name.as_str());
-            artifact_hash.write_zero_terminated(dependency.artifact.as_str());
+            artifact_hash.write_zero_terminated(dependency.artifact_key.value.as_str());
         }
         auto artifact = artifact_hash.hex64();
 

@@ -228,13 +228,7 @@ auto assemble_manifest_document(PathBuf                               root,
                                 Toml                                  document,
                                 Option<ref<lito::source::SourceTree>> embedded_source = None())
     -> ManifestSchemaResult<ManifestDocument> {
-    auto decode = [&]<bool Embedded>() -> ManifestSchemaResult<wire::Document> {
-        auto input = rstd_try(decode_manifest_value<wire::DocumentInput<Embedded>>(
-            document, rstd::serde::DataPath()));
-        return Ok(rstd::move(input.value));
-    };
-    auto input = rstd_try(embedded_source.is_some() ? decode.template operator()<true>()
-                                                    : decode.template operator()<false>());
+    auto input = rstd_try(wire::decode_document(document, embedded_source.is_some()));
     if (input.workspace.is_some()) {
         auto workspace_value = rstd::move(input.workspace).unwrap();
         auto workspace_name  = rstd::move(workspace_value.name);
@@ -469,7 +463,7 @@ auto assemble_manifest_document(PathBuf                               root,
         parse_conditional_configurations(rstd::move(input.when), source_root->as_path());
     auto features             = parse_features(rstd::move(input.features));
     auto dependencies         = parse_dependencies(rstd::move(input.dependencies));
-    auto dev_dependencies     = parse_dependencies(rstd::move(input.dev_dependencies), true);
+    auto dev_dependencies     = parse_dependencies(rstd::move(input.dev_dependencies));
     auto runtime_dependencies = parse_runtime_dependencies(rstd::move(input.runtime_dependencies));
     auto build_tools          = parse_build_tools(rstd::move(input.build_tools));
     auto source_groups        = parse_source_groups(rstd::move(input.source_groups));

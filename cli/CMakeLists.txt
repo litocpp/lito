@@ -1,6 +1,6 @@
 add_executable(lito)
 target_compile_features(lito PRIVATE cxx_std_20)
-target_sources(lito PRIVATE src/builtin_packages.cpp)
+target_sources(lito PRIVATE src/builtin_packages.cpp src/cli.cpp src/main.cpp)
 target_sources(
   lito
   PRIVATE FILE_SET

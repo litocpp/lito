@@ -2,9 +2,13 @@ add_library(lito.driver STATIC)
 target_compile_features(lito.driver PUBLIC cxx_std_20)
 target_sources(
   lito.driver
-  PRIVATE src/build/discovery/mod.cpp
+  PRIVATE src/build/compile/plan.cpp
+          src/build/discovery/mod.cpp
           src/build/event.cpp
+          src/build/frontend/mod.cpp
           src/build/mod.cpp
+          src/build/product/mod.cpp
+          src/cache/scan.cpp
           src/command/clean.cpp
           src/command/doc.cpp
           src/command/format.cpp
@@ -16,11 +20,17 @@ target_sources(
           src/command/tree.cpp
           src/command/update.cpp
           src/config/mod.cpp
+          src/config/schema.cpp
           src/dependency/external_source.cpp
+          src/dependency/external_source_plan.cpp
           src/install/store.cpp
           src/pack/script.cpp
           src/package/builtin.cpp
-          src/sdk/mod.cpp)
+          src/package/resolver.cpp
+          src/project/mod.cpp
+          src/sdk/mod.cpp
+          src/source/acquisition.cpp
+          src/source/manager.cpp)
 target_sources(
   lito.driver
   PUBLIC FILE_SET

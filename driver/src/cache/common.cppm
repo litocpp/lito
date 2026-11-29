@@ -280,16 +280,6 @@ struct CachedArtifactIdentity {
     }
 };
 
-struct DependencyArtifact {
-    String  logical_name;
-    String  artifact;
-    PathBuf path;
-
-    auto retained_bytes() const noexcept -> usize {
-        return logical_name.capacity() + artifact.capacity() + path.capacity();
-    }
-};
-
 class CacheEnvironment {
     String key_;
     String scan_key_;

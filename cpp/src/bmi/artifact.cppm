@@ -83,6 +83,10 @@ struct ModuleArtifactDependency {
     String         logical_name;
     BmiArtifactKey artifact_key;
     PathBuf        path;
+
+    auto retained_bytes() const noexcept -> usize {
+        return logical_name.capacity() + artifact_key.value.capacity() + path.capacity();
+    }
 };
 
 struct BmiArtifact {

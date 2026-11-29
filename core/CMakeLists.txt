@@ -4,7 +4,10 @@ target_sources(
   lito.core
   PRIVATE src/lib.cpp
           src/lock/mod.cpp
+          src/manifest/dependency_schema.cpp
           src/manifest/mod.cpp
+          src/manifest/target_schema.cpp
+          src/manifest/wire/document.cpp
           src/parse/mod.cpp
           src/template/mod.cpp)
 target_sources(

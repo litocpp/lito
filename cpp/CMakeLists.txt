@@ -2,6 +2,12 @@ add_library(lito.cpp STATIC)
 target_compile_features(lito.cpp PUBLIC cxx_std_20)
 target_sources(
   lito.cpp
+  PRIVATE src/bmi/plan.cpp
+          src/modules/graph.cpp
+          src/package/adapter.cpp
+          src/package/plan.cpp)
+target_sources(
+  lito.cpp
   PUBLIC FILE_SET
          modules
          TYPE
@@ -18,6 +24,7 @@ target_sources(
          src/bmi/artifact.cppm
          src/bmi/compatibility.cppm
          src/bmi/mod.cppm
+         src/bmi/plan.cppm
          src/compiler/argument.cppm
          src/compiler/error.cppm
          src/build/configuration.cppm
