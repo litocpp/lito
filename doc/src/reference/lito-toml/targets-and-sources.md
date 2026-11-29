@@ -118,20 +118,29 @@ Calls through a writable receiver, reference, or pointer can invalidate known bo
 `[[safety::not_invalidating]]` applies to a receiver or a pointer or reference parameter. The
 checker checks that contract against the modeled effects when it visits the function definition.
 
-`[[safety::owner]]` marks a class whose move constructor and move assignment consume their
-source. The checker tracks whole local objects and by-value parameters. It uses the constructor or
-assignment operator selected by overload resolution, including moves that initialize by-value
-arguments. A cast such as `std::move(handle)` leaves the source available until a consuming
-operation occurs. A complete assignment makes the destination available again. If any reachable
-path leaves an object moved from, a subsequent read reports a possible use after move.
+`[[safety::owner]]` opts a class into move checking. The checker tracks whole local objects and
+by-value parameters. Evaluating `std::move(x)` or `rstd::move(x)` gives up the tracked binding `x`,
+even if overload resolution selects a copy. The checker also tracks the source of a selected move
+constructor or move assignment operator, including moves that initialize by-value arguments.
+A writable rvalue-reference parameter or a non-const `&&`-qualified receiver consumes its tracked
+source by default. `std::forward` preserves the value category for the selected operation. A
+complete assignment makes the destination available again. When a binding is moved on only some
+reachable paths, a subsequent read reports a possible use after move.
+
+`[[safety::preserves_owner]]` marks an rvalue-reference parameter or receiver that borrows its
+argument. Apply it to a writable `T&&` parameter or a non-const `&&`-qualified implicit-object
+method. An explicit `move` passed directly to that parameter or receiver leaves the original
+binding available after the call. Lito checks the definition for ownership transfers involving the
+marked parameter or receiver. Borrow invalidation follows the separate `not_invalidating` contract.
 
 `[[safety::consumes]]` describes a writable reference parameter or the implicit receiver of a
-non-const method that is consumed on every normal return. Virtual functions cannot declare this
-effect. Put the attribute on the first declaration. Export that declaration to carry the contract
-through the BMI.
-Lito checks the effect in the implementation and applies it at the call site. A writable
-rvalue-reference parameter or non-const `&&`-qualified receiver without a known effect can
-leave a tracked object possibly moved from.
+non-const method that is consumed on every normal return. Use it to describe consumption through a
+writable lvalue-reference parameter or a method callable on an lvalue. Lito checks explicitly
+declared consumption in the definition and applies it at the call site.
+
+Put either ownership effect on the first declaration, and export that declaration to carry the
+contract through the BMI. Virtual functions cannot declare either effect. The same receiver or
+parameter cannot both consume and preserve ownership.
 
 ```cpp
 class [[safety::owner]] Handle {
@@ -140,11 +149,22 @@ public:
     Handle(Handle&&);
     Handle& operator=(Handle&&);
     int read() const;
-    [[safety::consumes]] Handle take() &&;
+    Handle take() &&;
+    [[safety::preserves_owner]] int inspect() &&;
 };
 
 Handle Handle::take() && {
     return std::move(*this);
+}
+
+int Handle::inspect() && {
+    return read();
+}
+
+int read_after_inspection() {
+    Handle handle;
+    auto value = std::move(handle).inspect();
+    return value + handle.read();
 }
 
 int read_after_transfer() {

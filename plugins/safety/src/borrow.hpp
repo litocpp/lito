@@ -8,6 +8,7 @@ inline constexpr char not_invalidating_annotation[] = "safety::not_invalidating"
 
 inline constexpr char owner_annotation[] = "safety::owner";
 inline constexpr char consumes_annotation[] = "safety::consumes";
+inline constexpr char preserves_owner_annotation[] = "safety::preserves_owner";
 
 enum class SafetyProblem {
     InvalidatedBorrow,
@@ -17,12 +18,13 @@ enum class SafetyProblem {
     PossiblyMovedOwner,
     MoveWithBorrow,
     ConsumeContract,
+    PreserveOwnerContract,
 };
 
 auto is_borrowed(clang::QualType type) -> bool;
 
 auto is_owner(clang::QualType type) -> bool;
-auto validate_consume_contract(
+auto validate_owner_contract(
     const clang::FunctionDecl& function,
     llvm::function_ref<void(clang::SourceLocation, llvm::StringRef, clang::SourceLocation)> diagnose)
     -> void;

@@ -52,9 +52,11 @@ struct FunctionEffects {
     bool                 stable_receiver {};
     bool                 borrows_receiver {};
     bool                 consumes_receiver {};
+    bool                 preserves_receiver {};
     llvm::SmallBitVector stable_parameters;
     llvm::SmallBitVector borrows_parameters;
     llvm::SmallBitVector consumes_parameters;
+    llvm::SmallBitVector preserves_parameters;
 };
 
 auto function_effects(const clang::FunctionDecl& function) -> FunctionEffects {
@@ -62,9 +64,11 @@ auto function_effects(const clang::FunctionDecl& function) -> FunctionEffects {
     effects.stable_parameters.resize(function.getNumParams());
     effects.borrows_parameters.resize(function.getNumParams());
     effects.consumes_parameters.resize(function.getNumParams());
+    effects.preserves_parameters.resize(function.getNumParams());
     for (const auto* declaration : function.redecls()) {
         effects.stable_receiver |= annotated(*declaration, not_invalidating_annotation);
         effects.consumes_receiver |= annotated(*declaration, consumes_annotation);
+        effects.preserves_receiver |= annotated(*declaration, preserves_owner_annotation);
         if (const auto* method = llvm::dyn_cast<clang::CXXMethodDecl>(declaration);
             method != nullptr && method->isImplicitObjectMemberFunction())
             effects.borrows_receiver |=
@@ -76,6 +80,8 @@ auto function_effects(const clang::FunctionDecl& function) -> FunctionEffects {
             if (parameter->hasAttr<clang::LifetimeBoundAttr>())
                 effects.borrows_parameters[i] = true;
             if (annotated(*parameter, consumes_annotation)) effects.consumes_parameters[i] = true;
+            if (annotated(*parameter, preserves_owner_annotation))
+                effects.preserves_parameters[i] = true;
         }
     }
     // Instantiated declarations can have a different parameter list after pack expansion.
@@ -86,9 +92,13 @@ auto function_effects(const clang::FunctionDecl& function) -> FunctionEffects {
         effects.stable_receiver |= inherited.stable_receiver;
         effects.borrows_receiver |= inherited.borrows_receiver;
         effects.consumes_receiver |= inherited.consumes_receiver;
+        effects.preserves_receiver |= inherited.preserves_receiver;
+        effects.consumes_receiver |= inherited.consumes_receiver;
         for (unsigned i = 0; i < function.getNumParams(); ++i) {
             if (inherited.stable_parameters[i]) effects.stable_parameters[i] = true;
             if (inherited.borrows_parameters[i]) effects.borrows_parameters[i] = true;
+            if (inherited.consumes_parameters[i]) effects.consumes_parameters[i] = true;
+            if (inherited.preserves_parameters[i]) effects.preserves_parameters[i] = true;
         }
     }
     return effects;
@@ -163,6 +173,35 @@ auto value_category_cast(const clang::CallExpr& call) -> bool {
              callee->isInStdNamespace()));
 }
 
+auto explicit_move(const clang::CallExpr& call) -> bool {
+    return call.getNumArgs() == 1 && call.isCallToStdMove();
+}
+
+auto writable_rvalue_reference(clang::QualType type) -> bool {
+    return type->isRValueReferenceType() && ! type->getPointeeType().isConstQualified();
+}
+
+auto collect_preserved_moves(const clang::Expr*                          expression,
+                             std::unordered_set<const clang::CallExpr*>& moves) -> void {
+    if (expression == nullptr) return;
+    expression = expression->IgnoreParens();
+    if (const auto* cast = llvm::dyn_cast<clang::CastExpr>(expression);
+        cast != nullptr && cast->getCastKind() == clang::CK_NoOp) {
+        collect_preserved_moves(cast->getSubExpr(), moves);
+    } else if (const auto* call = llvm::dyn_cast<clang::CallExpr>(expression);
+               call != nullptr && value_category_cast(*call)) {
+        if (explicit_move(*call)) moves.insert(call);
+        collect_preserved_moves(call->getArg(0), moves);
+    } else if (const auto* binary = llvm::dyn_cast<clang::BinaryOperator>(expression);
+               binary != nullptr && binary->getOpcode() == clang::BO_Comma) {
+        collect_preserved_moves(binary->getRHS(), moves);
+    } else if (const auto* conditional = llvm::dyn_cast<clang::ConditionalOperator>(expression);
+               conditional != nullptr && conditional->isGLValue()) {
+        collect_preserved_moves(conditional->getTrueExpr(), moves);
+        collect_preserved_moves(conditional->getFalseExpr(), moves);
+    }
+}
+
 auto owner_operand(const clang::Expr* expression) -> const clang::Expr* {
     if (expression == nullptr) return nullptr;
     expression = expression->IgnoreParens();
@@ -175,6 +214,12 @@ auto owner_operand(const clang::Expr* expression) -> const clang::Expr* {
         binary != nullptr && binary->getOpcode() == clang::BO_Comma)
         return owner_operand(binary->getRHS());
     return expression;
+}
+
+auto call_storage_origin(const clang::FunctionDecl& function, const clang::Expr* expression)
+    -> Origin {
+    const auto* operand = owner_operand(expression);
+    return storage_origin(function, operand == nullptr ? expression : operand);
 }
 
 auto assignment_operands(const Call& call) -> std::pair<const clang::Expr*, const clang::Expr*> {
@@ -265,6 +310,8 @@ class FunctionAnalysis {
     std::unordered_map<const clang::FunctionDecl*, FunctionEffects> effects_;
     std::unordered_set<Origin>                                      stable_;
     std::unordered_set<Origin>                                      consumed_on_return_;
+    std::unordered_set<Origin>                                      preserved_;
+    std::unordered_set<const clang::CallExpr*>                      preserved_moves_;
     std::unordered_map<const clang::Stmt*, LiveViews>               live_at_move_;
     llvm::function_ref<void(SafetyProblem, clang::SourceLocation, clang::SourceLocation)> diagnose_;
     bool reporting_ {};
@@ -300,7 +347,7 @@ class FunctionAnalysis {
                     merge_borrows(result, nested);
                     return;
                 }
-                const auto* origin = storage_origin(function_, source);
+                const auto* origin = call_storage_origin(function_, source);
                 if (origin == nullptr) return;
                 const auto size = result.size();
                 for (const auto& borrow : state)
@@ -354,15 +401,17 @@ class FunctionAnalysis {
         const auto& summary = effects(*call.function);
         if (const auto* method = llvm::dyn_cast<clang::CXXMethodDecl>(call.function);
             call.receiver != nullptr && ! method->isConst() && ! summary.stable_receiver)
-            invalidate(state, storage_origin(function_, call.receiver), statement.getBeginLoc());
+            invalidate(
+                state, call_storage_origin(function_, call.receiver), statement.getBeginLoc());
 
         for (unsigned i = 0;
              i < std::min<std::size_t>(call.arguments.size(), call.function->getNumParams());
              ++i) {
             auto target = call.function->getParamDecl(i)->getType()->getPointeeType();
             if (! target.isNull() && ! target.isConstQualified() && ! summary.stable_parameters[i])
-                invalidate(
-                    state, storage_origin(function_, call.arguments[i]), statement.getBeginLoc());
+                invalidate(state,
+                           call_storage_origin(function_, call.arguments[i]),
+                           statement.getBeginLoc());
         }
     }
 
@@ -374,12 +423,17 @@ class FunctionAnalysis {
             llvm::isa<clang::CXXThisExpr>(unary->getSubExpr()->IgnoreParenImpCasts()))
             expression = unary->getSubExpr()->IgnoreParenImpCasts();
         if (llvm::isa<clang::CXXThisExpr>(expression))
-            return consumed_on_return_.contains(&function_) ? &function_ : nullptr;
+            return consumed_on_return_.contains(&function_) || preserved_.contains(&function_)
+                       ? &function_
+                       : nullptr;
         const auto* variable = local_variable(expression);
         if (variable == nullptr || variable->getDeclContext() != &function_) return nullptr;
-        if (consumed_on_return_.contains(variable)) return variable;
+        if (consumed_on_return_.contains(variable) || preserved_.contains(variable))
+            return variable;
         const auto type = variable->getType();
-        return ! type->isReferenceType() && is_owner(type) ? variable : nullptr;
+        if (! type->isReferenceType()) return is_owner(type) ? variable : nullptr;
+        const auto* initializer = owner_operand(variable->getInit());
+        return local_variable(initializer) == variable ? nullptr : owner_origin(initializer);
     }
 
     auto move_owner(FunctionState& state, Origin owner, const clang::Stmt& statement, bool possible)
@@ -387,6 +441,9 @@ class FunctionAnalysis {
         if (owner == nullptr) return;
         const auto location = statement.getBeginLoc();
         const auto entry    = moved_owner(state.owners, owner);
+        if (entry != state.owners.end() && ! entry->possible) return;
+        if (preserved_.contains(owner))
+            diagnose(SafetyProblem::PreserveOwnerContract, location, owner->getLocation());
         if (entry == state.owners.end())
             state.owners.push_back({ owner, location, possible });
         else if (! possible)
@@ -420,7 +477,20 @@ class FunctionAnalysis {
 
     auto apply_ownership(FunctionState& state, const clang::Stmt& statement, const Call& call)
         -> void {
-        if (call.function == nullptr) return;
+        if (call.function == nullptr) {
+            const auto* invocation = llvm::dyn_cast<clang::CallExpr>(&statement);
+            if (invocation == nullptr) return;
+            const auto  type = invocation->getCallee()->getType()->getPointeeType();
+            const auto* signature =
+                type.isNull() ? nullptr : type->getAs<clang::FunctionProtoType>();
+            if (signature == nullptr) return;
+            for (unsigned i = 0; i < std::min(signature->getNumParams(), invocation->getNumArgs());
+                 ++i) {
+                if (writable_rvalue_reference(signature->getParamType(i)))
+                    move_from(state, invocation->getArg(i), statement, false);
+            }
+            return;
+        }
         if (const auto* ctor = llvm::dyn_cast<clang::CXXConstructorDecl>(call.function);
             ctor != nullptr && ctor->isMoveConstructor() && ! call.arguments.empty() &&
             is_owner(ctor->getFunctionObjectParameterType())) {
@@ -445,16 +515,31 @@ class FunctionAnalysis {
 
         const auto& summary = effects(*call.function);
         if (method != nullptr && ! method->isConst() &&
-            (summary.consumes_receiver || method->getRefQualifier() == clang::RQ_RValue)) {
-            move_from(state, call.receiver, statement, ! summary.consumes_receiver);
+            (summary.consumes_receiver ||
+             (method->getRefQualifier() == clang::RQ_RValue && ! summary.preserves_receiver))) {
+            move_from(state, call.receiver, statement, false);
         }
         for (unsigned i = 0;
              i < std::min<std::size_t>(call.arguments.size(), call.function->getNumParams());
              ++i) {
             const auto type = call.function->getParamDecl(i)->getType();
             if (summary.consumes_parameters[i] ||
-                (type->isRValueReferenceType() && ! type->getPointeeType().isConstQualified()))
-                move_from(state, call.arguments[i], statement, ! summary.consumes_parameters[i]);
+                (writable_rvalue_reference(type) && ! summary.preserves_parameters[i]))
+                move_from(state, call.arguments[i], statement, false);
+        }
+    }
+
+    auto record_preserved_moves(const clang::Stmt& statement) -> void {
+        const auto call = call_from(statement);
+        if (call.function == nullptr) return;
+        const auto& summary = effects(*call.function);
+        if (summary.preserves_receiver) collect_preserved_moves(call.receiver, preserved_moves_);
+        for (unsigned i = 0;
+             i < std::min<std::size_t>(call.arguments.size(), call.function->getNumParams());
+             ++i) {
+            if (summary.preserves_parameters[i] &&
+                writable_rvalue_reference(call.function->getParamDecl(i)->getType()))
+                collect_preserved_moves(call.arguments[i], preserved_moves_);
         }
     }
 
@@ -521,9 +606,14 @@ class FunctionAnalysis {
 
         const auto cfg_statement = element.getAs<clang::CFGStmt>();
         if (! cfg_statement) return;
-        const auto& statement = *cfg_statement->getStmt();
+        const auto& statement       = *cfg_statement->getStmt();
         const auto* call_expression = llvm::dyn_cast<clang::CallExpr>(&statement);
-        if (call_expression != nullptr && value_category_cast(*call_expression)) return;
+        if (call_expression != nullptr && value_category_cast(*call_expression)) {
+            if (uses_owner && explicit_move(*call_expression) &&
+                ! preserved_moves_.contains(call_expression))
+                move_from(state, call_expression->getArg(0), statement, false);
+            return;
+        }
         const auto call = call_from(statement);
         if (uses_owner) apply_ownership(state, statement, call);
         apply_call(state.borrows, statement, call);
@@ -645,17 +735,19 @@ public:
         const auto& summary = effects(function_);
         if (summary.stable_receiver) stable_.insert(&function_);
         if (summary.consumes_receiver) consumed_on_return_.insert(&function_);
+        if (summary.preserves_receiver) preserved_.insert(&function_);
         for (unsigned i = 0; i < function_.getNumParams(); ++i) {
             if (summary.stable_parameters[i]) stable_.insert(function_.getParamDecl(i));
             if (summary.consumes_parameters[i])
                 consumed_on_return_.insert(function_.getParamDecl(i));
+            if (summary.preserves_parameters[i]) preserved_.insert(function_.getParamDecl(i));
         }
-        uses_owner |= ! consumed_on_return_.empty();
+        uses_owner |= ! consumed_on_return_.empty() || ! preserved_.empty();
         if (! uses_owner && ! creates_borrow && stable_.empty()) return;
 
         clang::CFG::BuildOptions options;
         options.setAlwaysAdd(clang::Stmt::DeclRefExprClass);
-        options.AddLifetime = true;
+        options.AddLifetime     = true;
         options.AddInitializers = uses_owner;
         auto cfg                = clang::CFG::buildCFG(
             &function_, function_.getBody(), &function_.getASTContext(), options);
@@ -664,10 +756,12 @@ public:
         std::unordered_set<const clang::DeclRefExpr*> writes;
         for (const auto* block : *cfg)
             for (const auto& element : *block)
-                if (auto statement = element.getAs<clang::CFGStmt>())
+                if (auto statement = element.getAs<clang::CFGStmt>()) {
+                    if (uses_owner) record_preserved_moves(*statement->getStmt());
                     if (const auto* target = assignment(*statement->getStmt()).first;
                         target != nullptr && write_only_assignment(*statement->getStmt(), *target))
                         writes.insert(target);
+                }
         if (uses_owner && creates_borrow) track_live_views(*cfg, writes);
 
         std::vector<std::optional<FunctionState>> inputs(cfg->getNumBlockIDs());
@@ -710,32 +804,54 @@ public:
     }
 };
 
-auto validate_consume_contract(
+auto validate_owner_contract(
     const clang::FunctionDecl& function,
     llvm::function_ref<void(clang::SourceLocation, llvm::StringRef, clang::SourceLocation)>
         diagnose) -> void {
     const auto& first      = *function.getCanonicalDecl();
     const auto* method     = llvm::dyn_cast<clang::CXXMethodDecl>(&function);
     const auto  is_virtual = method != nullptr && method->isVirtual();
-    const auto  validate   = [&](const clang::Decl& current, const clang::Decl& original) {
-        if (! annotated(current, consumes_annotation)) return;
-        if (is_virtual)
-            diagnose(current.getLocation(),
-                     "safety: 'safety::consumes' cannot apply to virtual functions",
-                     {});
-        else if (! annotated(original, consumes_annotation))
-            diagnose(current.getLocation(),
-                     "safety: 'safety::consumes' must appear on the first declaration",
-                     original.getLocation());
-        else if (annotated(current, not_invalidating_annotation) ||
-                 annotated(original, not_invalidating_annotation))
+    const auto  validate   = [&](const clang::Decl& current,
+                                 const clang::Decl& original,
+                                 bool               move_source = false) {
+        for (const auto* attribute : { consumes_annotation, preserves_owner_annotation }) {
+            if (! annotated(current, attribute)) continue;
+            if (is_virtual)
+                diagnose(current.getLocation(),
+                         std::format("safety: '{}' cannot apply to virtual functions", attribute),
+                         {});
+            else if (! annotated(original, attribute))
+                diagnose(
+                    current.getLocation(),
+                    std::format("safety: '{}' must appear on the first declaration", attribute),
+                    original.getLocation());
+        }
+        const bool consumes =
+            annotated(current, consumes_annotation) || annotated(original, consumes_annotation);
+        const bool preserves = annotated(current, preserves_owner_annotation);
+        if (consumes && (annotated(current, not_invalidating_annotation) ||
+                         annotated(original, not_invalidating_annotation)))
             diagnose(current.getLocation(),
                      "safety: 'safety::consumes' conflicts with 'safety::not_invalidating'",
                      {});
+        if (preserves && consumes)
+            diagnose(current.getLocation(),
+                     "safety: 'safety::preserves_owner' conflicts with 'safety::consumes'",
+                     {});
+        if (preserves && move_source)
+            diagnose(current.getLocation(),
+                     "safety: 'safety::preserves_owner' cannot apply to the source of a move "
+                     "constructor or move assignment",
+                     {});
     };
     validate(function, first);
+    const auto* constructor = llvm::dyn_cast<clang::CXXConstructorDecl>(&function);
+    const bool  moves =
+        method != nullptr && ((constructor != nullptr && constructor->isMoveConstructor()) ||
+                              method->isMoveAssignmentOperator());
     for (unsigned i = 0; i < function.getNumParams(); ++i) {
-        validate(*function.getParamDecl(i), *first.getParamDecl(i));
+        const bool move_source = moves && i == (method->isExplicitObjectMemberFunction() ? 1 : 0);
+        validate(*function.getParamDecl(i), *first.getParamDecl(i), move_source);
     }
 }
 

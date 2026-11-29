@@ -49,7 +49,8 @@ enum class Operation : unsigned
     PossiblyMovedOwner,
     MoveWithBorrow,
     ConsumeContract,
-    ConsumeDeclaration,
+    PreserveOwnerContract,
+    OwnerDeclaration,
     Dereference,
     Arrow,
     Subscript,
@@ -143,8 +144,8 @@ class Checker : public clang::RecursiveASTVisitor<Checker> {
 
     auto function(clang::FunctionDecl& function) -> void {
         validate_function(function);
-        validate_consume_contract(function, [&](auto location, auto message, auto original) {
-            if (report(location, Operation::ConsumeDeclaration, message) && original.isValid())
+        validate_owner_contract(function, [&](auto location, auto message, auto original) {
+            if (report(location, Operation::OwnerDeclaration, message) && original.isValid())
                 compiler_.getDiagnostics().Report(
                     original,
                     compiler_.getDiagnostics().getCustomDiagID(clang::DiagnosticsEngine::Note,
@@ -239,6 +240,17 @@ class Checker : public clang::RecursiveASTVisitor<Checker> {
                             diagnostics.getCustomDiagID(
                                 clang::DiagnosticsEngine::Note,
                                 "the consumed receiver or parameter is declared here"));
+                    break;
+                case SafetyProblem::PreserveOwnerContract:
+                    if (report(location,
+                               Operation::PreserveOwnerContract,
+                               "safety: operation can move an owner protected by "
+                               "'safety::preserves_owner'"))
+                        diagnostics.Report(
+                            related,
+                            diagnostics.getCustomDiagID(
+                                clang::DiagnosticsEngine::Note,
+                                "the protected receiver or parameter is declared here"));
                     break;
                 }
             });

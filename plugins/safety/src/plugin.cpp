@@ -85,7 +85,8 @@ enum class Marker
     Borrowed,
     NotInvalidating,
     Owner,
-    Consumes
+    Consumes,
+    PreservesOwner
 };
 
 template<Marker Kind>
@@ -94,7 +95,8 @@ class MarkerAttribute final : public clang::ParsedAttrInfo {
         if constexpr (Kind == Marker::Borrowed) return borrowed_annotation;
         if constexpr (Kind == Marker::NotInvalidating) return not_invalidating_annotation;
         if constexpr (Kind == Marker::Owner) return owner_annotation;
-        return consumes_annotation;
+        if constexpr (Kind == Marker::Consumes) return consumes_annotation;
+        return preserves_owner_annotation;
     }();
 
 public:
@@ -116,6 +118,10 @@ public:
                 if constexpr (Kind == Marker::Consumes) {
                     if (type->isReferenceType() && ! type.getNonReferenceType().isConstQualified())
                         return true;
+                } else if constexpr (Kind == Marker::PreservesOwner) {
+                    if (type->isRValueReferenceType() &&
+                        ! type.getNonReferenceType().isConstQualified())
+                        return true;
                 } else {
                     if (type->isReferenceType() || type->isPointerType()) return true;
                 }
@@ -123,13 +129,21 @@ public:
             if (const auto* method = llvm::dyn_cast<clang::CXXMethodDecl>(declaration);
                 method != nullptr && method->isImplicitObjectMemberFunction() &&
                 ! llvm::isa<clang::CXXConstructorDecl, clang::CXXDestructorDecl>(method) &&
-                (Kind != Marker::Consumes || ! method->isConst()))
-                return true;
+                (Kind == Marker::NotInvalidating || ! method->isConst())) {
+                if constexpr (Kind != Marker::PreservesOwner) return true;
+                if (method->getRefQualifier() == clang::RQ_RValue) return true;
+            }
             if constexpr (Kind == Marker::Consumes) {
                 attribute_diagnostic(sema,
                                      attribute.getLoc(),
                                      "'safety::consumes' applies to a non-const implicit-object "
                                      "method or a writable reference parameter");
+            } else if constexpr (Kind == Marker::PreservesOwner) {
+                attribute_diagnostic(
+                    sema,
+                    attribute.getLoc(),
+                    "'safety::preserves_owner' applies to a non-const implicit-object "
+                    "'&&' method or a writable rvalue-reference parameter");
             } else {
                 attribute_diagnostic(sema,
                                      attribute.getLoc(),
@@ -195,5 +209,8 @@ static clang::ParsedAttrInfoRegistry::Add<
 static clang::ParsedAttrInfoRegistry::Add<
     safety_plugin::MarkerAttribute<safety_plugin::Marker::Consumes>>
     consumes_attribute("safety::consumes", "marks a consuming receiver or reference parameter");
+static clang::ParsedAttrInfoRegistry::Add<
+    safety_plugin::MarkerAttribute<safety_plugin::Marker::PreservesOwner>>
+    preserves_owner_attribute("safety::preserves_owner", "marks a non-consuming rvalue input");
 static clang::FrontendPluginRegistry::Add<safety_plugin::Plugin>
     safety_plugin_registration("safety", "checks explicit unsafe operations");
