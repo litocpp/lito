@@ -9,6 +9,7 @@ module;
 #include <clang/Lex/Preprocessor.h>
 #include <clang/Lex/PPCallbacks.h>
 #include <clang/Parse/Parser.h>
+#include <clang/Parse/RAIIObjectsForParser.h>
 #include <clang/Sema/SemaConsumer.h>
 #include <llvm/Support/MemoryBuffer.h>
 #include <clang/Basic/Diagnostic.h>
@@ -33,7 +34,8 @@ namespace pmacro::clang_bridge
 
 auto prepare_invocation(clang::Sema&, clang::Decl&) -> void;
 auto prepare_function_invocation(clang::Sema&,
-                                 clang::Decl&,
+                                 clang::Decl*,
+                                 clang::SourceLocation,
                                  const clang::AnnotateAttr&,
                                  clang::CharSourceRange) -> void;
 auto generated_spelling(clang::Sema&, clang::SourceLocation) -> clang::SourceLocation;
@@ -383,23 +385,49 @@ public:
 
     auto diagAppertainsToStmt(clang::Sema&             sema,
                               const clang::ParsedAttr& attribute,
-                              const clang::Stmt*) const -> bool override {
+                              const clang::Stmt*       statement) const -> bool override {
+        const auto* scope = sema.getCurScope();
+        if (llvm::isa<clang::NullStmt>(statement) && scope && scope->isCompoundStmtScope() &&
+            scope->getFnParent())
+            return true;
         report(sema.getDiagnostics(),
                attribute.getLoc(),
                clang::DiagnosticsEngine::Error,
-               "'pmacro::invoke' requires a standalone namespace-scope attribute declaration");
+               "'pmacro::invoke' requires a standalone statement in a function block");
         return false;
     }
 
     auto handleDeclAttribute(clang::Sema&             sema,
                              clang::Decl*             declaration,
                              const clang::ParsedAttr& attribute) const -> AttrHandling override {
+        auto invocation = parse(sema, attribute);
+        if (! invocation) return AttributeNotApplied;
+        const auto& [control, arguments] = *invocation;
+        prepare_function_invocation(
+            sema, declaration, declaration->getEndLoc(), *control, arguments);
+        return AttributeApplied;
+    }
+
+    auto handleStmtAttribute(clang::Sema&             sema,
+                             clang::Stmt*             statement,
+                             const clang::ParsedAttr& attribute,
+                             clang::Attr*&) const -> AttrHandling override {
+        auto invocation = parse(sema, attribute);
+        if (! invocation) return AttributeNotApplied;
+        const auto& [control, arguments] = *invocation;
+        prepare_function_invocation(sema, nullptr, statement->getEndLoc(), *control, arguments);
+        return AttributeApplied;
+    }
+
+private:
+    static auto parse(clang::Sema& sema, const clang::ParsedAttr& attribute)
+        -> std::optional<std::pair<clang::AnnotateAttr*, clang::CharSourceRange>> {
         if (generated_spelling(sema, attribute.getLoc()).isMacroID()) {
             report(sema.getDiagnostics(),
                    attribute.getLoc(),
                    clang::DiagnosticsEngine::Error,
                    "'pmacro::invoke' requires source-spelled token input");
-            return AttributeNotApplied;
+            return {};
         }
         auto parsed = parse_string_arguments(sema, attribute, "'pmacro::invoke'", true);
         if (! parsed || parsed->values.size() != 1) {
@@ -408,14 +436,12 @@ public:
                    clang::DiagnosticsEngine::Error,
                    "'pmacro::invoke' requires an ordinary string literal macro identity and "
                    "a comma before any token arguments");
-            return AttributeNotApplied;
+            return {};
         }
         auto  annotation = invoke_annotation.str() + parsed->values.front();
         auto* control =
             clang::AnnotateAttr::Create(sema.Context, annotation, nullptr, 0, parsed->range);
-        declaration->addAttr(control);
-        prepare_function_invocation(sema, *declaration, *control, parsed->tail);
-        return AttributeApplied;
+        return std::pair(control, parsed->tail);
     }
 };
 
@@ -744,13 +770,13 @@ public:
                           llvm::StringRef    name,
                           llvm::StringRef    provider,
                           pmacro::Span       call_site,
-                          const clang::Decl& declaration) -> void {
+                          const clang::Decl* declaration) -> void {
         macro_identity_.assign(package.data(), package.size());
         macro_identity_.append("::");
         macro_identity_.append(name.data(), name.size());
         provider_identity_.assign(provider.data(), provider.size());
         call_site_   = call_site;
-        declaration_ = &declaration;
+        declaration_ = declaration;
         outputs_.clear();
     }
 
@@ -834,7 +860,7 @@ private:
 
     auto emit_stream(OutputLocation location, pmacro::host::StreamHandle output) noexcept
         -> std::expected<void, Error> override {
-        if (! declaration_ || ! get_stream(output) ||
+        if (! call_site_.source() || ! get_stream(output) ||
             (location != OutputLocation::AfterItem && location != OutputLocation::NamespaceEnd) ||
             (location == OutputLocation::NamespaceEnd && ! namespace_output_))
             return std::unexpected(Error::InvalidArgument);
@@ -1065,14 +1091,15 @@ private:
 
     auto current_declaration() noexcept
         -> std::expected<std::shared_ptr<const Declaration>, DeclarationError> override {
-        if (! declaration_) return std::unexpected(DeclarationError::NotInInvocation);
+        if (! call_site_.source()) return std::unexpected(DeclarationError::NotInInvocation);
+        if (! declaration_) return std::unexpected(DeclarationError::UnsupportedDeclaration);
         return declaration_query ? declaration_query(*declaration_)
                                  : declarations_.get(*declaration_);
     }
 
     auto fragment_stream(const CodeFragment& fragment) noexcept
         -> std::expected<pmacro::host::StreamHandle, FragmentError> override {
-        if (! declaration_) return std::unexpected(FragmentError::NotInInvocation);
+        if (! call_site_.source()) return std::unexpected(FragmentError::NotInInvocation);
         auto source = sources_.fragment_source(fragment, call_site_);
         if (! source) return std::unexpected(source.error());
         auto handle = make_stream(fragment.text, source->span, source->exact, true);

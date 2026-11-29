@@ -185,7 +185,7 @@ Registration and dependency selection retain the actual provider package identit
 through `pmacro::derive`; `FunctionInput` definitions are invoked through `pmacro::invoke`. All three
 receive and return token streams. Provider code and the public pmacro module use C++23 and `import std`.
 
-A function macro is a standalone attribute declaration at global or namespace scope:
+A function macro can be invoked as a standalone attribute declaration at global or namespace scope.
 
 ```cpp
 [[pmacro::invoke("entity::entity_input", AlbumInput, AlbumFields, album, {
@@ -208,9 +208,18 @@ the control attribute, while `invocation_span` includes the standalone declarati
 semicolon. `scope` and `after_item_export` describe the real lexical and export context, without a
 host declaration. `Context::declaration()` returns `UnsupportedDeclaration` for this callback.
 
-The returned tokens replace the invocation with zero or more declarations. This does not use a
-preprocessor macro wrapper or pragma. Class members, statements, expressions and type positions are
-outside the function-macro invocation boundary.
+At namespace scope, the returned tokens produce zero or more declarations. Inside a function body,
+write `[[pmacro::invoke(...)]];` as a standalone statement in a braced block. The returned tokens may
+produce statements and local declarations in that block. The generated code can refer to parameters
+and local variables, and later statements can use the generated declarations. `FunctionInput::scope`
+is `DeclarationScope::Block` and `after_item_export` is `NotExported`. `Context::emit(AfterItem, ...)`
+appends tokens in the same block. `NamespaceEnd` is unavailable in this context.
+
+Clang expands a function macro when it parses the function body. In a template the callback receives
+the written tokens, and all instantiations use the already-expanded body. Clang performs normal
+substitution on that generated C++. Use braces to put an invocation in a control-flow arm or after a
+label. An invocation occupies a full statement, so it cannot be used as an expression, a type, or a
+standalone class member.
 
 Write the invocation and its arguments directly in source. Combining it with preprocessing macros,
 whether as an outer wrapper or inside its arguments, is unsupported. Such combinations have no

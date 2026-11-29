@@ -218,6 +218,10 @@ static_assert(export_deferred::invoked_after == 42);
 static_assert(__is_same(export_deferred::invoked_later_type, export_deferred::Later));
 static_assert(export_deferred::invoked_end() == sizeof(export_deferred::Later));
 static_assert(invoked_Private() == 42 && make_input().value == 42);
+export template<class T>
+constexpr T block_adjust(T value) {
+    [[pmacro::invoke("compiler-test::statements", return value + 2;)]];
+}
 ''')
 run("invoke-interface", flags + plugin + ["-c", str(invoke_interface),
                                          f"-fmodule-output={build / 'invoked.pcm'}",
@@ -231,6 +235,7 @@ static_assert(__is_same(invoked_block::invoked_later_type, invoked_block::Later)
 static_assert(invoked_block::invoked_end() == sizeof(invoked_block::Later));
 static_assert(invoked_namespace::invoked_Namespace() == 42 && invoked_namespace::invoked_Inline() == 42);
 static_assert(export_deferred::invoked_after == 42);
+static_assert(block_adjust(40) == 42 && block_adjust(40L) == 42L);
 int main() { return make_input().value != 42; }
 ''')
 run("invoke-independent-importer", flags + [str(invoke_importer), str(build / "invoked.o"),
@@ -244,8 +249,10 @@ run("invoke-private-not-exported", flags + ["-fsyntax-only", str(invoke_private)
 invoke_cases = {
     "invoke-record": ('struct Member { [[pmacro::invoke("compiler-test::declarations")]]; };',
                       "namespace-scope"),
-    "invoke-function-body": ('void body() { [[pmacro::invoke("compiler-test::declarations")]]; }',
-                             "namespace-scope"),
+    "invoke-unbraced": ('void body(bool run) { if (run) [[pmacro::invoke("compiler-test::statements")]]; }',
+                        "standalone statement in a function block"),
+    "invoke-uninstantiated": ('template<class T> void body() { [[pmacro::invoke("missing::macro", T)]]; }',
+                              "required kind"),
     "invoke-expression": ('int value = [[pmacro::invoke("compiler-test::declarations")]];',
                           "expected"),
     "invoke-attached-record": ('[[pmacro::invoke("compiler-test::declarations")]] struct Attached {};',

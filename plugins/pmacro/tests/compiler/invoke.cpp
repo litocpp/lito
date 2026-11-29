@@ -78,6 +78,32 @@ static_assert(invoked_from_derive == 42);
 [[pmacro::invoke("compiler-test::function_depth", 63)]];
 static_assert(invoked_depth == 64);
 
+template<class T>
+constexpr T adjust(T value) {
+    [[pmacro::invoke("compiler-test::statements", T result = value + 1;)]];
+    if (result > 0) {
+        [[pmacro::invoke("compiler-test::statements", result += 1;)]];
+    }
+    return result;
+}
+static_assert(adjust(40) == 42 && adjust(40L) == 42L);
+
+struct Outer {
+    struct Inner {
+        constexpr int value() const {
+            [[pmacro::invoke(
+                "compiler-test::statements",
+                auto get =
+                    [] {
+                        [[pmacro::invoke("compiler-test::statements", return 42;)]];
+                    };)]]
+            ;
+            return get();
+        }
+    };
+};
+static_assert(Outer::Inner {}.value() == 42);
+
 int main() {
     return pair.first.value == 42 ? 0 : 1;
 }

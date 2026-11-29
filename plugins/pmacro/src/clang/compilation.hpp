@@ -110,29 +110,38 @@ public:
             }
     }
 
-    auto prepare_function(clang::Decl&               declaration,
+    auto prepare_function(clang::Decl*               declaration,
+                          clang::SourceLocation      semicolon,
                           const clang::AnnotateAttr& attribute,
                           clang::CharSourceRange     arguments) -> void {
         if (compiler_.getDiagnostics().hasErrorOccurred()) return;
-        auto input = capture(declaration, false);
-        if (! input) return;
-        auto site = state_.sources().attribute_span(attribute);
-        if (! site || input->tokens.empty() || input->current == 0 ||
-            input->tokens.front().getLocation() != state_.sources().location(*site) ||
-            ! parser().getCurToken().is(clang::tok::semi) ||
-            input->current + 1 != input->tokens.size()) {
-            fail(attribute.getLocation(),
-                 "'pmacro::invoke' requires its own attribute declaration");
+        semicolon                = state_.sources().output_location(semicolon);
+        const auto site          = state_.sources().attribute_span(attribute);
+        const auto argument_span = state_.sources().spelling(arguments);
+        const auto site_text     = site ? state_.sources().text(*site) : std::nullopt;
+        if (! site_text || ! llvm::StringRef(*site_text).starts_with("[[") ||
+            ! llvm::StringRef(*site_text).ends_with("]]") || ! argument_span ||
+            semicolon.isMacroID()) {
+            fail(attribute.getLocation(), "'pmacro::invoke' requires source-spelled token input");
             return;
         }
-        auto        site_text   = state_.sources().text(*site);
-        const auto  beginning   = state_.sources().location(*site);
-        const auto& manager     = compiler_.getSourceManager();
-        auto        file_tokens = raw(manager.getLocForStartOfFile(manager.getFileID(beginning)));
-        auto at = std::find_if(file_tokens.begin(), file_tokens.end(), [&](const auto& token) {
-            return token.getLocation() == beginning;
+        const auto beginning = state_.sources().location(*site);
+        const auto site_end =
+            state_.sources().location(Span(site->source(), site->end(), site->end()));
+        const auto following = raw(site_end);
+        const auto next = std::find_if(following.begin(), following.end(), [&](const auto& token) {
+            return ! excluded_invocation(token.getLocation());
         });
-        const auto previous = [&](auto current) {
+        if (next == following.end() || ! next->is(clang::tok::semi) ||
+            next->getLocation() != semicolon) {
+            fail(attribute.getLocation(),
+                 "'pmacro::invoke' requires its own attribute declaration or statement");
+            return;
+        }
+        const auto& manager     = compiler_.getSourceManager();
+        const auto  file_tokens = raw(manager.getLocForStartOfFile(manager.getFileID(beginning)));
+        const auto  at          = raw(beginning).begin();
+        const auto  previous    = [&](auto current) {
             while (current != file_tokens.begin()) {
                 --current;
                 if (! excluded_invocation(current->getLocation())) return current;
@@ -144,29 +153,23 @@ public:
         if (prior != file_tokens.end() && before_prior != file_tokens.end() &&
             prior->is(clang::tok::r_square) && before_prior->is(clang::tok::r_square)) {
             fail(attribute.getLocation(),
-                 "'pmacro::invoke' requires its own attribute declaration");
+                 "'pmacro::invoke' requires its own attribute declaration or statement");
             return;
         }
-        const auto site_end =
-            state_.sources().location(Span(site->source(), site->end(), site->end()));
-        const auto closing_end =
-            clang::Lexer::getLocForEndOfToken(input->tokens[input->current - 1].getLocation(),
-                                              0,
-                                              compiler_.getSourceManager(),
-                                              compiler_.getLangOpts());
-        const auto argument_span = state_.sources().spelling(arguments);
-        if (! site_text || ! llvm::StringRef(*site_text).starts_with("[[") ||
-            ! llvm::StringRef(*site_text).ends_with("]]") || ! argument_span ||
-            closing_end != site_end || state_.sources().location(*site).isMacroID()) {
-            fail(attribute.getLocation(), "'pmacro::invoke' requires source-spelled token input");
+        if (! declaration && prior != file_tokens.end() && prior->is(clang::tok::colon)) {
+            fail(attribute.getLocation(), "'pmacro::invoke' after a label requires a braced block");
             return;
         }
-        auto source = state_.sources().text(*argument_span);
-        if (! source) {
+        const auto source = state_.sources().text(*argument_span);
+        const auto span =
+            state_.sources().spelling(clang::CharSourceRange::getTokenRange(beginning, semicolon));
+        if (! source || ! span) {
             fail(attribute.getLocation(), "cannot locate 'pmacro::invoke' arguments");
             return;
         }
-        auto output = invoke(*input, attribute, host::MacroKind::Function, *source, *argument_span);
+        if (! declaration) block_invocations_.insert(beginning.getRawEncoding());
+        PreparedInput input { .declaration = declaration, .span = *span, .end = semicolon };
+        auto output = invoke(input, attribute, host::MacroKind::Function, *source, *argument_span);
         if (! output) return;
         auto                      after = lex(*output);
         std::vector<clang::Token> deferred;
@@ -181,8 +184,18 @@ public:
             else
                 append(deferred, lex(*text));
         }
-        if (! deferred.empty() && ! insert_namespace_end(declaration, std::move(deferred))) return;
-        insert_after(input->end, std::move(after));
+        if (declaration) {
+            if (! deferred.empty() && ! insert_namespace_end(*declaration, std::move(deferred)))
+                return;
+            insert_after(semicolon, std::move(after));
+        } else if (! after.empty()) {
+            // The null statement already consumed ';'. Replay the current token after the output.
+            auto& p = parser();
+            after.push_back(p.getCurToken());
+            enter(std::move(after));
+            clang::ParenBraceBracketBalancer delimiters(p);
+            p.ConsumeAnyToken();
+        }
     }
 
     auto HandleTopLevelDecl(clang::DeclGroupRef group) -> bool override {
@@ -202,8 +215,8 @@ public:
     }
 
     auto HandleTagDeclDefinition(clang::TagDecl* declaration) -> void override {
-        // Clang drops standalone member attributes before invoking attribute handlers.
-        audit_record_invocations(*declaration);
+        if (llvm::isa<clang::RecordDecl>(declaration) && ! declaration->isFromASTFile())
+            records_.push_back(declaration);
         auto found = prepared_.find(declaration);
         if (found == prepared_.end() || ! completed_.insert(declaration).second) return;
         auto attributes = std::vector<const clang::AnnotateAttr*> {};
@@ -250,6 +263,8 @@ public:
     }
 
     auto HandleTranslationUnit(clang::ASTContext&) -> void override {
+        // Clang drops standalone member attributes. Audit after lexed method bodies have run.
+        for (const auto* record : records_) audit_record_invocations(*record);
         definitions_.validate();
         for (const auto* declaration : derivations_)
             if (! completed_.contains(declaration))
@@ -269,9 +284,7 @@ private:
     }
 
     auto audit_record_invocations(const clang::TagDecl& declaration) -> void {
-        if (! llvm::isa<clang::RecordDecl>(declaration) || declaration.isFromASTFile() ||
-            compiler_.getDiagnostics().hasErrorOccurred())
-            return;
+        if (compiler_.getDiagnostics().hasErrorOccurred()) return;
         auto source = state_.sources().rewrite_span(declaration.getSourceRange());
         if (! source) return;
         auto text = state_.sources().text(*source);
@@ -289,6 +302,8 @@ private:
                 ! tokens[index].is(clang::tok::l_square) ||
                 ! tokens[index + 1].is(clang::tok::l_square))
                 continue;
+            const bool expanded =
+                block_invocations_.contains(tokens[index].getLocation().getRawEncoding());
             std::vector<clang::tok::TokenKind> groups;
             bool                               head = true;
             for (index += 2; index < tokens.size(); ++index) {
@@ -299,7 +314,7 @@ private:
                     ++index;
                     break;
                 }
-                if (groups.empty() && head && index + 2 < tokens.size() &&
+                if (! expanded && groups.empty() && head && index + 2 < tokens.size() &&
                     compiler_.getPreprocessor().getSpelling(token) == "pmacro" &&
                     tokens[index + 1].is(clang::tok::coloncolon) &&
                     compiler_.getPreprocessor().getSpelling(tokens[index + 2]) == "invoke") {
@@ -451,8 +466,7 @@ private:
         }
         return {};
     }
-    auto capture(clang::Decl& declaration, bool resolve_namespace_end = true)
-        -> std::optional<PreparedInput> {
+    auto capture(clang::Decl& declaration) -> std::optional<PreparedInput> {
         auto& p = parser();
         if (llvm::isa<clang::FunctionDecl>(declaration) &&
             ! p.getCurToken().isOneOf(clang::tok::semi, clang::tok::l_brace)) {
@@ -474,11 +488,10 @@ private:
             return {};
         }
         PreparedInput input;
-        input.declaration = &declaration;
-        if (resolve_namespace_end)
-            input.namespace_end = namespace_end(declaration.getLexicalDeclContext());
-        auto tokens  = raw(begin);
-        auto current = std::find_if(tokens.begin(), tokens.end(), [&](const auto& t) {
+        input.declaration   = &declaration;
+        input.namespace_end = namespace_end(declaration.getLexicalDeclContext());
+        auto tokens         = raw(begin);
+        auto current        = std::find_if(tokens.begin(), tokens.end(), [&](const auto& t) {
             return t.getLocation() ==
                    state_.sources().output_location(p.getCurToken().getLocation());
         });
@@ -768,10 +781,11 @@ private:
                                 identity.drop_front(split + 2),
                                 lookup.provider,
                                 *site,
-                                *input.declaration);
+                                input.declaration);
         state_.allow_namespace_output(
             kind == host::MacroKind::Function
-                ? enclosing_namespace(input.declaration->getLexicalDeclContext()) != nullptr
+                ? input.declaration &&
+                      enclosing_namespace(input.declaration->getLexicalDeclContext()) != nullptr
                 : input.namespace_end.isValid());
         const auto source_file =
             compiler_.getSourceManager().getFileID(state_.sources().location(input.span));
@@ -801,7 +815,8 @@ private:
                          .function({ item, *site, input.span }, context);
             break;
         case host::MacroKind::Function: {
-            const auto lexical = lexical_context(*input.declaration);
+            const auto lexical = input.declaration ? lexical_context(*input.declaration)
+                                                   : LexicalContext { DeclarationScope::Block };
             const auto handle =
                 state_.make_stream(arguments, argument_span.value_or(*site), true, true);
             if (! handle) {
@@ -1014,6 +1029,8 @@ private:
     std::unordered_set<const clang::Decl*>                                 derivations_;
     std::unordered_set<clang::Decl*>                                       finished_;
     std::unordered_set<std::size_t>                                        owned_helpers_;
+    std::vector<const clang::TagDecl*>                                     records_;
+    std::unordered_set<unsigned>                                           block_invocations_;
     using Trace = std::vector<std::pair<std::string, clang::SourceLocation>>;
     std::unordered_map<unsigned, Trace>   origins_;
     Trace                                 active_trace_;
@@ -1033,10 +1050,11 @@ auto generated_spelling(clang::Sema& sema, clang::SourceLocation location)
 }
 
 auto prepare_function_invocation(clang::Sema&               sema,
-                                 clang::Decl&               declaration,
+                                 clang::Decl*               declaration,
+                                 clang::SourceLocation      semicolon,
                                  const clang::AnnotateAttr& attribute,
                                  clang::CharSourceRange     arguments) -> void {
     auto found = compilations.find(&sema);
     if (found != compilations.end())
-        found->second->prepare_function(declaration, attribute, arguments);
+        found->second->prepare_function(declaration, semicolon, attribute, arguments);
 }

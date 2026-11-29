@@ -275,7 +275,8 @@ enum class DeclarationScope
 {
     Namespace,
     Record,
-    Other
+    Other,
+    Block
 };
 enum class AfterItemExport
 {

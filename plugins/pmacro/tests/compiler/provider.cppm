@@ -356,7 +356,10 @@ auto changed_function(pmacro::AttributeInput input, pmacro::Context& context) no
     return input.item;
 }
 
-auto check_function_input(pmacro::FunctionInput input, pmacro::Context& context) noexcept -> bool {
+auto check_function_input(
+    pmacro::FunctionInput    input,
+    pmacro::Context&         context,
+    pmacro::DeclarationScope scope = pmacro::DeclarationScope::Namespace) noexcept -> bool {
     auto first    = context.declaration();
     auto second   = context.declaration();
     auto site     = context.call_site();
@@ -373,8 +376,8 @@ auto check_function_input(pmacro::FunctionInput input, pmacro::Context& context)
     }
     return ! first && ! second &&
            first.error() == pmacro::DeclarationError::UnsupportedDeclaration &&
-           second.error() == first.error() && input.scope == pmacro::DeclarationScope::Namespace &&
-           input.arguments.valid() && site && input.attribute_span.source() != 0 &&
+           second.error() == first.error() && input.scope == scope && input.arguments.valid() &&
+           site && input.attribute_span.source() != 0 &&
            input.attribute_span.source() == input.invocation_span.source() &&
            input.invocation_span.begin() <= input.attribute_span.begin() &&
            input.invocation_span.end() > input.attribute_span.end() &&
@@ -553,6 +556,17 @@ auto declarations(pmacro::FunctionInput input, pmacro::Context& context) noexcep
         context.macro_identity() != "compiler-test::declarations")
         return std::unexpected(pmacro::Error::Failure);
     return input.arguments;
+}
+
+[[pmacro::define("compiler-test")]]
+auto statements(pmacro::FunctionInput input, pmacro::Context& context) noexcept
+    -> std::expected<pmacro::TokenStream, pmacro::Error> {
+    if (! check_function_input(input, context, pmacro::DeclarationScope::Block) ||
+        input.after_item_export != pmacro::AfterItemExport::NotExported ||
+        context.emit(pmacro::OutputLocation::NamespaceEnd, input.arguments) ||
+        ! context.emit(pmacro::OutputLocation::AfterItem, input.arguments))
+        return std::unexpected(pmacro::Error::Failure);
+    return context.stream();
 }
 
 [[pmacro::define("compiler-test")]]
