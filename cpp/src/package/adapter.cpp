@@ -24,6 +24,8 @@ import :usage;
 using namespace rstd::prelude;
 using namespace lito::system;
 using namespace rstd::literals;
+using lito::dependency::CppLanguageRequirements;
+using lito::dependency::CppUsageRequirements;
 
 namespace lito::cpp
 {
@@ -267,11 +269,21 @@ struct DefinitionRecord {
     String source;
 };
 
-auto resolve_package_configuration(lito::package::ResolvedPackage& package,
-                                   const BuildConfiguration&       configuration,
-                                   const ProfileSpec&              profile,
-                                   const BuildPlatform&            platform,
-                                   bool has_library) -> lito::package::PackageResult<empty> {
+auto add_cpp_requirements(CppLanguageRequirements&                           requirements,
+                          const lito::dependency::DeclaredUsageRequirements& usage,
+                          ref<str>                                           source) -> void {
+    if (usage.exceptions.is_some() && *usage.exceptions && requirements.exceptions.is_none())
+        requirements.exceptions = Some(rstd::format("{}.exceptions", source));
+    if (usage.rtti.is_some() && *usage.rtti && requirements.rtti.is_none())
+        requirements.rtti = Some(rstd::format("{}.rtti", source));
+}
+
+auto apply_package_configuration(lito::package::ResolvedPackage& package,
+                                 const BuildConfiguration&       configuration,
+                                 const ProfileSpec&              profile,
+                                 const BuildPlatform&            platform,
+                                 bool has_library) -> lito::package::PackageResult<empty> {
+    if (package.cpp_usage_requirements.is_some()) return Ok(empty {});
     auto context = make_package_condition_context(package, configuration, profile, platform);
 
     rstd_try(lito::package::resolve_external_dependency_conditions(package, context));
@@ -314,22 +326,73 @@ auto resolve_package_configuration(lito::package::ResolvedPackage& package,
     rstd_try(record_definitions(
         package.manifest.usage.private_definitions,
         usage_source(package.manifest, "usage.private-definitions"_str).as_str()));
+    auto cpp_requirements = CppUsageRequirements {};
+    auto base_source      = usage_source(package.manifest, "usage"_str);
+    add_cpp_requirements(cpp_requirements.ordinary, package.manifest.usage, base_source.as_str());
+    add_cpp_requirements(
+        cpp_requirements.compiler_extension, package.manifest.usage, base_source.as_str());
     for (const auto& conditional : package.manifest.conditions) {
-        auto matched = lito::condition::evaluate(conditional.condition, context);
-        if (matched.is_err()) {
-            return Err(lito::package::PackageError::Message(
-                rstd::format("package '{}' manifest '{}' condition '{}' is invalid: {}",
-                             package.manifest.name.as_str(),
-                             package.manifest.manifest_path.as_path(),
-                             conditional.source.as_str(),
-                             rstd::move(matched).unwrap_err())));
-        }
-        if (! *matched) continue;
+        auto matches =
+            [&](const lito::condition::Context& environment) -> lito::package::PackageResult<bool> {
+            auto matched = lito::condition::evaluate(conditional.condition, environment);
+            if (matched.is_err()) {
+                return Err(lito::package::PackageError::Message(
+                    rstd::format("package '{}' manifest '{}' condition '{}' is invalid: {}",
+                                 package.manifest.name.as_str(),
+                                 package.manifest.manifest_path.as_path(),
+                                 conditional.source.as_str(),
+                                 rstd::move(matched).unwrap_err())));
+            }
+            return Ok(*matched);
+        };
         const auto& overlay            = conditional.usage;
         auto&       usage              = package.manifest.usage;
         const auto  conditional_source = rstd::format("manifest '{}' condition '{}'",
                                                       package.manifest.manifest_path.as_path(),
                                                       conditional.source.as_str());
+        if (conditional.exceptions_condition) {
+            auto scoped_context = context.clone();
+            auto source = rstd::format("{} usage.system-libraries", conditional_source.as_str());
+            constexpr bool exception_states[] = { false, true };
+            for (bool exceptions : exception_states) {
+                scoped_context.set_bool("build.exceptions"_Str, exceptions);
+                if (! rstd_try(matches(scoped_context))) continue;
+                for (const auto& library : overlay.values.system_libraries) {
+                    if (! valid_system_library_name(library.as_str())) {
+                        return Err(lito::package::PackageError::Message(
+                            rstd::format("{} contains invalid logical library name '{}'",
+                                         source.as_str(),
+                                         library.as_str())));
+                    }
+                    cpp_requirements.exception_system_libraries.push(
+                        lito::dependency::ExceptionSystemLibrary {
+                            .name       = library.clone(),
+                            .source     = source.clone(),
+                            .exceptions = exceptions,
+                        });
+                }
+            }
+            continue;
+        }
+        if (conditional.compiler_extension_condition) {
+            auto scoped_context = context.clone();
+            auto source         = rstd::format("{} usage", conditional_source.as_str());
+            scoped_context.set_bool("build.compiler-extension"_Str, false);
+            if (rstd_try(matches(scoped_context)))
+                add_cpp_requirements(cpp_requirements.ordinary, overlay.values, source.as_str());
+            scoped_context.set_bool("build.compiler-extension"_Str, true);
+            if (rstd_try(matches(scoped_context)))
+                add_cpp_requirements(
+                    cpp_requirements.compiler_extension, overlay.values, source.as_str());
+            continue;
+        }
+        if (! rstd_try(matches(context))) continue;
+        if (overlay.values.exceptions.is_some() || overlay.values.rtti.is_some()) {
+            auto source = rstd::format("{} usage", conditional_source.as_str());
+            add_cpp_requirements(cpp_requirements.ordinary, overlay.values, source.as_str());
+            add_cpp_requirements(
+                cpp_requirements.compiler_extension, overlay.values, source.as_str());
+        }
         rstd_try(
             record_definitions(overlay.values.public_definitions, conditional_source.as_str()));
         rstd_try(
@@ -373,6 +436,7 @@ auto resolve_package_configuration(lito::package::ResolvedPackage& package,
             rstd::format("package '{}' conditional public usage requires a library target",
                          package.manifest.name.as_str())));
     }
+    package.cpp_usage_requirements = Some(rstd::move(cpp_requirements));
     return Ok(empty {});
 }
 
@@ -644,6 +708,7 @@ auto materialize_external_include_requirements(usize                            
 auto clone_usage(const lito::dependency::DeclaredUsageRequirements& usage,
                  const LanguageArgumentLayer&                       arguments,
                  const LanguageArgumentLayer&                       interface_arguments,
+                 const CppUsageRequirements&                        cpp_requirements,
                  const UsageLinkResolution&                         link) -> UsageRequirements {
     auto include_requirements = usage.private_include_directory_requirements.iter()
                                     .map([](auto requirement) {
@@ -663,6 +728,7 @@ auto clone_usage(const lito::dependency::DeclaredUsageRequirements& usage,
         .private_definitions         = as<Clone>(usage.private_definitions).clone(),
         .arguments                   = as<Clone>(arguments).clone(),
         .interface_arguments         = as<Clone>(interface_arguments).clone(),
+        .cpp_requirements            = cpp_requirements.clone(),
         .link_requirements           = link.requirements.clone(),
         .linker_options              = as<Clone>(link.options).clone(),
         .private_include_directory_requirements = rstd::move(include_requirements),
@@ -733,6 +799,7 @@ auto clone_usage_requirements(const UsageRequirements& usage) -> UsageRequiremen
         .private_definitions         = as<Clone>(usage.private_definitions).clone(),
         .arguments                   = as<Clone>(usage.arguments).clone(),
         .interface_arguments         = as<Clone>(usage.interface_arguments).clone(),
+        .cpp_requirements            = usage.cpp_requirements.clone(),
         .link_requirements           = usage.link_requirements.clone(),
         .linker_options              = as<Clone>(usage.linker_options).clone(),
         .private_include_directory_requirements = rstd::move(include_requirements),
@@ -908,14 +975,6 @@ auto resolve_source_groups(usize                                       package_i
         });
     }
     return Ok(rstd::move(result));
-}
-
-auto apply_package_configuration(lito::package::ResolvedPackage& package,
-                                 const BuildConfiguration&       configuration,
-                                 const ProfileSpec&              profile,
-                                 const BuildPlatform&            platform,
-                                 bool has_library) -> lito::package::PackageResult<empty> {
-    return resolve_package_configuration(package, configuration, profile, platform, has_library);
 }
 
 auto selected_source_languages(const lito::package::ResolvedPackageGraph& graph,
@@ -1129,7 +1188,8 @@ auto adapt_package_graph_metadata(lito::package::ResolvedPackageGraph        gra
             }
         }
         rstd_try(
-            resolve_package_configuration(package, configuration, profile, platform, has_library));
+            apply_package_configuration(package, configuration, profile, platform, has_library));
+        const auto& cpp_requirements = *package.cpp_usage_requirements;
         rstd_try(materialize_external_include_requirements(
             package_index, package.manifest, external_sources));
         rstd_try(validate_usage(package.manifest, has_link_action));
@@ -1349,6 +1409,11 @@ auto adapt_package_graph_metadata(lito::package::ResolvedPackageGraph        gra
             }
             auto target_link =
                 rstd_try(resolve_target_link(package.manifest, manifest_target, link));
+            auto target_usage = clone_usage(package.manifest.usage,
+                                            arguments,
+                                            interface_arguments,
+                                            cpp_requirements,
+                                            target_link);
             targets.push(ResolvedTarget {
                 .id                      = rstd::move(id),
                 .package_source_identity = package.source_identity.clone(),
@@ -1356,17 +1421,16 @@ auto adapt_package_graph_metadata(lito::package::ResolvedPackageGraph        gra
                 .language                = package_language,
                 .artifact_name =
                     String::make(lito::manifest::package_target_artifact_name(manifest_target)),
-                .link_stdlib   = lito::manifest::package_target_links_stdlib(manifest_target),
-                .host_tool     = lito::manifest::package_target_is_host_tool(manifest_target),
-                .source        = rstd::move(source),
-                .source_groups = rstd::move(source_groups),
-                .root          = package.manifest.root.clone(),
-                .source_root   = package.manifest.source_root.clone(),
-                .usage         = clone_usage(
-                    package.manifest.usage, arguments, interface_arguments, target_link),
-                .attachments             = rstd::move(attachments),
-                .runtime_resources       = rstd::move(runtime_resources),
-                .dependencies            = rstd::move(target_dependencies),
+                .link_stdlib       = lito::manifest::package_target_links_stdlib(manifest_target),
+                .host_tool         = lito::manifest::package_target_is_host_tool(manifest_target),
+                .source            = rstd::move(source),
+                .source_groups     = rstd::move(source_groups),
+                .root              = package.manifest.root.clone(),
+                .source_root       = package.manifest.source_root.clone(),
+                .usage             = rstd::move(target_usage),
+                .attachments       = rstd::move(attachments),
+                .runtime_resources = rstd::move(runtime_resources),
+                .dependencies      = rstd::move(target_dependencies),
                 .host_tool_dependencies  = rstd::move(target_host_tool_dependencies),
                 .plugin_dependencies     = rstd::move(target_plugin_dependencies),
                 .proc_macro_dependencies = rstd::move(target_proc_macro_dependencies),
@@ -1425,7 +1489,8 @@ auto adapt_package_graph_metadata(lito::package::ResolvedPackageGraph        gra
                     },
                 .root        = package.manifest.root.clone(),
                 .source_root = package.manifest.source_root.clone(),
-                .usage = clone_usage(package.manifest.usage, arguments, interface_arguments, link),
+                .usage       = clone_usage(
+                    package.manifest.usage, arguments, interface_arguments, cpp_requirements, link),
                 .compile_tests           = rstd::move(compile_tests),
                 .dependencies            = rstd::move(compile_dependencies),
                 .host_tool_dependencies  = rstd::move(compile_host_tool_dependencies),

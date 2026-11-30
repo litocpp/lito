@@ -19,6 +19,8 @@ struct ConditionalConfiguration {
     String                      source;
     lito::condition::Expression condition;
     ConditionalUsage            usage;
+    bool                        compiler_extension_condition { false };
+    bool                        exceptions_condition { false };
 };
 
 struct DependencyFeature {

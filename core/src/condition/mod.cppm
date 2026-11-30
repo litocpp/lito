@@ -51,6 +51,12 @@ struct Expression {
     Option<Box<Expression>> left;
     Option<Box<Expression>> right;
 
+    auto references_key(ref<str> key) const noexcept -> bool {
+        return (kind == ExpressionKind::Key && text.as_str() == key) ||
+               (left.is_some() && (*left)->references_key(key)) ||
+               (right.is_some() && (*right)->references_key(key));
+    }
+
     auto clone() const -> Expression {
         auto result = Expression {
             .kind     = kind,

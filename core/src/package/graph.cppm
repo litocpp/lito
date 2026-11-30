@@ -9,6 +9,7 @@ import :source.requirement;
 import :dependency.consumption;
 import :dependency.condition;
 import :dependency.source;
+import :dependency.usage;
 import :manifest.build_script;
 import :manifest.package;
 import :package.identity;
@@ -160,6 +161,7 @@ struct ResolvedPackage {
     Option<Vec<lito::dependency::CargoDependencyRequirement>>  selected_cargo_dependencies;
     Option<Vec<bool>>                                          selected_build_tool_activity;
     Option<Vec<bool>>                                          selected_host_build_tool_activity;
+    Option<lito::dependency::CppUsageRequirements>             cpp_usage_requirements;
     bool                                                       host_view { false };
     auto build_tool_is_active(usize index) const noexcept -> bool {
         const auto& selected =

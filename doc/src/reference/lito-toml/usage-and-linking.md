@@ -2,6 +2,29 @@
 
 `[usage]` declares package compile and link requirements. `[[when]].usage` accepts the same fields.
 
+## C++ exceptions and RTTI
+
+`exceptions = true` and `rtti = true` require the corresponding C++ capabilities. The selected
+build profile still controls the compiler flags. Lito checks each selected target after resolving
+its compiler policy and reports unmet requirements before scanning its sources.
+
+Omit either field when the package has no requirement for it. An explicit `false` has the same
+effect as omission and emits a warning, including in an inactive conditional declaration. Matching
+conditional requirements are additive.
+
+Use `build.compiler-extension` in a conditional usage block containing only `exceptions` and
+`rtti` fields. It is true for targets built for a compiler extension. Ordinary host tools follow
+the same rules as other ordinary targets. A target serving both roles must meet the requirements
+for both roles.
+
+```toml
+[[when]]
+condition = "feature.unwind && !build.compiler-extension"
+
+[when.usage]
+exceptions = true
+```
+
 ## Include directories
 
 `public-include-directories` and `private-include-directories` are arrays. Each entry is one of:
@@ -65,6 +88,19 @@ so a provider and consumer cannot silently use incompatible models.
 `system-libraries` is an array of logical operating-system or SDK library names. Entries are
 non-empty names such as `dl` or `user32`; they cannot be paths, `-l` options, whitespace-containing
 arguments, or colon-qualified values.
+
+In a conditional usage block containing only `system-libraries`, `build.exceptions` tests whether
+the declaring target is compiled with C++ exceptions. It is false for C targets and for compiler
+extensions with exceptions disabled. The selected system libraries follow the existing link
+requirements of that target, including through static archives.
+
+```toml
+[[when]]
+condition = 'target.os == "linux" && build.exceptions'
+
+[when.usage]
+system-libraries = ["c++abi", "unwind"]
+```
 
 ## Visibility and standard library linking
 

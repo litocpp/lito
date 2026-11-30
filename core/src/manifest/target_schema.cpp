@@ -957,6 +957,8 @@ auto parse_usage(wire::Usage                           value,
         .private_definitions = rstd::move(value.private_definitions).unwrap_or(Vec<String>::make()),
         .options             = rstd::move(value.options).unwrap_or(Vec<String>::make()),
         .linker_options      = rstd::move(value.linker_options).unwrap_or(Vec<String>::make()),
+        .exceptions          = value.exceptions,
+        .rtti                = value.rtti,
         .threads             = value.threads.unwrap_or(false),
         .system_libraries    = rstd::move(value.system_libraries).unwrap_or(Vec<String>::make()),
         .frameworks          = rstd::move(framework_values),
@@ -989,7 +991,30 @@ auto parse_conditional_configurations(Option<Vec<wire::Condition>> value,
             return Err(ManifestSchemaError::Domain(
                 rstd::format("{}", rstd::move(condition).unwrap_err())));
         }
-        const auto declares_threads = entry.usage.threads.is_some();
+        const auto compiler_extension_condition =
+            condition->references_key("build.compiler-extension"_str);
+        const auto  exceptions_condition = condition->references_key("build.exceptions"_str);
+        const auto& declared             = entry.usage;
+        const auto  other_usage =
+            declared.public_includes.is_some() || declared.private_includes.is_some() ||
+            declared.public_definitions.is_some() || declared.private_definitions.is_some() ||
+            declared.options.is_some() || declared.linker_options.is_some() ||
+            declared.threads.is_some() || declared.frameworks.is_some();
+        const auto language_usage = declared.exceptions.is_some() || declared.rtti.is_some();
+        if (compiler_extension_condition &&
+            (! language_usage || other_usage || declared.system_libraries.is_some())) {
+            return Err(ManifestSchemaError::Domain(
+                rstd::format("{}.condition may use build.compiler-extension only with "
+                             "usage.exceptions or usage.rtti",
+                             context.as_str())));
+        }
+        if (exceptions_condition &&
+            (declared.system_libraries.is_none() || other_usage || language_usage)) {
+            return Err(ManifestSchemaError::Domain(rstd::format(
+                "{}.condition may use build.exceptions only with usage.system-libraries",
+                context.as_str())));
+        }
+        const auto declares_threads = declared.threads.is_some();
         auto       usage            = rstd_try(parse_usage(
             rstd::move(entry.usage), root, rstd::format("{}.usage", context.as_str()).as_str()));
         result.push(ConditionalConfiguration {
@@ -1000,6 +1025,8 @@ auto parse_conditional_configurations(Option<Vec<wire::Condition>> value,
                     .values           = rstd::move(usage),
                     .declares_threads = declares_threads,
                 },
+            .compiler_extension_condition = compiler_extension_condition,
+            .exceptions_condition         = exceptions_condition,
         });
     }
     return Ok(rstd::move(result));

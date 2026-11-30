@@ -32,6 +32,22 @@ using Toml  = rstd::toml::Value;
 using Table = rstd::toml::Table;
 using namespace lito::manifest;
 
+auto warn_disabled_usage_requirements(const lito::dependency::DeclaredUsageRequirements& usage,
+                                      ref<rstd::path::Path>                              manifest,
+                                      ref<str> table) -> void {
+    auto warn = [&](Option<bool> setting, ref<str> field) {
+        if (setting.is_some() && ! *setting) {
+            rstd::io::eprintln(
+                "lito: warning: manifest '{}' {}.{} = false has no effect. Omit the field.",
+                manifest,
+                table,
+                field);
+        }
+    };
+    warn(usage.exceptions, "exceptions"_str);
+    warn(usage.rtti, "rtti"_str);
+}
+
 auto lito::manifest::valid_package_name(ref<str> value) -> bool {
     return package_name_is_valid(value);
 }
@@ -485,6 +501,12 @@ auto assemble_manifest_document(PathBuf                               root,
     if (external.is_err()) return Err(rstd::move(external).unwrap_err());
     if (target.is_err()) return Err(rstd::move(target).unwrap_err());
     auto parsed_usage = rstd::move(usage).unwrap();
+    warn_disabled_usage_requirements(parsed_usage, path.as_path(), "usage"_str);
+    for (usize index {}; index < conditions->len(); ++index) {
+        warn_disabled_usage_requirements((*conditions)[index].usage.values,
+                                         path.as_path(),
+                                         rstd::format("when[{}].usage", index).as_str());
+    }
     if (! has_library && (! parsed_usage.public_include_directories.is_empty() ||
                           ! parsed_usage.public_include_directory_requirements.is_empty() ||
                           ! parsed_usage.public_definitions.is_empty())) {

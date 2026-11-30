@@ -37,7 +37,8 @@ LTO, and `NDEBUG`. Custom profiles may use `inherits = "plain"` and fix only sel
 exceptions and RTTI, the values inherited from `base` remain the fallback when global C++ build
 configuration or explicitly enabled `CXXFLAGS` do not provide an option. Other unspecified
 delegated fields remain at the compiler default. This does not delegate other Lito-owned C/C++
-contracts, and package usage cannot set these fields.
+contracts. Package usage can require exceptions and RTTI. The profile controls their compiler
+flags. See [Usage and linking](usage-and-linking.md#c-exceptions-and-rtti).
 
 The built-in defaults are described in
 [Profiles, features, and conditions](../../guide/profiles-features-and-conditions.md).
@@ -106,10 +107,12 @@ Each conditional configuration requires:
 
 Conditions can use `true`, `false`, `feature.NAME`, `target.family`, and `target.os`, boolean `!`,
 `&&`, `||`, parentheses, and equality/inequality comparisons where applicable. Target family/OS
-values use the same vocabulary as `[package].target`.
+values use the same vocabulary as `[package].target`. Conditional usage blocks containing only
+`exceptions` and `rtti` fields can also use `build.compiler-extension`. Blocks containing only
+`system-libraries` can use `build.exceptions` to match the declaring target's final C++ policy.
 
-Active conditional usage is merged with unconditional usage. Conflicting definitions or scalar
-settings are errors; declaration order does not silently choose a winner.
+Active conditional usage is merged with unconditional usage. Exception and RTTI requirements are
+additive. Conflicting definitions or scalar settings cause errors.
 
 Target-local conditional source groups use the target `when` field documented under
 [Targets and sources](targets-and-sources.md).

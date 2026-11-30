@@ -43,11 +43,46 @@ struct DeclaredUsageRequirements {
     Vec<String>                       private_definitions;
     Vec<String>                       options;
     Vec<String>                       linker_options;
+    Option<bool>                      exceptions;
+    Option<bool>                      rtti;
     bool                              threads { false };
     Vec<String>                       system_libraries;
     Vec<DeclaredFrameworkRequirement> frameworks;
     Vec<IncludeDirectoryRequirement>  private_include_directory_requirements;
     Vec<IncludeDirectoryRequirement>  public_include_directory_requirements;
+};
+
+struct CppLanguageRequirements {
+    Option<String> exceptions;
+    Option<String> rtti;
+
+    auto clone() const -> CppLanguageRequirements {
+        return { .exceptions = exceptions.clone(), .rtti = rtti.clone() };
+    }
+};
+
+struct ExceptionSystemLibrary : DefaultInClass<ExceptionSystemLibrary, Clone> {
+    String name;
+    String source;
+    bool   exceptions {};
+
+    auto clone() const -> ExceptionSystemLibrary {
+        return { .name = name.clone(), .source = source.clone(), .exceptions = exceptions };
+    }
+};
+
+struct CppUsageRequirements {
+    CppLanguageRequirements     ordinary;
+    CppLanguageRequirements     compiler_extension;
+    Vec<ExceptionSystemLibrary> exception_system_libraries;
+
+    auto clone() const -> CppUsageRequirements {
+        return {
+            .ordinary                   = ordinary.clone(),
+            .compiler_extension         = compiler_extension.clone(),
+            .exception_system_libraries = as<Clone>(exception_system_libraries).clone(),
+        };
+    }
 };
 
 } // namespace lito::dependency

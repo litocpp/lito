@@ -214,6 +214,7 @@ struct UsageRequirements {
     Vec<String>                                        private_definitions;
     LanguageArgumentLayer                              arguments;
     LanguageArgumentLayer                              interface_arguments;
+    lito::dependency::CppUsageRequirements             cpp_requirements;
     lito::link::Requirements                           link_requirements;
     Vec<String>                                        linker_options;
     Vec<lito::dependency::IncludeDirectoryRequirement> private_include_directory_requirements;

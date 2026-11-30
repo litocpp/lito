@@ -168,6 +168,8 @@ struct Usage {
     Option<Vec<String>>           private_definitions;
     Option<Vec<String>>           options;
     Option<Vec<String>>           linker_options;
+    Option<bool>                  exceptions;
+    Option<bool>                  rtti;
     Option<bool>                  threads;
     Option<Vec<String>>           system_libraries;
     Option<Vec<String>>           frameworks;
@@ -188,6 +190,8 @@ struct Impl<serde::Deserialize, lito::manifest::wire::Usage> {
         auto private_definitions = serde::OptionalField<Vec<String>>("private-definitions"_str);
         auto options             = serde::OptionalField<Vec<String>>("options"_str);
         auto linker_options      = serde::OptionalField<Vec<String>>("linker-options"_str);
+        auto exceptions          = serde::OptionalField<bool>("exceptions"_str);
+        auto rtti                = serde::OptionalField<bool>("rtti"_str);
         auto threads             = serde::OptionalField<bool>("threads"_str);
         auto system_libraries    = serde::OptionalField<Vec<String>>("system-libraries"_str);
         auto frameworks          = serde::OptionalField<Vec<String>>("frameworks"_str);
@@ -199,6 +203,8 @@ struct Impl<serde::Deserialize, lito::manifest::wire::Usage> {
                                            private_definitions,
                                            options,
                                            linker_options,
+                                           exceptions,
+                                           rtti,
                                            threads,
                                            system_libraries,
                                            frameworks));
@@ -209,6 +215,8 @@ struct Impl<serde::Deserialize, lito::manifest::wire::Usage> {
             .private_definitions = private_definitions.take(),
             .options             = options.take(),
             .linker_options      = linker_options.take(),
+            .exceptions          = exceptions.take(),
+            .rtti                = rtti.take(),
             .threads             = threads.take(),
             .system_libraries    = system_libraries.take(),
             .frameworks          = frameworks.take(),

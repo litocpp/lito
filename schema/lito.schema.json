@@ -882,6 +882,14 @@
         "linker-options": {
           "$ref": "#/definitions/stringArray"
         },
+        "exceptions": {
+          "description": "Require C++ exception support in the effective build configuration.",
+          "type": "boolean"
+        },
+        "rtti": {
+          "description": "Require C++ runtime type information in the effective build configuration.",
+          "type": "boolean"
+        },
         "threads": {
           "type": "boolean"
         },

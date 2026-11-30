@@ -21,6 +21,7 @@ import :c.compiler;
 
 using namespace rstd::prelude;
 using namespace rstd::literals;
+using lito::dependency::CppLanguageRequirements;
 
 namespace lito::cpp
 {
@@ -147,6 +148,19 @@ auto c_source_arguments(const LanguageArgumentLayer& input) -> lito::c::CArgumen
 auto append_unique(lito::link::Requirements& output, const lito::link::Requirements& input)
     -> void {
     lito::link::append_requirements(output, input);
+}
+
+auto append_target_link_requirements(lito::link::Requirements& output,
+                                     const UsageRequirements&  usage,
+                                     const CompileContext&     context) -> void {
+    append_unique(output, usage.link_requirements);
+    const auto exceptions =
+        context.language.is_Cpp() && context.language.as_Cpp().options.language.exceptions;
+    for (const auto& library : usage.cpp_requirements.exception_system_libraries) {
+        if (library.exceptions == exceptions)
+            lito::link::append_system_library(
+                output, library.name.as_str(), library.source.as_str());
+    }
 }
 
 auto append_unique(lito::link::Requirements& output, const ResolvedExternalDependency& input)
@@ -1027,6 +1041,44 @@ auto resolve_build_script_packages(const PackageMetadata&       package,
     return Ok(rstd::move(result));
 }
 
+auto validate_cpp_requirements(const ResolvedTarget&          target,
+                               const CppLanguageRequirements& requirements,
+                               const CompileContext&          context,
+                               const ProfileSpec&             profile,
+                               bool compiler_extension) -> lito::package::PackageResult<empty> {
+    auto validate = [&](const Option<String>& requirement,
+                        ref<str>              name,
+                        const String&         profile_source,
+                        bool                  enabled) -> lito::package::PackageResult<empty> {
+        if (requirement.is_none() || enabled) return Ok(empty {});
+        if (context.language.is_C()) {
+            return Err(lito::package::PackageError::Message(
+                rstd::format("target '{}' has a C++ {} requirement ({}), but uses C",
+                             target_text(target.id).as_str(),
+                             name,
+                             requirement->as_str())));
+        }
+        const auto source =
+            compiler_extension ? "the compiler-extension policy"_str : profile_source.as_str();
+        return Err(lito::package::PackageError::Message(
+            rstd::format("target '{}' requires C++ {} ({}), disabled by {}",
+                         target_text(target.id).as_str(),
+                         name,
+                         requirement->as_str(),
+                         source)));
+    };
+
+    const auto is_cpp = context.language.is_Cpp();
+    rstd_try(validate(requirements.exceptions,
+                      "exceptions"_str,
+                      profile.cpp_language_sources.exceptions,
+                      is_cpp && context.language.as_Cpp().options.language.exceptions));
+    return validate(requirements.rtti,
+                    "RTTI"_str,
+                    profile.cpp_language_sources.rtti,
+                    is_cpp && context.language.as_Cpp().options.language.rtti);
+}
+
 auto resolve_native_targets(const PackageMetadata& package, SourceTargetSelection selection)
     -> lito::package::PackageResult<ResolvedNativeTargetPlan> {
     if (selection.profile >= package.profiles.len()) {
@@ -1362,6 +1414,15 @@ auto resolve_native_targets(const PackageMetadata& package, SourceTargetSelectio
                     });
             }
         }
+        const auto& cpp_requirements = spec.usage.cpp_requirements;
+        if (ordinary_targets[target] || ! compiler_extensions[target]) {
+            rstd_try(validate_cpp_requirements(
+                spec, cpp_requirements.ordinary, context, selected_profile, false));
+        }
+        if (compiler_extensions[target]) {
+            rstd_try(validate_cpp_requirements(
+                spec, cpp_requirements.compiler_extension, context, selected_profile, true));
+        }
         contexts[target]        = rstd::move(context);
         visible_targets[target] = rstd::move(visible);
         append_all(linker_options[target], selected_profile.linker_options);
@@ -1434,7 +1495,8 @@ auto resolve_native_targets(const PackageMetadata& package, SourceTargetSelectio
                 requirements.posix_threads ||
                 lito::compiler::uses_posix_threads(contexts[target].c_source->options.common);
         }
-        append_unique(requirements, package.targets[target].usage.link_requirements);
+        append_target_link_requirements(
+            requirements, package.targets[target].usage, contexts[target]);
         for (auto index = dependency_order.len(); index > usize {}; --index) {
             const auto candidate = dependency_order[index - usize(1)];
             if (candidate == target) continue;
@@ -1456,7 +1518,8 @@ auto resolve_native_targets(const PackageMetadata& package, SourceTargetSelectio
             const auto shared_boundary =
                 package.targets[candidate].artifact_kind == ArtifactKind::SharedLibrary;
             if (! shared_boundary) {
-                append_unique(requirements, package.targets[candidate].usage.link_requirements);
+                append_target_link_requirements(
+                    requirements, package.targets[candidate].usage, contexts[candidate]);
                 if (contexts[candidate].c_source.is_some()) {
                     append_unique(requirements, package.profiles[profile].c_link_requirements);
                     requirements.posix_threads = requirements.posix_threads ||

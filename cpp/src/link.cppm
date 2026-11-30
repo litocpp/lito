@@ -126,6 +126,7 @@ struct NormalizedArguments {
 
 auto requirements_identity(const Requirements& requirements) -> String;
 auto normalize_arguments(ArgumentSequence input) -> ArgumentResult<NormalizedArguments>;
+auto append_system_library(Requirements& output, ref<str> name, ref<str> source) -> void;
 auto append_requirements(Requirements& output, const Requirements& input) -> void;
 auto replace_runtime_search_paths(Requirements&                     output,
                                   const lito::artifact::ElfRunpath& runpath,
@@ -420,17 +421,23 @@ auto normalize_arguments(ArgumentSequence input) -> ArgumentResult<NormalizedArg
     });
 }
 
+auto append_system_library(Requirements& output, ref<str> name, ref<str> source) -> void {
+    for (const auto& existing : output.system_libraries) {
+        if (existing.name == name) return;
+    }
+    output.system_libraries.push(SystemLibraryRequirement {
+        .name   = String::make(name),
+        .source = String::make(source),
+    });
+}
+
 auto append_requirements(Requirements& output, const Requirements& input) -> void {
     if (input.posix_threads) {
         output.posix_threads = true;
         append_unique(output.thread_sources, input.thread_sources);
     }
     for (const auto& requirement : input.system_libraries) {
-        auto present = false;
-        for (const auto& existing : output.system_libraries) {
-            if (existing.name == requirement.name.as_str()) present = true;
-        }
-        if (! present) output.system_libraries.push(requirement.clone());
+        append_system_library(output, requirement.name.as_str(), requirement.source.as_str());
     }
     for (const auto& requirement : input.frameworks) {
         auto present = false;
