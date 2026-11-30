@@ -26,12 +26,21 @@ export import :project.error;
 import lito.core;
 import lito.system;
 import lito.tools;
+import :sdk;
 
 using namespace rstd::prelude;
 using namespace lito::system;
 
 namespace lito
 {
+
+struct PreparedAnalysisBuild {
+    Vec<AnalysisBuildUnit>  units;
+    Option<AndroidNdkLease> android_sdk;
+};
+
+auto prepare_analysis_build(const BuildRequest& request, lito::tools::ToolResolver& tool_resolver)
+    -> BuildResult<PreparedAnalysisBuild>;
 
 auto build_with_environment(const BuildRequest&               request,
                             const ResolvedProcessEnvironment& process_environment)

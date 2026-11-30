@@ -216,6 +216,21 @@ struct DocSchema {
     auto decode(const Matches& matches) const -> Result<DocOptions, CliDecodeError>;
 };
 
+struct LintSchema {
+    CommandKey            command;
+    PackageProfileArgs    package;
+    ArgKey<String>        target;
+    ArgKey<String>        build_directory;
+    ArgKey<String>        clang_tidy;
+    ArgKey<String>        checks;
+    ArgKey<String>        warnings_as_errors;
+    SourceAcquisitionArgs source_acquisition;
+    ArgKey<bool>          verbose;
+    ArgKey<usize>         jobs;
+
+    auto decode(const Matches& matches) const -> Result<LintOptions, CliDecodeError>;
+};
+
 struct FormatSchema {
     CommandKey                  command;
     ArgKey<String>              package;
@@ -439,6 +454,7 @@ struct CliSchema {
     TestSchema     test;
     BenchSchema    bench;
     DocSchema      doc;
+    LintSchema     lint;
     ScanSchema     scan;
     FormatSchema   format;
     UpdateSchema   update;
@@ -585,6 +601,10 @@ auto jobs_arg() -> Arg<usize> {
         .help("Set the worker count"_str);
 }
 
+auto verbose_arg() -> Arg<bool> {
+    return Arg<bool>::flag("verbose"_str).long_name("verbose"_str).help("Show build events"_str);
+}
+
 auto add_package_profile_args(Command& command) -> PackageProfileArgs {
     return PackageProfileArgs {
         .package             = command.add_arg(package_arg()),
@@ -605,8 +625,7 @@ auto add_source_acquisition_args(Command& command) -> SourceAcquisitionArgs {
 
 auto add_build_execution_args(Command& command) -> BuildExecutionArgs {
     return BuildExecutionArgs {
-        .verbose = command.add_arg(
-            Arg<bool>::flag("verbose"_str).long_name("verbose"_str).help("Show build events"_str)),
+        .verbose     = command.add_arg(verbose_arg()),
         .timing_file = command.add_arg(timing_file_arg()),
         .no_timing   = command.add_arg(no_timing_arg()),
         .jobs        = command.add_arg(jobs_arg()),
@@ -882,6 +901,36 @@ auto make_doc_definition() -> CommandDefinition<DocSchema> {
         },
         rstd::move(command),
     };
+}
+
+auto make_lint_definition() -> CommandDefinition<LintSchema> {
+    auto command = Command::make("lint"_str);
+    command.about("Check C and C++ sources with Clang-Tidy"_str);
+    auto schema = LintSchema {
+        .command         = command.key(),
+        .package         = add_package_profile_args(command),
+        .target          = command.add_arg(target_arg()),
+        .build_directory = command.add_arg(build_directory_arg()),
+        .clang_tidy      = command.add_arg(Arg<String>::value("clang-tidy"_str, string_parser())
+                                               .long_name("clang-tidy"_str)
+                                               .value_name("FILE"_str)
+                                               .help("Use a specific Clang-Tidy executable"_str)),
+        .checks          = command.add_arg(Arg<String>::value("checks"_str, string_parser())
+                                               .long_name("checks"_str)
+                                               .value_name("GLOBS"_str)
+                                               .allow_hyphen_values()
+                                               .help("Append Clang-Tidy check patterns"_str)),
+        .warnings_as_errors =
+            command.add_arg(Arg<String>::value("warnings-as-errors"_str, string_parser())
+                                .long_name("warnings-as-errors"_str)
+                                .value_name("GLOBS"_str)
+                                .allow_hyphen_values()
+                                .help("Treat matching Clang-Tidy warnings as errors"_str)),
+        .source_acquisition = add_source_acquisition_args(command),
+        .verbose            = command.add_arg(verbose_arg()),
+        .jobs               = command.add_arg(jobs_arg()),
+    };
+    return { rstd::move(schema), rstd::move(command) };
 }
 
 auto make_format_definition() -> CommandDefinition<FormatSchema> {
@@ -1385,6 +1434,7 @@ auto make_schema() -> Result<CliSchema, DefinitionError> {
     auto test     = make_test_definition();
     auto bench    = make_bench_definition();
     auto doc      = make_doc_definition();
+    auto lint     = make_lint_definition();
     auto scan     = make_scan_definition();
     auto format   = make_format_definition();
     auto update   = make_update_definition();
@@ -1420,6 +1470,7 @@ auto make_schema() -> Result<CliSchema, DefinitionError> {
     root.add_subcommand(rstd::move(test.command));
     root.add_subcommand(rstd::move(bench.command));
     root.add_subcommand(rstd::move(doc.command));
+    root.add_subcommand(rstd::move(lint.command));
     root.add_subcommand(rstd::move(scan.command));
     root.add_subcommand(rstd::move(format.command));
     root.add_subcommand(rstd::move(update.command));
@@ -1445,6 +1496,7 @@ auto make_schema() -> Result<CliSchema, DefinitionError> {
         .test     = rstd::move(test.schema),
         .bench    = rstd::move(bench.schema),
         .doc      = rstd::move(doc.schema),
+        .lint     = rstd::move(lint.schema),
         .scan     = rstd::move(scan.schema),
         .format   = rstd::move(format.schema),
         .update   = rstd::move(update.schema),
@@ -1764,6 +1816,27 @@ auto DocSchema::decode(const Matches& matches) const -> Result<DocOptions, CliDe
         .timing_file        = rstd::move(execution.timing_file),
         .no_timing          = execution.no_timing,
         .jobs               = rstd::move(execution.jobs),
+        .features           = rstd::move(package.features),
+    });
+}
+
+auto LintSchema::decode(const Matches& matches) const -> Result<LintOptions, CliDecodeError> {
+    auto package = rstd_try(decode_package_profile(matches, this->package));
+    auto source  = rstd_try(decode_source_acquisition(matches, source_acquisition));
+    return Ok(LintOptions {
+        .packages           = rstd::move(package.packages),
+        .profile            = rstd::move(package.profile),
+        .targets            = rstd_try(string_values(matches, target)),
+        .build_directory    = rstd_try(optional_path(matches, build_directory)),
+        .clang_tidy         = rstd_try(optional_path(matches, clang_tidy)),
+        .checks             = rstd_try(optional_string(matches, checks)),
+        .warnings_as_errors = rstd_try(optional_string(matches, warnings_as_errors)),
+        .locked             = source.locked,
+        .offline            = source.offline,
+        .frozen             = source.frozen,
+        .source_bundles     = rstd::move(source.source_bundles),
+        .verbose            = rstd_try(flag_value(matches, verbose)),
+        .jobs               = rstd_try(optional_jobs(matches, jobs)),
         .features           = rstd::move(package.features),
     });
 }
@@ -2103,6 +2176,9 @@ auto decode_command(const CliSchema& schema, const Matches& matches)
         auto options = rstd_try(schema.doc.decode(**child));
         return Ok(CliCommand::Doc(rstd::move(options)));
     }
+    if (auto child = matches.subcommand_matches(schema.lint.command); child.is_some()) {
+        return Ok(CliCommand::Lint(rstd_try(schema.lint.decode(**child))));
+    }
     if (auto child = matches.subcommand_matches(schema.scan.command); child.is_some()) {
         auto options = rstd_try(schema.scan.decode(**child));
         return Ok(CliCommand::Scan(rstd::move(options)));
@@ -2174,11 +2250,11 @@ auto decode_invocation(const CliSchema& schema, const Matches& matches)
     auto command       = rstd_try(decode_command(schema, matches));
     const auto consumes_build_options =
         command.is_Build() || command.is_Run() || command.is_Install() || command.is_Test() ||
-        command.is_Bench() || command.is_Doc() || command.is_Scan() || command.is_Fetch() ||
-        command.is_Tree() || command.is_PackRecipe();
+        command.is_Bench() || command.is_Doc() || command.is_Lint() || command.is_Scan() ||
+        command.is_Fetch() || command.is_Tree() || command.is_PackRecipe();
     if (use_env_flags && ! consumes_build_options) {
         return Err(CliDecodeError::InvalidUsage(
-            "--use-env-flags is only valid for build, run, install, test, bench, doc, scan, fetch, tree, and pack --recipe"_Str));
+            "--use-env-flags is only valid for build, run, install, test, bench, doc, lint, scan, fetch, tree, and pack --recipe"_Str));
     }
     if (use_env_flags && command.is_Install() && command.as_Install().options.no_build) {
         return Err(

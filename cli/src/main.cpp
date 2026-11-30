@@ -548,6 +548,46 @@ void apply_source_options(lito::source::PackageSourceConfig& sources,
     }
 }
 
+template<typename Options>
+auto project_build_request(lito::config::ProjectConfig&&             project,
+                           Option<lito::config::LitoBootstrapConfig> registries,
+                           Options& options) -> lito::BuildRequest {
+    apply_source_options(project.sources,
+                         project.cargo.offline,
+                         project.root.as_path(),
+                         options.offline,
+                         options.frozen,
+                         rstd::move(options.source_bundles));
+    auto request                          = lito::BuildRequest {};
+    request.selection.root                = rstd::move(project.root);
+    request.environment                   = rstd::move(project.environment);
+    request.tools                         = rstd::move(project.tools);
+    request.registries                    = rstd::move(registries);
+    request.configuration                 = build_configuration(rstd::move(project.toolchain),
+                                                                project.standard_library,
+                                                                project.standard_library_runtime,
+                                                                rstd::move(project.build_options),
+                                                                rstd::move(project.build_target));
+    request.lock                          = rstd::move(project.lock);
+    request.sources                       = rstd::move(project.sources);
+    request.cargo                         = project.cargo;
+    request.pkg_config                    = rstd::move(project.pkg_config);
+    request.cmake                         = rstd::move(project.cmake);
+    request.cmake_build_overrides         = rstd::move(project.cmake_build_overrides);
+    request.selection.packages            = rstd::move(options.packages);
+    request.selection.features            = rstd::move(options.features);
+    request.selection.features.configured = rstd::move(project.package_features);
+    request.targets                       = rstd::move(options.targets);
+    request.locked                        = options.locked || options.frozen;
+    request.profile                       = rstd::move(options.profile);
+    request.execution.scan.jobs           = options.jobs;
+    request.execution.compile.jobs        = options.jobs;
+    if (options.build_directory.is_some()) {
+        request.build_directory = rstd::move(*options.build_directory);
+    }
+    return request;
+}
+
 struct InspectorInputError {
     String message;
 };
@@ -1302,8 +1342,9 @@ extern "C++" int main() {
                                 (invocation.command.is_Install() && ! reuse_install) ||
                                 (invocation.command.is_PackRecipe() && ! reuse_pack) ||
                                 invocation.command.is_Test() || invocation.command.is_Bench() ||
-                                invocation.command.is_Doc() || invocation.command.is_Scan() ||
-                                invocation.command.is_Fetch() || invocation.command.is_Tree();
+                                invocation.command.is_Doc() || invocation.command.is_Lint() ||
+                                invocation.command.is_Scan() || invocation.command.is_Fetch() ||
+                                invocation.command.is_Tree();
     if (build_command && project.build_target.is_Android() && project.toolchain.sdk.is_none()) {
         auto active_android_result = lito::acquire_active_android_ndk();
         if (active_android_result.is_err()) {
@@ -1810,6 +1851,34 @@ extern "C++" int main() {
         return 0;
     }
 
+    if (invocation.command.is_Lint()) {
+        auto options = rstd::move(invocation.command).as_Lint().options;
+        if (options.clang_tidy.is_some()) {
+            options.clang_tidy = Some(project_output_path(project.root.as_path(),
+                                                          rstd::move(options.clang_tidy).unwrap()));
+        }
+        auto request = lito::LintRequest {
+            .build =
+                project_build_request(rstd::move(project), rstd::move(registry_bootstrap), options),
+            .clang_tidy         = rstd::move(options.clang_tidy),
+            .checks             = rstd::move(options.checks),
+            .warnings_as_errors = rstd::move(options.warnings_as_errors),
+        };
+        auto event_context = EventContext { .verbose = options.verbose };
+        configure_build_output(request.build, event_context);
+        auto checked = lito::lint(rstd::move(request));
+        event_context.interrupt_progress();
+        if (checked.is_err()) {
+            report_error(rstd::move(checked).unwrap_err());
+            return 1;
+        }
+        if (! checked->output.is_empty()) rstd::io::print("{}", checked->output.as_str());
+        if (! checked->diagnostics.is_empty())
+            rstd::io::eprint("{}", checked->diagnostics.as_str());
+        rstd::io::println("checked {} translation units", checked->checked);
+        return checked->failed ? 1 : 0;
+    }
+
     if (invocation.command.is_Doc()) {
         auto options = rstd::move(invocation.command).as_Doc().options;
         apply_source_options(project.sources,
@@ -2148,46 +2217,15 @@ extern "C++" int main() {
     const auto run_example = invocation.command.is_Run();
     auto       options     = run_example ? rstd::move(invocation.command).as_Run().options
                                          : rstd::move(invocation.command).as_Build().options;
-    apply_source_options(project.sources,
-                         project.cargo.offline,
-                         project.root.as_path(),
-                         options.offline,
-                         options.frozen,
-                         rstd::move(options.source_bundles));
-    auto timing = make_timing_output(project.root.as_path(),
-                                     rstd::move(options.timing_file),
-                                     options.verbose && ! options.no_timing);
-    auto outputs_json =
+    auto       timing      = make_timing_output(project.root.as_path(),
+                                                rstd::move(options.timing_file),
+                                                options.verbose && ! options.no_timing);
+    auto       outputs_json =
         options.outputs_json.is_some()
             ? Some(project_output_path(project.root.as_path(), rstd::move(*options.outputs_json)))
             : Option<rstd::path::PathBuf> {};
-    auto request                          = lito::BuildRequest {};
-    request.selection.root                = rstd::move(project.root);
-    request.environment                   = rstd::move(project.environment);
-    request.tools                         = rstd::move(project.tools);
-    request.registries                    = rstd::move(registry_bootstrap);
-    request.configuration                 = build_configuration(rstd::move(project.toolchain),
-                                                                project.standard_library,
-                                                                project.standard_library_runtime,
-                                                                rstd::move(project.build_options),
-                                                                rstd::move(project.build_target));
-    request.lock                          = rstd::move(project.lock);
-    request.sources                       = rstd::move(project.sources);
-    request.cargo                         = project.cargo;
-    request.pkg_config                    = rstd::move(project.pkg_config);
-    request.cmake                         = rstd::move(project.cmake);
-    request.cmake_build_overrides         = rstd::move(project.cmake_build_overrides);
-    request.selection.packages            = rstd::move(options.packages);
-    request.selection.features            = rstd::move(options.features);
-    request.selection.features.configured = rstd::move(project.package_features);
-    request.targets                       = rstd::move(options.targets);
-    request.locked                        = options.locked || options.frozen;
-    if (options.profile.is_some()) request.profile = Some(options.profile->clone());
-    request.execution.scan.jobs    = options.jobs;
-    request.execution.compile.jobs = options.jobs;
-    if (options.build_directory.is_some()) {
-        request.build_directory = rstd::move(*options.build_directory);
-    }
+    auto request =
+        project_build_request(rstd::move(project), rstd::move(registry_bootstrap), options);
     auto event_context = EventContext { .verbose = options.verbose };
 
     configure_build_output(request, event_context);

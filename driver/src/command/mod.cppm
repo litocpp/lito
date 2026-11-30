@@ -9,6 +9,7 @@ export import :command.run;
 export import :command.scan;
 export import :command.tree;
 export import :command.doc;
+export import :command.lint;
 export import :command.format;
 export import :command.format_execution;
 export import :command.update;

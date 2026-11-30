@@ -1,4 +1,5 @@
 module;
+#include <rstd/enum.hpp>
 #include <rstd/macro.hpp>
 
 module lito.driver;
@@ -7,6 +8,7 @@ import rstd;
 import lito.tools;
 import lito.core;
 import lito.cpp;
+import :build;
 import :build.event;
 import :build.request;
 import :build.artifact;
@@ -581,13 +583,28 @@ auto resolve_scan_execution(const ScanExecutionPolicy& policy)
 namespace lito
 {
 
+class BuildOutcome {
+    RSTD_ENUM(BuildOutcome,
+              (Product, (BuildSummary summary;)),
+              (Analysis, (PreparedAnalysisBuild prepared;)))
+};
+
 auto build_impl(const BuildRequest&                       request,
                 lito::tools::ToolResolver&                tool_resolver,
                 Option<lito::workspace::WorkspaceCatalog> catalog,
                 Option<PreparedBuildProject>              prepared,
                 BuildStageTimingReport                    stage_timing,
                 bool                                      prepared_defaults = false,
-                Option<ResolvedBuildProject> resolved_build = None()) -> BuildResult<BuildSummary> {
+                Option<ResolvedBuildProject> resolved_build = None()) -> BuildResult<BuildSummary>;
+
+auto execute_build(const BuildRequest&                       request,
+                   lito::tools::ToolResolver&                tool_resolver,
+                   Option<lito::workspace::WorkspaceCatalog> catalog,
+                   Option<PreparedBuildProject>              prepared,
+                   BuildStageTimingReport                    stage_timing,
+                   bool                                      prepared_defaults,
+                   Option<ResolvedBuildProject>              resolved_build,
+                   bool prepare_analysis) -> BuildResult<BuildOutcome> {
     if (request.selection.root.is_empty()) {
         return Err(BuildError::Message("build project root is required"_Str));
     }
@@ -1486,6 +1503,19 @@ auto build_impl(const BuildRequest&                       request,
         if (attached.is_err()) return Err(rstd::move(attached).unwrap_err());
     }
 
+    auto analysis_ids   = Vec<cpp::UnitId>::make();
+    auto analysis_units = Vec<AnalysisBuildUnit>::make();
+    if (prepare_analysis) {
+        analysis_ids =
+            select_analysis_units(package, units.as_slice(), selected_targets.as_slice());
+        analysis_units = rstd_try(materialize_analysis_units(package,
+                                                             units,
+                                                             scans,
+                                                             actions.compile,
+                                                             analysis_ids.as_slice(),
+                                                             toolchain.compiler_identity()));
+    }
+
     auto local_macro_products = Option<BuiltProcMacroProducts> {};
     auto available_aggregates = Vec<BuiltProcMacroAggregate>::make();
     if (plugin_host.is_some())
@@ -1545,6 +1575,37 @@ auto build_impl(const BuildRequest&                       request,
     if (! available_aggregates.is_empty())
         rstd_try(attach_proc_macro_plugins(
             package, package_plan, target_units, available_aggregates, toolchain, actions.compile));
+    if (prepare_analysis) {
+        if (! available_aggregates.is_empty()) {
+            for (usize index {}; index < analysis_ids.len(); ++index) {
+                const auto* invocation =
+                    compile_plan_invocation(actions.compile, analysis_ids[index]);
+                if (invocation != nullptr) analysis_units[index].invocation = invocation->clone();
+            }
+        }
+        auto bmi_roots = Vec<cpp::UnitId>::make();
+        for (auto unit : analysis_ids)
+            for (auto dependency : actions.compile.nodes[unit].prerequisites)
+                bmi_roots.emplace_back(dependency);
+        auto bmi_selection = compile_plan_prerequisite_closure(actions.compile, bmi_roots);
+        for (auto unit = cpp::UnitId {}; unit < bmi_selection.len(); ++unit)
+            if (actions.compile.nodes[unit].completed || object_identities[unit].is_some())
+                bmi_selection[unit] = u8 {};
+        rstd_try(execute_compile_plan_selection(package,
+                                                units,
+                                                actions.compile,
+                                                bmi_selection,
+                                                rstd::move(object_identities),
+                                                cache,
+                                                toolchain.compile_executor(),
+                                                request.observer,
+                                                *compile_execution,
+                                                stage_timing));
+        return Ok(BuildOutcome::Analysis(PreparedAnalysisBuild {
+            .units       = rstd::move(analysis_units),
+            .android_sdk = rstd::move(project.android_sdk),
+        }));
+    }
     rstd_try(sync_compilation_database(actions.compile, units, layout));
     const BuiltArtifact* configured_artifact_processor = nullptr;
     if (project.configuration.toolchain.wasm.is_some() &&
@@ -2019,7 +2080,7 @@ auto build_impl(const BuildRequest&                       request,
         return Err(rstd::into<BuildError>(rstd::move(completed_product).unwrap_err()));
     }
 
-    return Ok(BuildSummary {
+    return Ok(BuildOutcome::Product(BuildSummary {
         .product                    = rstd::move(completed_product).unwrap(),
         .compilation_database       = layout.compilation_database(),
         .package                    = package.name.clone(),
@@ -2047,13 +2108,33 @@ auto build_impl(const BuildRequest&                       request,
         .compiler_plugins           = rstd::move(compiler_plugins),
         .proc_macro_providers       = rstd::move(proc_macro_providers),
         .proc_macro_aggregates      = rstd::move(proc_macro_aggregates),
-    });
+    }));
 }
 
-} // namespace lito
+auto build_impl(const BuildRequest&                       request,
+                lito::tools::ToolResolver&                tool_resolver,
+                Option<lito::workspace::WorkspaceCatalog> catalog,
+                Option<PreparedBuildProject>              prepared,
+                BuildStageTimingReport                    stage_timing,
+                bool                                      prepared_defaults,
+                Option<ResolvedBuildProject> resolved_build) -> BuildResult<BuildSummary> {
+    auto outcome = rstd_try(execute_build(request,
+                                          tool_resolver,
+                                          rstd::move(catalog),
+                                          rstd::move(prepared),
+                                          rstd::move(stage_timing),
+                                          prepared_defaults,
+                                          rstd::move(resolved_build),
+                                          false));
+    return Ok(rstd::move(outcome).as_Product().summary);
+}
 
-namespace lito
-{
+auto prepare_analysis_build(const BuildRequest& request, lito::tools::ToolResolver& tool_resolver)
+    -> BuildResult<PreparedAnalysisBuild> {
+    auto outcome = rstd_try(execute_build(
+        request, tool_resolver, None(), None(), BuildStageTimingReport {}, false, None(), true));
+    return Ok(rstd::move(outcome).as_Analysis().prepared);
+}
 
 auto build_with_environment(const BuildRequest&               request,
                             const ResolvedProcessEnvironment& process_environment)

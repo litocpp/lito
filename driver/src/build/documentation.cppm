@@ -28,7 +28,7 @@ struct DocumentationBmiDependency {
     }
 };
 
-struct DocumentationBuildUnit {
+struct AnalysisBuildUnit {
     lito::package::PackageTargetId  target;
     PathBuf                         package_root;
     PathBuf                         source;
@@ -59,6 +59,8 @@ struct DocumentationBuildUnit {
         return result;
     }
 };
+
+using DocumentationBuildUnit = AnalysisBuildUnit;
 
 auto documentation_retained_bytes(const Vec<DocumentationBuildUnit>& units) noexcept -> usize {
     auto result = units.capacity() * usize(sizeof(DocumentationBuildUnit));

@@ -14,6 +14,7 @@ target_sources(
           src/command/format.cpp
           src/command/fetch.cpp
           src/command/install.cpp
+          src/command/lint.cpp
           src/command/pack.cpp
           src/command/lock.cpp
           src/command/scan.cpp
@@ -80,6 +81,7 @@ target_sources(
          src/command/format_execution.cppm
          src/command/fetch.cppm
          src/command/install.cppm
+         src/command/lint.cppm
          src/command/pack.cppm
          src/command/lock.cppm
          src/command/reporting.cppm

@@ -70,6 +70,23 @@ struct DocOptions {
     lito::package::FeatureSelection          features;
 };
 
+struct LintOptions {
+    Vec<String>                              packages;
+    Option<lito::manifest::BuildProfileName> profile;
+    Vec<String>                              targets;
+    Option<PathBuf>                          build_directory;
+    Option<PathBuf>                          clang_tidy;
+    Option<String>                           checks;
+    Option<String>                           warnings_as_errors;
+    bool                                     locked {};
+    bool                                     offline {};
+    bool                                     frozen {};
+    Vec<PathBuf>                             source_bundles;
+    bool                                     verbose {};
+    Option<usize>                            jobs;
+    lito::package::FeatureSelection          features;
+};
+
 struct InstallOptions {
     Option<String>                           source;
     Option<String>                           registry;
@@ -291,6 +308,7 @@ class CliCommand {
               (Test, (TestOptions options;)),
               (Bench, (BenchOptions options;)),
               (Doc, (DocOptions options;)),
+              (Lint, (LintOptions options;)),
               (Scan, (ScanOptions options;)),
               (Format, (FormatOptions options;)),
               (Update, (UpdateOptions options;)),

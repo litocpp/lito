@@ -1,4 +1,4 @@
-# `doc`, `scan`, and `format`
+# `doc`, `lint`, `scan`, and `format`
 
 ## `lito doc`
 
@@ -26,6 +26,34 @@ in the selected package context.
 ```sh
 lito doc --package geometry --output build/doc
 lito doc --data-only --data-output build/doc-data
+```
+
+## `lito lint`
+
+```text
+lito lint [OPTIONS]
+```
+
+Lint runs Clang-Tidy on the selected C and C++ translation units. Lito prepares generated
+sources, compiler plugins, and the imported module BMIs before sending the selected compile
+commands to Clang-Tidy.
+
+- `-p/--package`, `--target`, `--profile`, `--features`, and `--no-default-features` select the build context.
+- `--build-dir` selects the build output directory and `-j/--jobs` sets the analysis concurrency.
+- `--locked`, `--offline`, `--frozen`, and `--source-bundle` control source acquisition.
+- `--clang-tidy FILE` selects a compatible executable. By default Lito uses the Clang-Tidy
+  executable alongside the selected compiler.
+- `--checks GLOBS` and `--warnings-as-errors GLOBS` pass rule selections to Clang-Tidy.
+  Clang-Tidy finds `.clang-tidy` relative to each source file. Use `--checks` for generated
+  files in an external build directory without that configuration.
+
+Lito returns a non-zero status if Clang-Tidy fails or reports a diagnostic configured as an error.
+Source files are analyzed in their selected compilation contexts. Clang-Tidy's diagnostic filters
+also apply to included headers and imported modules.
+
+```sh
+lito lint -p geometry --profile release
+lito lint --checks='-*,bugprone-*' --warnings-as-errors='*'
 ```
 
 ## `lito scan`

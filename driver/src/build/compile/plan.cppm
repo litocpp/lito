@@ -168,6 +168,19 @@ auto sync_compilation_database(CompilePlan&                  plan,
                                const Vec<cpp::PreparedUnit>& units,
                                const BuildLayout&            layout) -> BuildResult<empty>;
 
+auto select_analysis_units(const cpp::PackageSpec&               package,
+                           slice<cpp::PreparedUnit>              units,
+                           slice<lito::package::PackageTargetId> selected_targets)
+    -> Vec<cpp::UnitId>;
+
+auto materialize_analysis_units(const cpp::PackageSpec&       package,
+                                const Vec<cpp::PreparedUnit>& units,
+                                const Vec<cpp::ScanResult>&   scans,
+                                const CompilePlan&            plan,
+                                slice<cpp::UnitId>            selected_units,
+                                const CompilerIdentity&       compiler)
+    -> BuildResult<Vec<AnalysisBuildUnit>>;
+
 auto materialize_build_actions(const cpp::PackageSpec&               package,
                                const BuildLayout&                    layout,
                                const ClangToolchain&                 toolchain,

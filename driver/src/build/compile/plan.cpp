@@ -188,30 +188,39 @@ auto documentation_unit_kind(const cpp::ScanResult& scan) -> DocumentationUnitKi
     return DocumentationUnitKind::TranslationUnit;
 }
 
-auto materialize_documentation_units(const cpp::PackageSpec&               package,
-                                     const Vec<cpp::PreparedUnit>&         units,
-                                     const Vec<cpp::ScanResult>&           scans,
-                                     const CompilePlan&                    plan,
-                                     slice<lito::package::PackageTargetId> selected_targets)
-    -> BuildResult<Vec<DocumentationBuildUnit>> {
-    if (units.len() != scans.len() || units.len() != plan.nodes.len()) {
-        return Err(BuildError::Message("documentation view inputs have inconsistent lengths"_Str));
-    }
-    auto result = Vec<DocumentationBuildUnit>::with_capacity(units.len());
+auto select_analysis_units(const cpp::PackageSpec&               package,
+                           slice<cpp::PreparedUnit>              units,
+                           slice<lito::package::PackageTargetId> selected_targets)
+    -> Vec<cpp::UnitId> {
+    auto selected = Vec<cpp::UnitId>::make();
     for (auto unit = cpp::UnitId {}; unit < units.len(); ++unit) {
         auto target = cpp::project_target(units[unit].unit);
         if (target.is_none()) continue;
-        auto selected = false;
         for (const auto& candidate : selected_targets) {
-            if (candidate == package.targets[*target].id) {
-                selected = true;
-                break;
-            }
+            if (candidate != package.targets[*target].id) continue;
+            selected.emplace_back(unit);
+            break;
         }
-        if (! selected) continue;
+    }
+    return selected;
+}
+
+auto materialize_analysis_units(const cpp::PackageSpec&       package,
+                                const Vec<cpp::PreparedUnit>& units,
+                                const Vec<cpp::ScanResult>&   scans,
+                                const CompilePlan&            plan,
+                                slice<cpp::UnitId>            selected_units,
+                                const CompilerIdentity&       compiler)
+    -> BuildResult<Vec<AnalysisBuildUnit>> {
+    if (units.len() != scans.len() || units.len() != plan.nodes.len()) {
+        return Err(BuildError::Message("analysis view inputs have inconsistent lengths"_Str));
+    }
+    auto result = Vec<AnalysisBuildUnit>::with_capacity(selected_units.len());
+    for (auto unit : selected_units) {
+        auto target = cpp::project_target(units[unit].unit);
         if (plan.nodes[unit].invocation.is_none()) {
-            return Err(BuildError::Message(
-                "documentation view received an unmaterialized invocation"_Str));
+            return Err(
+                BuildError::Message("analysis view received an unmaterialized invocation"_Str));
         }
         auto logical_module = Option<String> {};
         auto is_interface   = false;
@@ -233,7 +242,7 @@ auto materialize_documentation_units(const cpp::PackageSpec&               packa
                 .path              = dependency.path.clone(),
             });
         }
-        result.push(DocumentationBuildUnit {
+        result.push(AnalysisBuildUnit {
             .target           = package.targets[*target].id.clone(),
             .package_root     = package.targets[*target].root.clone(),
             .source           = units[unit].unit.source.clone(),
@@ -244,6 +253,7 @@ auto materialize_documentation_units(const cpp::PackageSpec&               packa
             .root_module      = package.targets[*target].module_affiliation.clone(),
             .source_identity  = units[unit].source_content_identity.clone(),
             .invocation       = plan.nodes[unit].invocation->clone(),
+            .compiler         = compiler.clone(),
             .bmi_dependencies = rstd::move(dependencies),
         });
     }
@@ -366,11 +376,11 @@ auto materialize_build_actions(const cpp::PackageSpec&               package,
 
     auto documentation = Vec<DocumentationBuildUnit>::make();
     if (projection.documentation) {
-        auto materialized =
-            materialize_documentation_units(package, units, scans, *compile, selected_targets);
+        auto selected     = select_analysis_units(package, units.as_slice(), selected_targets);
+        auto materialized = materialize_analysis_units(
+            package, units, scans, *compile, selected.as_slice(), toolchain.compiler_identity());
         if (materialized.is_err()) return Err(rstd::move(materialized).unwrap_err());
         documentation = rstd::move(materialized).unwrap();
-        for (auto& unit : documentation) unit.compiler = toolchain.compiler_identity().clone();
     }
     if (observer.is_some()) {
         auto dependencies = usize {};

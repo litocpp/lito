@@ -30,7 +30,7 @@
   - [Command line](reference/cli/index.md)
     - [Build and install](reference/cli/build-and-install.md)
     - [Test and bench](reference/cli/test-and-bench.md)
-    - [Doc, scan, and format](reference/cli/doc-scan-and-format.md)
+    - [Doc, lint, scan, and format](reference/cli/doc-scan-and-format.md)
     - [Update, lock, and config](reference/cli/update-lock-and-config.md)
     - [Tree](reference/cli/tree.md)
     - [SDK](reference/cli/sdk.md)
