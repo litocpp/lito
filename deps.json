@@ -2,8 +2,8 @@
   "rstd": {
     "owner": "litocpp",
     "repo": "rstd",
-    "rev": "a664da0e8bdd62f5e60c2862b6bd481006ca4218",
-    "narHash": "sha256-u6KH0e9Vu4s8lugard04mEpwTHN/21fnCH+RR3i3VIQ="
+    "rev": "16d60437d5ef5dfbe8d73701881073a6f583f76c",
+    "narHash": "sha256-r8kRM561ajGkVx5qj8FyKPLmQibDZcFUtzTAom7Gec4="
   },
   "ligraph": {
     "owner": "litocpp",
