@@ -9,6 +9,7 @@ using namespace rstd::prelude;
 using namespace rstd::literals;
 using namespace lito::frontend::lexical;
 using lito::frontend::format::format_source;
+using lito::frontend::format::FormatLanguage;
 using lito::frontend::format::parse_style_configuration;
 
 auto format_test_source(ref<str> contents) -> SourceFile {
@@ -617,6 +618,29 @@ TEST(BuiltinFormat, PreservesConfiguredWhitespaceSensitiveMacros) {
               "auto parent = parent_macro(1 + 2);\nauto child = keep_raw(  1+  2 );\n"_str);
 }
 
+TEST(BuiltinFormat, SelectsStyleDocumentsByLanguage) {
+    constexpr auto configuration = "\xef\xbb\xbf---\nIndentWidth: 6\nColumnLimit: 100\n...\n"
+                                   "---\nIndentWidth: 3\nLanguage: Cpp\n"
+                                   "---\nLanguage: ObjC\nBasedOnStyle: LLVM\n"_str;
+    auto           cpp           = parse_style_configuration(configuration);
+    auto           c             = parse_style_configuration(configuration, FormatLanguage::C);
+    auto           objc          = parse_style_configuration(configuration, FormatLanguage::ObjC);
+    ASSERT_TRUE(cpp.is_ok());
+    ASSERT_TRUE(c.is_ok());
+    ASSERT_TRUE(objc.is_ok());
+    EXPECT_EQ(cpp->apply().indent_width, 3u);
+    EXPECT_EQ(cpp->apply().column_limit, 100u);
+    EXPECT_EQ(c->apply().indent_width, 6u);
+    EXPECT_EQ(objc->apply().indent_width, 2u);
+    EXPECT_EQ(objc->apply().column_limit, 80u);
+
+    constexpr auto cpp_only = "---\n---\nLanguage: Cpp\nIndentWidth: 3\n---\n"_str;
+    auto           c_compat = parse_style_configuration(cpp_only, FormatLanguage::C);
+    ASSERT_TRUE(c_compat.is_ok());
+    EXPECT_EQ(c_compat->apply().indent_width, 3u);
+    EXPECT_TRUE(parse_style_configuration(cpp_only, FormatLanguage::ObjC).is_err());
+}
+
 auto test_repository_style_configuration() -> ref<str> {
     return "\xef\xbb\xbf"
            R"yaml(---
@@ -659,7 +683,6 @@ IndentPPDirectives: None
 IndentWidth: 4
 IndentWrappedFunctionNames: false
 KeepEmptyLinesAtTheStartOfBlocks: false
-Language: Cpp
 PointerAlignment: Left
 ReflowComments: false
 SortIncludes: Never
@@ -686,6 +709,12 @@ ColumnLimit: 100
 BreakAfterAttributes: Always
 WhitespaceSensitiveMacros:
   - RSTD_ENUM
+
+---
+Language: Cpp
+
+---
+Language: ObjC
 )yaml"_str;
 }
 

@@ -340,9 +340,15 @@ TEST_F(FormatCommand, BuiltinDiscoversNearestStyleAndExplicitParentInheritance) 
         { "src/root.cpp"_str,
           "int root(){return 1;}\n"_str,
           "int root () {\n  return 1;\n}\n"_str },
+        { "src/root.mm"_str,
+          "int root(){return 1;}\n"_str,
+          "int root () {\n     return 1;\n}\n"_str },
         { "src/nested/child.cpp"_str,
           "int child(){return 2;}\n"_str,
           "int child () {\n      return 2;\n}\n"_str },
+        { "src/nested/child.mm"_str,
+          "int child(){return 2;}\n"_str,
+          "int child () {\n     return 2;\n}\n"_str },
         { "src/isolated/value.cpp"_str,
           "int value(){return 3;}\n"_str,
           "int value() {\n   return 3;\n}\n"_str },
@@ -353,17 +359,22 @@ name = "builtin-style-discovery"
 version = "0.1.0"
 [[bin]]
 name = "builtin-style-discovery"
-sources = ["src/root.cpp", "src/nested/child.cpp", "src/isolated/value.cpp"]
+sources = ["src/root.cpp", "src/root.mm", "src/nested/child.cpp", "src/nested/child.mm",
+           "src/isolated/value.cpp"]
 link-stdlib = false
 )toml"_str },
-        { ".clang-format"_str, "IndentWidth: 2\nSpaceBeforeParens: Always\n"_str },
+        { ".clang-format"_str,
+          "IndentWidth: 2\nSpaceBeforeParens: Always\n"
+          "---\nLanguage: ObjC\nIndentWidth: 5\n"_str },
         { "_clang-format"_str, "IndentWidth: 7\n"_str },
         { "src/nested/_clang-format"_str,
-          "BasedOnStyle: InheritParentConfig\nIndentWidth: 6\n"_str },
+          "Language: Cpp\nBasedOnStyle: InheritParentConfig\nIndentWidth: 6\n"_str },
         { "src/isolated/.clang-format"_str, "IndentWidth: 3\n"_str },
         { sources[0].path, sources[0].original },
         { sources[1].path, sources[1].original },
         { sources[2].path, sources[2].original },
+        { sources[3].path, sources[3].original },
+        { sources[4].path, sources[4].original },
     };
     auto project = materialize("builtin-style-discovery"_str, files);
     ASSERT_TRUE(project.is_ok());
@@ -374,8 +385,8 @@ link-stdlib = false
     };
     auto checked = lito::format(request);
     ASSERT_TRUE(checked.is_ok());
-    EXPECT_EQ(checked->files, usize(3));
-    EXPECT_EQ(checked->unformatted_files.len(), usize(3));
+    EXPECT_EQ(checked->files, usize(5));
+    EXPECT_EQ(checked->unformatted_files.len(), usize(5));
     for (const auto& source : sources) {
         auto path = project->root.join(PathBuf::from(source.path).as_path());
         EXPECT_EQ(rstd::fs::read_to_string(path.as_path()).unwrap().as_str(), source.original);
@@ -414,6 +425,10 @@ link-stdlib = false
         ref<str> key;
     };
     const Case cases[] = {
+        { "Language: Cpp\n---\nLanguage: Cpp\n"_str, "duplicate format document"_str },
+        { "IndentWidth: 2\n---\nIndentWidth: 6\n"_str, "may omit Language"_str },
+        { "IndentWidth: 2\n---\nLanguage: ObjC\nLitoUnsupportedOption: true\n"_str,
+          "LitoUnsupportedOption"_str },
         { "LitoUnsupportedOption: true\n"_str, "LitoUnsupportedOption"_str },
         { "UseTab: Always\n"_str, "UseTab"_str },
         { "TabWidth: 0\n"_str, "TabWidth"_str },

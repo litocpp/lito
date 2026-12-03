@@ -8,6 +8,18 @@ using namespace rstd::prelude;
 using namespace rstd::literals;
 using PathBuf = rstd::path::PathBuf;
 
+export namespace lito::frontend::format
+{
+
+enum class FormatLanguage
+{
+    Cpp,
+    C,
+    ObjC,
+};
+
+} // namespace lito::frontend::format
+
 namespace lito::frontend::format
 {
 class StyleConfigurationParser;
@@ -124,14 +136,15 @@ struct BraceWrappingPatch {
         return base;
     }
 };
-} // namespace lito::frontend::format
-
-export namespace lito::frontend::format
+enum class BaseStyle
 {
+    Unspecified,
+    LLVM,
+    InheritParentConfig,
+};
 
-class StyleConfiguration {
-    bool                             llvm_ {};
-    bool                             inherit_parent_ {};
+class StylePatch {
+    BaseStyle                        base_ { BaseStyle::Unspecified };
     Option<unsigned>                 indent_width_;
     Option<unsigned>                 tab_width_;
     Option<UseTab>                   use_tab_;
@@ -220,10 +233,10 @@ class StyleConfiguration {
     friend class StyleConfigurationParser;
 
 public:
-    auto inherits_parent() const noexcept -> bool { return inherit_parent_; }
+    auto base_style() const noexcept -> BaseStyle { return base_; }
 
     auto apply(FormatStyle base = {}) const -> FormatStyle {
-        if (llvm_) base = FormatStyle::llvm();
+        if (base_ == BaseStyle::LLVM) base = FormatStyle::llvm();
         if (whitespace_sensitive_macros_.is_some())
             base.whitespace_sensitive_macros = *whitespace_sensitive_macros_;
         if (indent_width_.is_some()) base.indent_width = *indent_width_;
@@ -376,12 +389,74 @@ public:
     }
 };
 
-auto parse_style_configuration(ref<str> text) -> lexical::Result<StyleConfiguration>;
+using SharedStylePatch = rstd::sync::Arc<StylePatch>;
+
+struct StyleDocument {
+    Option<FormatLanguage> language;
+    SharedStylePatch       patch;
+};
+
+struct StyleConfigurationFile;
+
+} // namespace lito::frontend::format
+
+export namespace lito::frontend::format
+{
+
+class StyleConfiguration {
+    Option<SharedStylePatch> defaults_;
+    Option<SharedStylePatch> language_;
+
+    friend struct StyleConfigurationFile;
+
+public:
+    auto inherits_parent() const noexcept -> bool {
+        auto base = language_.is_some() ? (*language_)->base_style() : BaseStyle::Unspecified;
+        if (base == BaseStyle::Unspecified && defaults_.is_some())
+            base = (*defaults_)->base_style();
+        return base == BaseStyle::InheritParentConfig;
+    }
+
+    auto apply(FormatStyle base = {}) const -> FormatStyle {
+        if (defaults_.is_some()) base = (*defaults_)->apply(rstd::move(base));
+        if (language_.is_some()) base = (*language_)->apply(rstd::move(base));
+        return base;
+    }
+};
+
+auto parse_style_configuration(ref<str> text, FormatLanguage language = FormatLanguage::Cpp)
+    -> lexical::Result<StyleConfiguration>;
 
 } // namespace lito::frontend::format
 
 namespace lito::frontend::format
 {
+
+struct StyleConfigurationFile {
+    Vec<StyleDocument> documents;
+
+    auto select(FormatLanguage language) const -> Option<StyleConfiguration> {
+        if (documents.is_empty()) return Some(StyleConfiguration {});
+        const SharedStylePatch* defaults = nullptr;
+        const SharedStylePatch* cpp      = nullptr;
+        const SharedStylePatch* selected = nullptr;
+        for (const auto& document : documents) {
+            if (document.language.is_none())
+                defaults = &document.patch;
+            else if (*document.language == language)
+                selected = &document.patch;
+            else if (*document.language == FormatLanguage::Cpp)
+                cpp = &document.patch;
+        }
+        if (selected == nullptr && defaults == nullptr && language == FormatLanguage::C)
+            selected = cpp;
+        if (selected == nullptr && defaults == nullptr) return None();
+        auto result = StyleConfiguration {};
+        if (defaults != nullptr) result.defaults_ = Some(defaults->clone());
+        if (selected != nullptr) result.language_ = Some(selected->clone());
+        return Some(rstd::move(result));
+    }
+};
 
 enum class StyleGroup
 {
@@ -398,6 +473,18 @@ struct EnumSpelling {
     T        value;
 };
 
+constexpr EnumSpelling<FormatLanguage> format_languages[] = {
+    { "Cpp"_str, FormatLanguage::Cpp },
+    { "C"_str, FormatLanguage::C },
+    { "ObjC"_str, FormatLanguage::ObjC },
+};
+
+auto format_language_name(FormatLanguage language) -> ref<str> {
+    for (const auto& spelling : format_languages)
+        if (spelling.value == language) return spelling.name;
+    return ""_str;
+}
+
 auto style_group_name(StyleGroup group) -> ref<str> {
     switch (group) {
     case StyleGroup::KeepEmptyLines: return "KeepEmptyLines"_str;
@@ -410,27 +497,27 @@ auto style_group_name(StyleGroup group) -> ref<str> {
 
 class StyleConfigurationParser {
     ref<str>                                   text_;
-    StyleConfiguration                         configuration_;
+    StylePatch                                 patch_;
+    Option<FormatLanguage>                     language_;
+    StyleConfigurationFile                     configuration_;
     rstd::collections::BTreeMap<String, empty> seen_;
     usize                                      offset_ {};
     usize                                      line_ { 1 };
     usize                                      column_ { 1 };
-    bool                                       document_started_ {};
     bool                                       document_ended_ {};
-    bool                                       fields_ {};
+    Option<lexical::SourceLocation>            document_start_;
     StyleGroup                                 group_ { StyleGroup::Root };
     bool                                       group_has_fields_ {};
     usize                                      group_line_ {};
     Option<usize>                              child_indent_;
     Vec<String>                                macro_names_;
 
+    auto location() const -> lexical::SourceLocation {
+        return { .offset = offset_, .line = line_, .column = column_ };
+    }
+
     auto failure(String message) const -> lexical::Error {
-        return lexical::Error::at(rstd::move(message),
-                                  lexical::SourceLocation {
-                                      .offset = offset_,
-                                      .line   = line_,
-                                      .column = column_,
-                                  });
+        return lexical::Error::at(rstd::move(message), location());
     }
 
     auto failure(ref<str> message) const -> lexical::Error {
@@ -533,7 +620,7 @@ class StyleConfigurationParser {
             if (comma.is_none()) break;
             value = value.get(end + usize(1), value.len()).unwrap().trim_ascii();
         }
-        configuration_.whitespace_sensitive_macros_ =
+        patch_.whitespace_sensitive_macros_ =
             Some(WhitespaceSensitiveMacros(rstd::move(macro_names_)));
         return Ok(empty {});
     }
@@ -578,7 +665,7 @@ class StyleConfigurationParser {
     }
 
     auto boolean_field(ref<str> key, StyleGroup group) -> Option<bool>* {
-        auto& result = configuration_;
+        auto& result = patch_;
         if (group == StyleGroup::KeepEmptyLines) {
             if (key == "AtStartOfFile"_str) return rstd::addressof(result.keep_start_of_file_);
             if (key == "AtEndOfFile"_str) return rstd::addressof(result.keep_end_of_file_);
@@ -710,7 +797,7 @@ class StyleConfigurationParser {
         auto decoded = scalar(value, canonical.as_str());
         if (decoded.is_err()) return Err(rstd::move(decoded).unwrap_err());
         auto  text   = decoded->as_str();
-        auto& result = configuration_;
+        auto& result = patch_;
         if (auto field = boolean_field(key, group); field != nullptr) {
             auto parsed = boolean(text, canonical.as_str());
             if (parsed.is_err()) return Err(rstd::move(parsed).unwrap_err());
@@ -1061,12 +1148,12 @@ class StyleConfigurationParser {
         } else if (key == "Standard"_str) {
             if (text != "Latest"_str) return unsupported_value(key, text);
         } else if (key == "Language"_str) {
-            if (text != "Cpp"_str) return unsupported_value(key, text);
+            return enumeration_field(language_, text, key, format_languages);
         } else if (key == "BasedOnStyle"_str) {
             if (text == "LLVM"_str)
-                result.llvm_ = true;
+                result.base_ = BaseStyle::LLVM;
             else if (text == "InheritParentConfig"_str)
-                result.inherit_parent_ = true;
+                result.base_ = BaseStyle::InheritParentConfig;
             else
                 return unsupported_value(key, text);
         } else {
@@ -1098,7 +1185,7 @@ class StyleConfigurationParser {
         if (group_ == StyleGroup::WhitespaceSensitiveMacros) {
             if (macro_names_.is_empty())
                 return Err(failure("WhitespaceSensitiveMacros requires a sequence"_str));
-            configuration_.whitespace_sensitive_macros_ =
+            patch_.whitespace_sensitive_macros_ =
                 Some(WhitespaceSensitiveMacros(rstd::move(macro_names_)));
         } else if (group_ != StyleGroup::Root && ! group_has_fields_)
             return Err(failure(rstd::format("option '{}' at line {} requires a mapping",
@@ -1106,6 +1193,29 @@ class StyleConfigurationParser {
                                             group_line_)));
         group_        = StyleGroup::Root;
         child_indent_ = None();
+        return Ok(empty {});
+    }
+
+    auto finish_document() -> lexical::Result<empty> {
+        auto finished = finish_group();
+        if (finished.is_err() || document_start_.is_none()) return finished;
+        if (! configuration_.documents.is_empty() && language_.is_none())
+            return Err(lexical::Error::at("only the first format document may omit Language"_Str,
+                                          *document_start_));
+        if (language_.is_some()) {
+            for (const auto& existing : configuration_.documents) {
+                if (existing.language.is_some() && *existing.language == *language_)
+                    return Err(lexical::Error::at(
+                        rstd::format("duplicate format document for Language '{}'",
+                                     format_language_name(*language_)),
+                        *document_start_));
+            }
+        }
+        configuration_.documents.push({ language_, SharedStylePatch::make(rstd::move(patch_)) });
+        patch_          = StylePatch {};
+        language_       = None();
+        document_start_ = None();
+        seen_.clear();
         return Ok(empty {});
     }
 
@@ -1124,15 +1234,10 @@ class StyleConfigurationParser {
         if (body == "---"_str || body == "..."_str) {
             if (indent != usize {})
                 return Err(failure("document markers must start at column one"_str));
-            if (body == "---"_str) {
-                if (document_started_ || document_ended_ || fields_)
-                    return Err(failure("multiple YAML documents are not supported"_str));
-                document_started_ = true;
-            } else {
-                if (document_ended_) return Err(failure("duplicate YAML document end"_str));
-                document_ended_ = true;
-            }
-            return finish_group();
+            if (body == "..."_str && document_ended_)
+                return Err(failure("duplicate YAML document end"_str));
+            document_ended_ = body == "..."_str;
+            return finish_document();
         }
         if (document_ended_) return Err(failure("unexpected content after YAML document end"_str));
         if (group_ == StyleGroup::WhitespaceSensitiveMacros &&
@@ -1170,7 +1275,7 @@ class StyleConfigurationParser {
         }
         auto finished = finish_group();
         if (finished.is_err()) return finished;
-        fields_ = true;
+        if (document_start_.is_none()) document_start_ = Some(location());
         if (key->as_str() == "WhitespaceSensitiveMacros"_str) {
             auto distinct = unique(key->as_str());
             if (distinct.is_err()) return distinct;
@@ -1202,7 +1307,7 @@ class StyleConfigurationParser {
 public:
     explicit StyleConfigurationParser(ref<str> text): text_(text) {}
 
-    auto parse() -> lexical::Result<StyleConfiguration> {
+    auto parse() -> lexical::Result<StyleConfigurationFile> {
         if (text_.starts_with("\xef\xbb\xbf"_str)) offset_ = usize(3);
         while (offset_ < text_.len()) {
             auto next = lexical::physical_line_end(text_.as_bytes(), offset_);
@@ -1215,7 +1320,7 @@ public:
             offset_ = next;
             ++line_;
         }
-        auto finished = finish_group();
+        auto finished = finish_document();
         if (finished.is_err()) return Err(rstd::move(finished).unwrap_err());
         return Ok(rstd::move(configuration_));
     }
@@ -1226,55 +1331,101 @@ struct PendingStyleDirectory {
     Option<StyleConfiguration> configuration;
 };
 
-auto load_style_configuration(ref<rstd::path::Path> directory)
-    -> lexical::Result<Option<StyleConfiguration>> {
-    const ref<str> names[] = { ".clang-format"_str, "_clang-format"_str };
-    for (auto name : names) {
-        auto path     = PathBuf::from(directory).join(PathBuf::from(name).as_path());
-        auto metadata = rstd::fs::metadata(path.as_path());
-        if (metadata.is_err()) {
-            auto error = rstd::move(metadata).unwrap_err();
-            if (error.kind() == rstd::io::error::ErrorKind { rstd::io::error::ErrorKind::NotFound })
-                continue;
-            return Err(lexical::Error {
-                .message = rstd::format("cannot inspect format configuration: {}", error),
-                .path    = Some(rstd::move(path)),
-            });
-        }
-        if (! metadata->is_file()) continue;
-        auto contents = rstd::fs::read_to_string(path.as_path());
-        if (contents.is_err())
-            return Err(lexical::Error {
-                .message = rstd::format("cannot read format configuration: {}",
-                                        rstd::move(contents).unwrap_err()),
-                .path    = Some(rstd::move(path)),
-            });
-        auto parsed = parse_style_configuration(contents->as_str());
-        if (parsed.is_err()) {
-            auto error = rstd::move(parsed).unwrap_err();
-            error.path = Some(rstd::move(path));
-            return Err(rstd::move(error));
-        }
-        return Ok(Some(rstd::move(parsed).unwrap()));
+auto load_style_configuration(ref<rstd::path::Path> path)
+    -> lexical::Result<Option<StyleConfigurationFile>> {
+    auto metadata = rstd::fs::metadata(path);
+    if (metadata.is_err()) {
+        auto error = rstd::move(metadata).unwrap_err();
+        if (error.kind() == rstd::io::error::ErrorKind { rstd::io::error::ErrorKind::NotFound })
+            return Ok(None());
+        return Err(lexical::Error {
+            .message = rstd::format("cannot inspect format configuration: {}", error),
+            .path    = Some(PathBuf::from(path)),
+        });
     }
-    return Ok(None());
+    if (! metadata->is_file()) return Ok(None());
+    auto contents = rstd::fs::read_to_string(path);
+    if (contents.is_err())
+        return Err(lexical::Error {
+            .message = rstd::format("cannot read format configuration: {}",
+                                    rstd::move(contents).unwrap_err()),
+            .path    = Some(PathBuf::from(path)),
+        });
+    auto parsed = StyleConfigurationParser(contents->as_str()).parse();
+    if (parsed.is_err()) {
+        auto error = rstd::move(parsed).unwrap_err();
+        error.path = Some(PathBuf::from(path));
+        return Err(rstd::move(error));
+    }
+    return Ok(Some(rstd::move(parsed).unwrap()));
 }
+
+auto format_language_for_source(ref<rstd::path::Path> source) -> FormatLanguage {
+    auto extension = source.extension();
+    auto text      = extension.is_some() ? extension->to_str() : None();
+    if (text.is_some()) {
+        if (*text == "c"_str) return FormatLanguage::C;
+        if (*text == "m"_str || *text == "mm"_str) return FormatLanguage::ObjC;
+    }
+    return FormatLanguage::Cpp;
+}
+
+auto unsupported_language(FormatLanguage language) -> lexical::Error {
+    return lexical::Error {
+        .message = rstd::format("format configuration does not support Language '{}'",
+                                format_language_name(language)),
+    };
+}
+
+struct ResolvedDirectoryStyle {
+    FormatStyle style;
+    bool        has_base_configuration {};
+};
 
 } // namespace lito::frontend::format
 
-auto lito::frontend::format::parse_style_configuration(ref<str> text)
+auto lito::frontend::format::parse_style_configuration(ref<str> text, FormatLanguage language)
     -> lexical::Result<StyleConfiguration> {
-    return StyleConfigurationParser(text).parse();
+    auto parsed = StyleConfigurationParser(text).parse();
+    if (parsed.is_err()) return Err(rstd::move(parsed).unwrap_err());
+    auto configuration = parsed->select(language);
+    if (configuration.is_none()) return Err(unsupported_language(language));
+    return Ok(rstd::move(configuration).unwrap());
 }
 
 export namespace lito::frontend::format
 {
 
 class StyleResolver {
-    rstd::collections::BTreeMap<String, FormatStyle> directories_;
+    rstd::collections::BTreeMap<String, Option<StyleConfigurationFile>> files_;
+    rstd::collections::BTreeMap<String, ResolvedDirectoryStyle>         directories_[3];
+
+    auto configuration_for_directory(ref<rstd::path::Path> directory,
+                                     FormatLanguage        language,
+                                     Option<PathBuf>&      unsuitable)
+        -> lexical::Result<Option<StyleConfiguration>> {
+        const ref<str> names[] = { ".clang-format"_str, "_clang-format"_str };
+        for (auto name : names) {
+            auto path = PathBuf::from(directory).join(PathBuf::from(name).as_path());
+            auto text = path.as_path().to_str().unwrap();
+            auto file = files_.get(text);
+            if (file.is_none()) {
+                auto loaded = load_style_configuration(path.as_path());
+                if (loaded.is_err()) return Err(rstd::move(loaded).unwrap_err());
+                files_.insert(String::make(text), rstd::move(loaded).unwrap());
+                file = files_.get(text);
+            }
+            if ((**file).is_none()) continue;
+            auto selected = (**file)->select(language);
+            if (selected.is_some()) return Ok(rstd::move(selected));
+            if (unsuitable.is_none()) unsuitable = Some(rstd::move(path));
+        }
+        return Ok(None());
+    }
 
 public:
     auto for_source(ref<rstd::path::Path> source) -> lexical::Result<FormatStyle> {
+        auto language  = format_language_for_source(source);
         auto directory = PathBuf::from(source);
         if (directory.as_path().is_relative()) {
             auto absolute = rstd::fs::canonicalize(source);
@@ -1291,8 +1442,10 @@ public:
                 .message = "format source must have a parent directory"_Str,
                 .path    = Some(PathBuf::from(source)),
             });
-        auto pending = Vec<PendingStyleDirectory>::make();
-        auto style   = FormatStyle {};
+        auto& directories = directories_[static_cast<unsigned>(language)];
+        auto  pending     = Vec<PendingStyleDirectory>::make();
+        auto  resolved    = ResolvedDirectoryStyle {};
+        auto  unsuitable  = Option<PathBuf> {};
         for (;;) {
             auto text = directory.as_path().to_str();
             if (text.is_none())
@@ -1300,16 +1453,17 @@ public:
                     .message = "format configuration directory is not UTF-8"_Str,
                     .path    = Some(directory.clone()),
                 });
-            auto cached = directories_.get(*text);
+            auto cached = directories.get(*text);
             if (cached.is_some()) {
-                style = **cached;
+                resolved = **cached;
                 break;
             }
-            auto configuration = load_style_configuration(directory.as_path());
+            auto configuration =
+                configuration_for_directory(directory.as_path(), language, unsuitable);
             if (configuration.is_err()) return Err(rstd::move(configuration).unwrap_err());
             if (configuration->is_some() && ! (**configuration).inherits_parent()) {
-                style = (**configuration).apply();
-                directories_.insert(String::make(*text), style);
+                resolved = { .style = (**configuration).apply(), .has_base_configuration = true };
+                directories.insert(String::make(*text), resolved);
                 break;
             }
             pending.push(PendingStyleDirectory {
@@ -1318,12 +1472,18 @@ public:
             });
             if (! directory.pop()) break;
         }
+        if (unsuitable.is_some() && ! resolved.has_base_configuration) {
+            auto error = unsupported_language(language);
+            error.path = rstd::move(unsuitable);
+            return Err(rstd::move(error));
+        }
         for (auto index = pending.len(); index != usize {};) {
             auto& entry = pending[--index];
-            if (entry.configuration.is_some()) style = entry.configuration->apply(style);
-            directories_.insert(rstd::move(entry.directory), style);
+            if (entry.configuration.is_some())
+                resolved.style = entry.configuration->apply(rstd::move(resolved.style));
+            directories.insert(rstd::move(entry.directory), resolved);
         }
-        return Ok(style);
+        return Ok(rstd::move(resolved.style));
     }
 };
 

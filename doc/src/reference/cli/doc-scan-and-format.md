@@ -108,9 +108,10 @@ alignment for recognized syntax. Complex or ambiguous structures retain protecte
 so it is not a replacement for every clang-format rule.
 
 For each source, builtin searches its directory and then parent directories for `.clang-format`
-or `_clang-format`; `.clang-format` takes precedence in the same directory. The nearest file
-replaces parent configuration unless it specifies `BasedOnStyle: InheritParentConfig`.
-Configurations for all selected sources are checked before any source is written.
+or `_clang-format`. It tries `.clang-format` first and continues looking if a file has no style for
+the source language. The nearest applicable configuration replaces parent configuration unless its
+selected style uses `BasedOnStyle: InheritParentConfig`. Configurations for all selected sources are
+checked before any source is written.
 
 With no configuration, builtin keeps its four-space default. A configuration overrides those
 defaults. `BasedOnStyle: LLVM` applies defaults for the supported options, including an 80-column
@@ -187,7 +188,7 @@ The table describes the implemented subset; tests use hand-written expected resu
 | `SortIncludes`, `SortUsingDeclarations` | Only `Never` |
 | `IndentPPDirectives` | Only `None` |
 | `Standard` | Only `Latest` |
-| `Language` | `Cpp` |
+| `Language` | `C`, `Cpp`, `ObjC` |
 | `BasedOnStyle` | `LLVM`, `InheritParentConfig` |
 
 `KeepEmptyLines.AtEndOfBlock` is a supported addition from newer Clang versions, outside the
@@ -313,13 +314,16 @@ forms preserve their original spacing.
 If both a legacy name and its modern `KeepEmptyLines` field occur in the same document, the modern
 field wins. Each child configuration applies to its fully resolved parent style.
 
-Builtin accepts a single YAML document with scalar values, comments, and the supported nested
-mappings. `WhitespaceSensitiveMacros` accepts a block sequence or an inline list. A child
-configuration can replace the inherited list, using `[]` to clear it. Quoted scalar values and an
-optional document start/end marker are accepted. Unsupported
-options, enum values, YAML constructs, and repeated occurrences of the same key produce an error with configuration
-location. They are never silently ignored. Full clang-format configurations can continue to use
-the default external backend.
+Builtin accepts YAML documents separated by `---`. The first document may omit `Language` to
+provide defaults. Each following document must name a distinct language and overrides the defaults
+for that language. Source extensions select `C` for `.c`, `ObjC` for `.m` and `.mm`, and `Cpp`
+for C++ sources. A C source can use a `Cpp` document if there is no default or `C` document.
+
+Quoted scalar values, comments, and the supported nested mappings are accepted.
+`WhitespaceSensitiveMacros` accepts a block sequence or an inline list. Use `[]` to clear the
+inherited list. Unsupported options, values, and constructs, or repeated keys within a document,
+produce an error at the configuration location. Full clang-format configurations can continue
+to use the default external backend.
 
 For example:
 
