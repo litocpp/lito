@@ -63,3 +63,6 @@ UseTab: Never
 ColumnLimit: 100
 
 BreakAfterAttributes: Always
+
+WhitespaceSensitiveMacros:
+  - RSTD_ENUM
