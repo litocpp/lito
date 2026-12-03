@@ -643,7 +643,7 @@ auto binary_operator(const FormatSyntax& syntax, usize index) -> bool {
     auto text = syntax.text(index);
     if (text == "="_str || text == "+="_str || text == "-="_str || text == "*="_str ||
         text == "/="_str || text == "%="_str || text == "=="_str || text == "!="_str ||
-        text == "||"_str || text == "<="_str || text == ">="_str)
+        text == "||"_str || text == "<="_str || text == ">="_str || text == "<=>"_str)
         return true;
     auto left = index - usize(1), right = index + usize(1);
     if (syntax.tokens[left].syntax.expression_prefix) return false;
@@ -1709,7 +1709,7 @@ auto expression_binary(ref<str> text) -> bool {
            text == "%"_str || text == "&"_str || text == "|"_str || text == "^"_str ||
            text == "&&"_str || text == "||"_str || text == "=="_str || text == "!="_str ||
            text == "<"_str || text == ">"_str || text == "<="_str || text == ">="_str ||
-           text == "<<"_str || text == ">>"_str;
+           text == "<=>"_str || text == "<<"_str || text == ">>"_str;
 }
 
 class ExpressionParser {

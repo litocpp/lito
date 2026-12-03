@@ -38,6 +38,7 @@ auto punctuation_length(slice<u8> bytes, usize index) -> usize {
         auto c = bytes[index + usize(2)];
         if ((a == u8('<') && b == u8('<') && c == u8('=')) ||
             (a == u8('>') && b == u8('>') && c == u8('=')) ||
+            (a == u8('<') && b == u8('=') && c == u8('>')) ||
             (a == u8('.') && b == u8('.') && c == u8('.')) ||
             (a == u8('-') && b == u8('>') && c == u8('*'))) {
             return usize(3);

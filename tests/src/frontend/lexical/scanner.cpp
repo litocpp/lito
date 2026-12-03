@@ -355,6 +355,9 @@ TEST(LexicalFragment, ClassifiesCompletePreprocessingTokens) {
     auto punctuation = classify_preprocessing_token(">>="_Str, origin);
     ASSERT_TRUE(punctuation.is_ok());
     EXPECT_TRUE(*punctuation == TokenKind::Punctuation);
+    auto comparison = classify_preprocessing_token("<=>"_Str, origin);
+    ASSERT_TRUE(comparison.is_ok());
+    EXPECT_TRUE(*comparison == TokenKind::Punctuation);
 
     auto multiple = classify_preprocessing_token("first second"_Str, origin);
     ASSERT_TRUE(multiple.is_err());

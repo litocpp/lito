@@ -483,6 +483,14 @@ TEST(BuiltinFormat, WrapsArgumentsParametersAndOperandsAtFiniteColumns) {
     for (const auto& test : cases) expect_style_output(test);
 }
 
+TEST(BuiltinFormat, KeepsThreeWayComparisonTogetherWhenWrapping) {
+    expect_style_output({
+        "ColumnLimit: 40\n"_str,
+        "auto compare(){return first_long_operand<=>second_long_operand;}\n"_str,
+        "auto compare() {\n    return first_long_operand <=>\n        second_long_operand;\n}\n"_str,
+    });
+}
+
 TEST(BuiltinFormat, AlignsConsecutiveGroupsAndOnlySafeMacroSlots) {
     const FormatStyleCase cases[] = {
         { "AlignConsecutiveAssignments: true\n"_str,
