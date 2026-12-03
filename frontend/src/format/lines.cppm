@@ -525,6 +525,49 @@ auto expand_long_lambda(const FormatSyntax& syntax, LayoutPlan& plan, const Form
     return false;
 }
 
+auto fitting_expression_break(const LayoutPlan&  plan,
+                              usize              line_index,
+                              usize              group_open,
+                              usize              end_column,
+                              const FormatStyle& style) -> Option<usize> {
+    const auto& line    = plan.lines[line_index];
+    auto        fitting = Option<usize> {};
+    for (auto index = line.extent.begin + usize(1); index < group_open; ++index) {
+        const auto& gap = plan.gaps[index];
+        if (! gap.editable || gap.broken || gap.breaking != GapBreak::Soft ||
+            gap.group != usize::MAX || gap.paired != usize::MAX ||
+            (gap.indent_anchor == usize::MAX && gap.anchor >= index))
+            continue;
+        auto remaining = end_column - plan.token_columns[index];
+        if (continuation_column(plan, index) + remaining <= usize(style.column_limit))
+            fitting = Some(usize(index));
+    }
+    return fitting;
+}
+
+auto break_fitting_initializer_close(const FormatSyntax& syntax,
+                                     LayoutPlan&         plan,
+                                     usize               group_index,
+                                     usize               line_index,
+                                     const FormatStyle&  style) -> bool {
+    if (group_index >= syntax.groups.len() || style.braced_list_style != BracedListStyle::Block)
+        return false;
+    const auto& group = syntax.groups[group_index];
+    auto        close = group.close;
+    if (! group.safe || group.kind != GroupKind::Initializer ||
+        plan.token_lines[close] != line_index || ! plan.gaps[close].editable ||
+        plan.gaps[close].broken)
+        return false;
+    auto limit        = usize(style.column_limit);
+    auto before_close = plan.token_columns[close - usize(1)] +
+                        advance_columns(syntax.text(close - usize(1)), usize {}, style.tab_width);
+    auto base         = plan.groups[group_index].base_indent;
+    auto remaining    = plan.lines[line_index].width - plan.token_columns[close];
+    if (before_close > limit || base + remaining > limit) return false;
+    set_gap_break(plan, close, base, style);
+    return true;
+}
+
 auto wrap_lines(const FormatSyntax& syntax, LayoutPlan& plan, const FormatStyle& style) -> void {
     rebuild_lines(syntax, plan, style);
     for (auto group_index = usize {}; group_index < syntax.groups.len(); ++group_index) {
@@ -612,7 +655,8 @@ auto wrap_lines(const FormatSyntax& syntax, LayoutPlan& plan, const FormatStyle&
             break_group(syntax, plan, constructor, chosen, style);
             continue;
         }
-        auto next_line = usize::MAX;
+        auto next_line     = usize::MAX;
+        auto next_line_end = usize {};
         for (auto index = usize {}; index < syntax.groups.len(); ++index) {
             const auto& group = syntax.groups[index];
             const auto& state = plan.groups[index];
@@ -628,14 +672,30 @@ auto wrap_lines(const FormatSyntax& syntax, LayoutPlan& plan, const FormatStyle&
             if (width.is_some() && plan.token_columns[first] + *width > usize(style.column_limit) &&
                 next_width.is_some() &&
                 state.continuation_indent + *next_width <= usize(style.column_limit) &&
-                (next_line == usize::MAX || group.open < syntax.groups[next_line].open))
-                next_line = index;
+                (next_line == usize::MAX || group.open < syntax.groups[next_line].open)) {
+                next_line     = index;
+                next_line_end = plan.token_columns[first] + *width;
+            }
         }
+        if (next_line != usize::MAX && syntax.groups[next_line].kind == GroupKind::Arguments &&
+            plan.token_columns[syntax.groups[next_line].open] + usize(1) >
+                usize(style.column_limit)) {
+            // Breaking inside the call cannot shorten the prefix through the opening paren.
+            auto outer = fitting_expression_break(
+                plan, overflow_line, syntax.groups[next_line].open, next_line_end, style);
+            if (outer.is_some()) {
+                chosen    = *outer;
+                next_line = usize::MAX;
+            }
+        }
+        auto group = plan.gaps[chosen].group;
+        if (break_fitting_initializer_close(
+                syntax, plan, next_line != usize::MAX ? next_line : group, overflow_line, style))
+            continue;
         if (next_line != usize::MAX) {
             break_group(syntax, plan, next_line, chosen, style);
             continue;
         }
-        auto group = plan.gaps[chosen].group;
         set_gap_break(plan, chosen, continuation_column(plan, chosen), style);
         auto paired = plan.gaps[chosen].paired;
         if (paired < syntax.tokens.len() && plan.gaps[paired].editable)

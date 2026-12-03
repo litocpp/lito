@@ -37,6 +37,7 @@ auto wrap_before(const TokenSyntax& token, const BraceWrapping& wrapping) -> boo
 class LayoutCursor {
     TokenLayout        next_;
     unsigned           namespaces_ {};
+    Vec<unsigned>      outer_parens_;
     const FormatStyle& style_;
     BraceWrapping      wrapping_;
 
@@ -64,6 +65,7 @@ public:
             if (token.syntax.block == BlockKind::Namespace && namespaces_ != 0) --namespaces_;
             auto width = block_width(token.syntax);
             if (width <= next_.columns) next_.columns -= width;
+            next_.parens = outer_parens_.pop().unwrap_or(0u);
         }
         if ((text == ")"_str || text == "]"_str) && next_.parens != 0) --next_.parens;
         auto current = next_;
@@ -92,6 +94,8 @@ public:
             token.syntax.block != BlockKind::Initializer) {
             next_.columns += block_width(token.syntax);
             if (token.syntax.block == BlockKind::Namespace) ++namespaces_;
+            outer_parens_.push(unsigned(next_.parens));
+            next_.parens = 0;
         }
         if (text == "("_str || text == "["_str) ++next_.parens;
         return current;

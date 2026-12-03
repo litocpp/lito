@@ -491,6 +491,23 @@ TEST(BuiltinFormat, KeepsThreeWayComparisonTogetherWhenWrapping) {
     });
 }
 
+TEST(BuiltinFormat, WrapsOuterExpressionBeforeBreakingCallArguments) {
+    expect_style_output({
+        "ColumnLimit: 40\nBinPackArguments: false\nAllowAllArgumentsOnNextLine: true\n"_str,
+        "void f(){auto variable_with_long_name=lookup(first,second);}\n"_str,
+        "void f() {\n    auto variable_with_long_name =\n        lookup(first, second);\n}\n"_str,
+    });
+}
+
+TEST(BuiltinFormat, FitsInitializerContentsBeforeBreakingClosingBrace) {
+    expect_style_output({
+        "ColumnLimit: 40\nBinPackArguments: false\nAllowAllArgumentsOnNextLine: true\n"
+        "Cpp11BracedListStyle: false\nSpaceBeforeCpp11BracedList: true\n"_str,
+        "void f(){assertion { \"abcdef0123456789abcde\" };}\n"_str,
+        "void f() {\n    assertion { \"abcdef0123456789abcde\"\n    };\n}\n"_str,
+    });
+}
+
 TEST(BuiltinFormat, AlignsConsecutiveGroupsAndOnlySafeMacroSlots) {
     const FormatStyleCase cases[] = {
         { "AlignConsecutiveAssignments: true\n"_str,
@@ -1425,6 +1442,14 @@ TEST(BuiltinFormat, AnchorsLambdaBodiesToPlannedSignaturesOrLexicalScopes) {
           "void f() {\n    consume_long_argument_list(\n        invoke_long_callback_name(\n"
           "            []() {\n                run();\n            }\n        ),\n"
           "        third_argument\n    );\n}\n"_str },
+        { "ColumnLimit: 40\nAlignAfterOpenBracket: DontAlign\nBinPackArguments: false\n"
+          "BreakAfterOpenBracketFunction: true\nBreakBeforeCloseBracketFunction: true\n"
+          "AllowShortLambdasOnASingleLine: None\nLambdaBodyIndentation: Signature\n"_str,
+          "void f(){consume_long_argument_list(invoke_long_callback_name([](){run();\n"
+          "                stop();}),third_argument);}\n"_str,
+          "void f() {\n    consume_long_argument_list(\n        invoke_long_callback_name(\n"
+          "            []() {\n                run();\n                stop();\n            }\n"
+          "        ),\n        third_argument\n    );\n}\n"_str },
         { "ColumnLimit: 40\nAlignAfterOpenBracket: DontAlign\nBinPackArguments: false\n"
           "BreakAfterOpenBracketFunction: true\nBreakBeforeCloseBracketFunction: true\n"
           "AllowShortLambdasOnASingleLine: None\nLambdaBodyIndentation: OuterScope\n"_str,
