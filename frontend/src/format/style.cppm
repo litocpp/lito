@@ -19,6 +19,12 @@ enum class NamespaceIndentation
     Inner,
     All,
 };
+enum class NamespaceBodyEmptyLines
+{
+    Leave,
+    Always,
+    Never
+};
 
 enum class BraceStyle
 {
@@ -278,6 +284,7 @@ struct FormatStyle {
     unsigned                 tab_width { 4 };
     UseTab                   use_tab { UseTab::Never };
     NamespaceIndentation     namespace_indentation { NamespaceIndentation::All };
+    NamespaceBodyEmptyLines  namespace_body_empty_lines { NamespaceBodyEmptyLines::Leave };
     BraceStyle               break_before_braces { BraceStyle::Attach };
     BraceWrapping            brace_wrapping;
     SpaceBeforeParens        space_before_parens { SpaceBeforeParens::ControlStatements };
@@ -343,6 +350,7 @@ struct FormatStyle {
     EmptyLineBeforeAccess    empty_line_before_access_modifier { EmptyLineBeforeAccess::Leave };
     EmptyLineAfterAccess     empty_line_after_access_modifier { EmptyLineAfterAccess::Leave };
     bool                     indent_wrapped_function_names {};
+    bool                     indent_requires_clause { true };
     TemplateBreakStyle       break_template_declarations { TemplateBreakStyle::Leave };
     ReturnTypeBreakStyle     break_after_return_type { ReturnTypeBreakStyle::Automatic };
     AttributeBreakStyle      break_after_attributes { AttributeBreakStyle::Leave };
@@ -352,6 +360,7 @@ struct FormatStyle {
     PreprocessorIndent       indent_pp_directives { PreprocessorIndent::Preserve };
     unsigned                 max_empty_lines_to_keep { unsigned(-1) };
     KeepEmptyLines           keep_empty_lines;
+    bool                     insert_newline_at_eof { true };
 
     WhitespaceSensitiveMacros whitespace_sensitive_macros;
 
@@ -402,6 +411,7 @@ struct FormatStyle {
         style.max_empty_lines_to_keep           = 1;
         style.keep_empty_lines.at_start_of_file = true;
         style.keep_empty_lines.at_end_of_block  = false;
+        style.insert_newline_at_eof             = false;
         return style;
     }
 };

@@ -4,6 +4,7 @@ import rstd;
 import lito.frontend.lexical;
 
 using namespace rstd::prelude;
+using namespace rstd::literals;
 
 export namespace lito::frontend::format
 {
@@ -13,6 +14,8 @@ enum class BlockKind
     None,
     Function,
     Control,
+    Attributed,
+    Export,
     Namespace,
     Class,
     Struct,
@@ -27,6 +30,7 @@ enum class OperatorRole
     Binary,
     Assignment,
     PointerReference,
+    IndirectPointer,
     Unary,
     Conditional
 };
@@ -48,6 +52,8 @@ enum class ParenRole
     Unknown,
     Control,
     Call,
+    IndirectDeclarator,
+    NewExpression,
     Expression
 };
 enum class ArrowRole
@@ -92,7 +98,14 @@ enum class SquareRole
     Subscript,
     Capture,
     Attribute,
-    Binding
+    Binding,
+    ObjCMessage
+};
+enum class AttributePlacement
+{
+    Declaration,
+    Record,
+    Parameter
 };
 enum class GroupKind
 {
@@ -159,6 +172,9 @@ struct TokenSyntax {
     usize        conditional_pair { usize::MAX };
     usize        record_name_index { usize::MAX };
     usize        lambda_signature_begin { usize::MAX };
+    usize        requires_expression_end { usize::MAX };
+    usize        constraint_end { usize::MAX };
+    usize        standalone_macro_end { usize::MAX };
     BlockKind    block { BlockKind::None };
     ControlKind  control { ControlKind::None };
     OperatorRole operator_role { OperatorRole::Unknown };
@@ -171,11 +187,17 @@ struct TokenSyntax {
     bool         protected_text {};
     bool         module_statement {};
     bool         word_like {};
+    bool         operator_name {};
+    bool         destructor_name {};
     bool         expression_prefix {};
     bool         block_continuation {};
     bool         brace_continuation {};
     bool         else_continuation {};
     bool         header_multiline {};
+    bool         trailing_requires {};
+    bool         after_leading_requires {};
+    bool         requires_expression_open {};
+    bool         constraint_operator {};
     bool         access_label {};
     bool         access_colon {};
     bool         access_end {};
@@ -194,13 +216,18 @@ struct TokenSyntax {
     bool         initializer_close {};
     bool         pointer_qualifier {};
     bool         square_chain_first {};
+    bool         objc_selector_start {};
     bool         label_name {};
     bool         label_end {};
     bool         case_body {};
     usize        case_label { usize::MAX };
     bool         do_while_tail {};
     bool         ambiguous_angle {};
+    usize        opaque_template_open { usize::MAX };
+    bool         declarator_name {};
     usize        case_colon { usize::MAX };
+
+    AttributePlacement attribute_placement { AttributePlacement::Declaration };
 };
 
 struct FormatToken {
@@ -208,16 +235,29 @@ struct FormatToken {
     TokenSyntax syntax;
 };
 
+struct ParameterDeclaration {
+    usize name { usize::MAX };
+    usize assignment { usize::MAX };
+};
+
 struct FormatGroup {
-    GroupKind       kind { GroupKind::Arguments };
-    usize           open { usize::MAX };
-    usize           close { usize::MAX };
-    usize           scope_id { usize::MAX };
-    ControlKind     control { ControlKind::None };
-    usize           header_begin { usize::MAX };
-    Vec<TokenRange> items;
-    Vec<usize>      separators;
-    bool            safe { true };
+    GroupKind                 kind { GroupKind::Arguments };
+    usize                     open { usize::MAX };
+    usize                     close { usize::MAX };
+    usize                     scope_id { usize::MAX };
+    ControlKind               control { ControlKind::None };
+    usize                     header_begin { usize::MAX };
+    Vec<TokenRange>           items;
+    Vec<usize>                separators;
+    Vec<ParameterDeclaration> parameters;
+    bool                      safe { true };
+    bool                      has_directives {};
+    usize                     if_condition_close { usize::MAX };
+
+    auto trailing_separator() const -> bool {
+        return ! separators.is_empty() &&
+               separators[separators.len() - usize(1)] + usize(1) == close;
+    }
 };
 
 struct FormatStatement {
@@ -225,6 +265,7 @@ struct FormatStatement {
     TokenRange    extent;
     usize         scope_id { usize::MAX };
     usize         name_index { usize::MAX };
+    usize         declaration_begin { usize::MAX };
     usize         type_end { usize::MAX };
     usize         assignment_index { usize::MAX };
     usize         parameters_group { usize::MAX };
@@ -237,6 +278,7 @@ struct FormatStatement {
     bool          simple {};
     bool          inline_record_scope {};
     bool          compound_assignment {};
+    bool          type_alias {};
     bool          has_else {};
 };
 
@@ -245,6 +287,7 @@ struct ExpressionChain {
     usize      scope_id { usize::MAX };
     usize      first_operand { usize::MAX };
     Vec<usize> operators;
+    bool       constraint {};
 };
 
 struct ConditionalExpression {
@@ -295,11 +338,14 @@ struct LambdaBody {
 };
 
 struct EnumBody {
-    usize header_begin { usize::MAX };
-    usize open { usize::MAX };
-    usize close { usize::MAX };
-    usize group_index { usize::MAX };
-    bool  safe {};
+    usize      header_begin { usize::MAX };
+    usize      open { usize::MAX };
+    usize      close { usize::MAX };
+    usize      group_index { usize::MAX };
+    bool       safe {};
+    bool       trailing_comma {};
+    bool       exported {};
+    Vec<usize> initializers;
 };
 
 struct WhitespaceSlot {
@@ -332,6 +378,7 @@ struct FormatSyntax {
     Vec<TextRange>                locked_ranges;
     Vec<FormatDirective>          directives;
     Vec<String>                   macros;
+    Vec<ref<str>>                 simple_types;
     Vec<FormatStatement>          statements;
     Vec<FormatGroup>              groups;
     Vec<ExpressionChain>          expressions;
@@ -354,6 +401,39 @@ struct FormatSyntax {
     }
     auto is(usize index, ref<str> spelling) const -> bool {
         return index < tokens.len() && text(index) == spelling;
+    }
+    auto designated_assignment(TokenRange item) const -> usize {
+        auto assignment = item.begin + usize(2);
+        if (assignment < item.end && is(item.begin, "."_str) &&
+            tokens[item.begin + usize(1)].source.kind == lexical::TokenKind::Identifier &&
+            is(assignment, "="_str))
+            return assignment;
+        return usize::MAX;
+    }
+    auto direct_assignment(TokenRange item) const -> usize {
+        auto assignment = usize::MAX;
+        for (auto index = item.begin; index < item.end; ++index) {
+            const auto& token = tokens[index].syntax;
+            if (token.pair > index && token.pair < item.end) {
+                index = token.pair;
+                continue;
+            }
+            if (is(index, ","_str)) return usize::MAX;
+            if (token.operator_role != OperatorRole::Assignment) continue;
+            if (assignment != usize::MAX) return usize::MAX;
+            assignment = index;
+        }
+        return assignment;
+    }
+    auto starts_statement_value(usize index) const -> bool {
+        auto owner = tokens[index].syntax.statement_id;
+        if (owner >= statements.len()) return false;
+        const auto& statement = statements[owner];
+        if (statement.assignment_index < index)
+            return next_token(statement.assignment_index) == index;
+        if (statement.kind == StatementKind::Return)
+            return next_token(statement.extent.begin) == index;
+        return statement.kind == StatementKind::Expression && statement.extent.begin == index;
     }
     auto next_token(usize index, usize end = usize::MAX) const -> usize {
         if (index < tokens.len()) ++index;

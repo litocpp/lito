@@ -149,6 +149,7 @@ class StylePatch {
     Option<unsigned>                 tab_width_;
     Option<UseTab>                   use_tab_;
     Option<NamespaceIndentation>     namespace_indentation_;
+    Option<NamespaceBodyEmptyLines>  namespace_body_empty_lines_;
     Option<BraceStyle>               break_before_braces_;
     BraceWrappingPatch               brace_wrapping_;
     Option<SpaceBeforeParens>        space_before_parens_;
@@ -202,6 +203,7 @@ class StylePatch {
     Option<EmptyLineBeforeAccess>    empty_line_before_access_modifier_;
     Option<EmptyLineAfterAccess>     empty_line_after_access_modifier_;
     Option<bool>                     indent_wrapped_function_names_;
+    Option<bool>                     indent_requires_clause_;
     Option<TemplateBreakStyle>       break_template_declarations_;
     Option<ReturnTypeBreakStyle>     break_after_return_type_;
     Option<AttributeBreakStyle>      break_after_attributes_;
@@ -227,6 +229,7 @@ class StylePatch {
     Option<bool>                     keep_end_of_block_;
     Option<bool>                     legacy_keep_start_of_block_;
     Option<bool>                     legacy_keep_end_of_file_;
+    Option<bool>                     insert_newline_at_eof_;
 
     Option<WhitespaceSensitiveMacros> whitespace_sensitive_macros_;
 
@@ -243,6 +246,8 @@ public:
         if (tab_width_.is_some()) base.tab_width = *tab_width_;
         if (use_tab_.is_some()) base.use_tab = *use_tab_;
         if (namespace_indentation_.is_some()) base.namespace_indentation = *namespace_indentation_;
+        if (namespace_body_empty_lines_.is_some())
+            base.namespace_body_empty_lines = *namespace_body_empty_lines_;
         if (break_before_braces_.is_some()) base.break_before_braces = *break_before_braces_;
         base.brace_wrapping = brace_wrapping_.apply(base.brace_wrapping);
         if (space_before_parens_.is_some()) base.space_before_parens = *space_before_parens_;
@@ -345,6 +350,8 @@ public:
             base.empty_line_after_access_modifier = *empty_line_after_access_modifier_;
         if (indent_wrapped_function_names_.is_some())
             base.indent_wrapped_function_names = *indent_wrapped_function_names_;
+        if (indent_requires_clause_.is_some())
+            base.indent_requires_clause = *indent_requires_clause_;
         if (break_template_declarations_.is_some())
             base.break_template_declarations = *break_template_declarations_;
         if (break_after_return_type_.is_some())
@@ -381,6 +388,7 @@ public:
         if (keep_start_of_file_.is_some())
             base.keep_empty_lines.at_start_of_file = *keep_start_of_file_;
         if (keep_end_of_file_.is_some()) base.keep_empty_lines.at_end_of_file = *keep_end_of_file_;
+        if (insert_newline_at_eof_.is_some()) base.insert_newline_at_eof = *insert_newline_at_eof_;
         if (keep_start_of_block_.is_some())
             base.keep_empty_lines.at_start_of_block = *keep_start_of_block_;
         if (keep_end_of_block_.is_some())
@@ -758,6 +766,8 @@ class StyleConfigurationParser {
             if (key == "IndentGotoLabels"_str) return rstd::addressof(result.indent_goto_labels_);
             if (key == "IndentWrappedFunctionNames"_str)
                 return rstd::addressof(result.indent_wrapped_function_names_);
+            if (key == "IndentRequiresClause"_str)
+                return rstd::addressof(result.indent_requires_clause_);
             if (key == "AllowShortLoopsOnASingleLine"_str)
                 return rstd::addressof(result.short_loops_);
             if (key == "AllowShortCaseLabelsOnASingleLine"_str)
@@ -784,6 +794,8 @@ class StyleConfigurationParser {
                 return rstd::addressof(result.legacy_keep_start_of_block_);
             if (key == "KeepEmptyLinesAtEOF"_str)
                 return rstd::addressof(result.legacy_keep_end_of_file_);
+            if (key == "InsertNewlineAtEOF"_str)
+                return rstd::addressof(result.insert_newline_at_eof_);
         }
         return nullptr;
     }
@@ -859,6 +871,14 @@ class StyleConfigurationParser {
                 result.namespace_indentation_ = Some(NamespaceIndentation::All);
             else
                 return unsupported_value(key, text);
+        } else if (key == "WrapNamespaceBodyWithEmptyLines"_str) {
+            return enumeration_field<NamespaceBodyEmptyLines>(
+                result.namespace_body_empty_lines_,
+                text,
+                key,
+                { { "Leave"_str, NamespaceBodyEmptyLines::Leave },
+                  { "Always"_str, NamespaceBodyEmptyLines::Always },
+                  { "Never"_str, NamespaceBodyEmptyLines::Never } });
         } else if (key == "BreakBeforeBraces"_str) {
             if (text == "Attach"_str)
                 result.break_before_braces_ = Some(BraceStyle::Attach);

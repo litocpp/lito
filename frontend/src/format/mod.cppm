@@ -14,7 +14,9 @@ export namespace lito::frontend::format
 
 auto format_source(const lexical::SourceFile& source, const FormatStyle& style)
     -> lexical::Result<String> {
-    auto syntax = parse_source(source, style.whitespace_sensitive_macros.names());
+    auto syntax = parse_source(source,
+                               style.whitespace_sensitive_macros.names(),
+                               format_language_for_source(source.path()) == FormatLanguage::ObjC);
     if (syntax.is_err()) return Err(rstd::move(syntax).unwrap_err());
     return layout_source(*syntax, style);
 }

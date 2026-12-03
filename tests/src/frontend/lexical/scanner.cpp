@@ -391,6 +391,27 @@ TEST(LexicalFragment, ValidatesIdentifiersAndPreservesOrigin) {
     }
 }
 
+TEST(LexicalFragment, DistinguishesGlobalScopeFromBracketDigraphs) {
+    struct Case {
+        ref<str> source;
+        ref<str> first;
+        ref<str> second;
+    };
+    const Case cases[] = {
+        { "<::"_str, "<"_str, "::"_str },
+        { "<::Type"_str, "<"_str, "::"_str },
+        { "<:::"_str, "<:"_str, "::"_str },
+        { "<::>"_str, "<:"_str, ":>"_str },
+    };
+    for (const auto& item : cases) {
+        auto tokens = lex_preprocessing_fragment(String::make(item.source), SourceLocation {});
+        ASSERT_TRUE(tokens.is_ok());
+        ASSERT_GE(tokens->len(), usize(2));
+        EXPECT_EQ((*tokens)[usize {}].text.display().as_str(), item.first);
+        EXPECT_EQ((*tokens)[usize(1)].text.display().as_str(), item.second);
+    }
+}
+
 TEST(LexicalSourceStorage, PreservesTokensAcrossBlocks) {
     auto contents = String::make();
     for (auto line = usize {}; line < usize(300); ++line) contents.push_str("name\n"_str);

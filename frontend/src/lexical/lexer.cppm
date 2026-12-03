@@ -36,6 +36,10 @@ auto punctuation_length(slice<u8> bytes, usize index) -> usize {
         auto a = bytes[index];
         auto b = bytes[index + usize(1)];
         auto c = bytes[index + usize(2)];
+        if (a == u8('<') && b == u8(':') && c == u8(':')) {
+            auto next = bytes.get(index + usize(3));
+            if (next.is_none() || (*next != u8(':') && *next != u8('>'))) return usize(1);
+        }
         if ((a == u8('<') && b == u8('<') && c == u8('=')) ||
             (a == u8('>') && b == u8('>') && c == u8('=')) ||
             (a == u8('<') && b == u8('=') && c == u8('>')) ||

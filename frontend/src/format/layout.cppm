@@ -21,7 +21,8 @@ struct TokenLayout {
 auto wrap_before(const TokenSyntax& token, const BraceWrapping& wrapping) -> bool {
     if (token.case_body) return wrapping.after_case_label;
     if (token.block == BlockKind::Lambda) return wrapping.before_lambda_body;
-    if (token.block == BlockKind::Function) return wrapping.after_function;
+    if (token.block == BlockKind::Function)
+        return wrapping.after_function || token.trailing_requires;
     if (token.block == BlockKind::Class) return wrapping.after_class;
     if (token.block == BlockKind::Struct) return wrapping.after_struct;
     if (token.block == BlockKind::Union) return wrapping.after_union;
@@ -147,6 +148,36 @@ auto gap_spaces(const FormatSyntax& syntax, usize index, const FormatStyle& styl
     const auto& left  = syntax.tokens[index - usize(1)];
     const auto& right = syntax.tokens[index];
     auto        a = syntax.text(index - usize(1)), b = syntax.text(index);
+    if (right.syntax.requires_expression_open || left.syntax.constraint_operator ||
+        right.syntax.constraint_operator)
+        return Some(1u);
+    if (left.syntax.attribute_placement != AttributePlacement::Declaration &&
+        right.syntax.word_like)
+        return Some(1u);
+    if (right.syntax.operator_name && a == "operator"_str && b == "\"\""_str) return Some(0u);
+    if (left.syntax.operator_name && right.syntax.operator_name && a == "\"\""_str)
+        return Some(left.source.end == right.source.begin ? 0u : 1u);
+    if (right.syntax.operator_name && right.source.kind == lexical::TokenKind::Punctuation &&
+        ! left.source.comment && ! (a == "("_str && left.syntax.pair == index))
+        return Some(0u);
+    if (left.syntax.destructor_name && ! right.source.comment) return Some(0u);
+    if (right.syntax.destructor_name && left.syntax.word_like) return Some(1u);
+    if (right.syntax.objc_selector_start ||
+        (b == "["_str && right.syntax.square_role == SquareRole::ObjCMessage &&
+         left.syntax.word_like))
+        return Some(1u);
+    if (right.syntax.declarator_name && left.syntax.opaque_template_open < index) return Some(1u);
+    if (a == ")"_str && left.syntax.pair < index &&
+        syntax.tokens[left.syntax.pair].syntax.paren_role == ParenRole::NewExpression &&
+        right.syntax.word_like)
+        return Some(1u);
+    if (a == ")"_str && left.syntax.pair < index &&
+        (b == "const"_str || b == "volatile"_str || b == "noexcept"_str || b == "override"_str ||
+         b == "final"_str || b == "&"_str || b == "&&"_str)) {
+        auto group = syntax.tokens[left.syntax.pair].syntax.group_id;
+        if (group < syntax.groups.len() && syntax.groups[group].kind == GroupKind::Parameters)
+            return Some(1u);
+    }
     if (a == "{"_str && b == "}"_str && left.syntax.pair == index)
         return Some(empty_brace_spaces(syntax, index - usize(1), style));
     if (right.syntax.access_colon) return Some(0u);
@@ -165,7 +196,15 @@ auto gap_spaces(const FormatSyntax& syntax, usize index, const FormatStyle& styl
                     pointer_alignment(right.syntax, style) == PointerAlignment::Left
                 ? 0u
                 : 1u);
-    if (left.syntax.operator_role == OperatorRole::PointerReference)
+    if (left.syntax.operator_role == OperatorRole::IndirectPointer) return Some(0u);
+    if (left.syntax.operator_role == OperatorRole::PointerReference) {
+        if (b == "="_str) return Some(1u);
+        if (b == ")"_str)
+            return Some(paren_space(right.syntax.paren_spacing, style.effective_parens_options())
+                            .unwrap_or(0u));
+        if (b == ";"_str || b == ","_str || b == "]"_str || b == "..."_str) return Some(0u);
+        if (right.syntax.template_closes != 0 && style.spaces_in_angles != AnglesSpacing::Leave)
+            return Some(style.spaces_in_angles == AnglesSpacing::Always ? 1u : 0u);
         return Some(
             right.syntax.pointer_qualifier &&
                     (style.space_around_pointer_qualifiers == PointerQualifierSpacing::Before ||
@@ -173,6 +212,7 @@ auto gap_spaces(const FormatSyntax& syntax, usize index, const FormatStyle& styl
                 ? 1u
             : pointer_alignment(left.syntax, style) == PointerAlignment::Right ? 0u
                                                                                : 1u);
+    }
     if (left.syntax.operator_role == OperatorRole::Unary) return Some(0u);
     if (left.syntax.operator_role == OperatorRole::Binary &&
         right.syntax.operator_role == OperatorRole::Unary)
@@ -219,11 +259,15 @@ auto gap_spaces(const FormatSyntax& syntax, usize index, const FormatStyle& styl
         (b == "]"_str && right.syntax.square_role == SquareRole::Subscript))
         return Some(a == "["_str && b == "]"_str ? 0u : style.spaces_in_square_brackets ? 1u : 0u);
     if (right.syntax.initializer_open ||
-        (right.syntax.block == BlockKind::Initializer && b == "{"_str))
-        return Some(left.syntax.operator_role == OperatorRole::Assignment ||
+        (right.syntax.block == BlockKind::Initializer && b == "{"_str)) {
+        if (a == "("_str)
+            return paren_space(left.syntax.paren_spacing, style.effective_parens_options());
+        return Some(a == ","_str || left.syntax.expression_prefix ||
+                            left.syntax.operator_role == OperatorRole::Assignment ||
                             style.space_before_cpp11_braced_list
                         ? 1u
                         : 0u);
+    }
     if (left.syntax.initializer_open || right.syntax.initializer_close ||
         (a == "{"_str && left.syntax.block == BlockKind::Initializer) ||
         (b == "}"_str && right.syntax.block == BlockKind::Initializer))
@@ -232,17 +276,33 @@ auto gap_spaces(const FormatSyntax& syntax, usize index, const FormatStyle& styl
                           syntax, left.syntax.initializer_open ? index - usize(1) : index, style)
                         ? 1u
                         : 0u);
+    if (b == "::"_str &&
+        (left.syntax.expression_prefix || left.syntax.operator_role == OperatorRole::Assignment ||
+         left.syntax.operator_role == OperatorRole::Binary ||
+         left.syntax.arrow_role == ArrowRole::TrailingReturn || a == "using"_str ||
+         a == "namespace"_str || a == "operator"_str || a == "new"_str || a == "delete"_str ||
+         a == "co_await"_str || a == "co_yield"_str || a == "sizeof"_str || a == "class"_str ||
+         a == "struct"_str || a == "union"_str || a == "enum"_str || a == "public"_str ||
+         a == "protected"_str || a == "private"_str || a == "requires"_str || a == "auto"_str ||
+         storage_word(a) || builtin_type(a)))
+        return Some(1u);
     if (! left.source.comment && ! right.source.comment &&
         left.source.kind == lexical::TokenKind::Punctuation &&
         right.source.kind == lexical::TokenKind::Punctuation) {
-        auto structural = a == "("_str || (a == "["_str && b != "["_str) || b == ")"_str ||
-                          b == "]"_str || b == ";"_str || b == ","_str || a == ","_str ||
-                          a == ";"_str || right.syntax.arrow_role == ArrowRole::TrailingReturn ||
-                          (right.syntax.block != BlockKind::None && b == "{"_str) ||
-                          (b == "("_str && right.syntax.paren_role != ParenRole::Unknown) ||
-                          left.syntax.operator_role == OperatorRole::Assignment ||
-                          (right.syntax.operator_role == OperatorRole::Assignment &&
-                           (a == ")"_str || a == "]"_str));
+        auto structural =
+            a == "("_str || (a == "["_str && b != "["_str) || b == ")"_str || b == "]"_str ||
+            b == ";"_str || b == ","_str || a == ","_str || a == ";"_str ||
+            right.syntax.arrow_role == ArrowRole::TrailingReturn ||
+            (right.syntax.arrow_role == ArrowRole::Member && (a == ")"_str || a == "]"_str)) ||
+            (b == "."_str && (a == ")"_str || a == "]"_str)) ||
+            (right.syntax.block != BlockKind::None && b == "{"_str) ||
+            (b == "("_str && right.syntax.paren_role != ParenRole::Unknown) ||
+            left.syntax.operator_role == OperatorRole::Assignment ||
+            (left.syntax.operator_role == OperatorRole::Binary && b == "["_str &&
+             right.syntax.square_role == SquareRole::Capture) ||
+            ((right.syntax.operator_role == OperatorRole::Assignment ||
+              right.syntax.operator_role == OperatorRole::Binary) &&
+             (a == ")"_str || a == "]"_str));
         if (! structural) return None();
     }
     if (left.source.end == right.source.begin &&
@@ -262,11 +322,15 @@ auto gap_spaces(const FormatSyntax& syntax, usize index, const FormatStyle& styl
         return Some(0u);
     if (a == "("_str) return paren_space(left.syntax.paren_spacing, parens);
     if (b == ")"_str) return paren_space(right.syntax.paren_spacing, parens);
-    if (a == ";"_str || a == ","_str) return Some(1u);
     if (b == ";"_str || b == ","_str || b == ")"_str || b == "]"_str) return Some(0u);
+    if (a == ";"_str || (a == ","_str && ! left.syntax.operator_name)) return Some(1u);
+    if (a == ")"_str && b == "mutable"_str) return Some(1u);
     if (a == "["_str && b != "["_str) return Some(0u);
     if (b == "("_str) {
-        if (right.syntax.paren_role == ParenRole::Expression) return Some(1u);
+        if (right.syntax.paren_role == ParenRole::Expression ||
+            right.syntax.paren_role == ParenRole::IndirectDeclarator ||
+            right.syntax.paren_role == ParenRole::NewExpression)
+            return Some(1u);
         if (right.syntax.paren_role != ParenRole::Unknown)
             return Some(style.space_before_parens == SpaceBeforeParens::Always ||
                                 (right.syntax.paren_role == ParenRole::Control &&
@@ -297,25 +361,43 @@ auto gap_spaces(const FormatSyntax& syntax, usize index, const FormatStyle& styl
     return None();
 }
 
+auto wrap_enum_open(const EnumBody& body, const FormatStyle& style) -> bool {
+    return ! body.exported && style.effective_brace_wrapping().after_enum;
+}
+
+auto compact_enum(const EnumBody& body, const FormatStyle& style) -> bool {
+    return style.short_enums && body.safe && ! body.trailing_comma && ! wrap_enum_open(body, style);
+}
+
 auto compact_block(const FormatSyntax& syntax, usize index, const FormatStyle& style) -> bool {
     const auto& token = syntax.tokens[index];
     if (token.syntax.block == BlockKind::Enum && syntax.is(index, "{"_str)) {
         if (! style.short_enums) return false;
         for (const auto& body : syntax.enums)
-            if (body.open == index) return body.safe;
+            if (body.open == index) return compact_enum(body, style);
         return false;
     }
     if (! syntax.is(index, "{"_str) || ! token.syntax.simple_block ||
-        token.syntax.block_statements > 1)
+        token.syntax.trailing_requires || token.syntax.block_statements > 1)
         return false;
     auto empty = token.syntax.pair == index + usize(1);
-    if (token.syntax.block == BlockKind::Function)
+    if (token.syntax.block == BlockKind::Function) {
+        if (! empty && style.break_after_attributes == AttributeBreakStyle::Always &&
+            token.syntax.header_begin < index &&
+            syntax.tokens[token.syntax.header_begin].syntax.square_role == SquareRole::Attribute)
+            return false;
+        if (! empty && style.break_template_declarations == TemplateBreakStyle::Yes) {
+            auto head = token.syntax.header_begin;
+            if (syntax.is(head, "export"_str)) head = syntax.next_token(head);
+            if (syntax.is(head, "template"_str)) return false;
+        }
         return style.short_functions == ShortFunctionStyle::All ||
                (empty && (style.short_functions == ShortFunctionStyle::Empty ||
                           style.short_functions == ShortFunctionStyle::Inline)) ||
                (token.syntax.inline_record_scope &&
                 (style.short_functions == ShortFunctionStyle::Inline ||
                  style.short_functions == ShortFunctionStyle::InlineOnly));
+    }
     if (token.syntax.block == BlockKind::Lambda) {
         if (style.short_lambdas == ShortLambdaStyle::All ||
             (empty && style.short_lambdas == ShortLambdaStyle::Empty))
@@ -328,7 +410,8 @@ auto compact_block(const FormatSyntax& syntax, usize index, const FormatStyle& s
     if (token.syntax.block == BlockKind::Control)
         return style.short_blocks == ShortBlockStyle::Always ||
                (empty && style.short_blocks == ShortBlockStyle::Empty);
-    return false;
+    return token.syntax.block == BlockKind::Attributed &&
+           ! style.effective_brace_wrapping().after_function;
 }
 
 auto limited_newlines(unsigned count, const FormatStyle& style, bool separator) -> unsigned {
@@ -336,6 +419,14 @@ auto limited_newlines(unsigned count, const FormatStyle& style, bool separator) 
     if (limit == unsigned(-1)) return count;
     if (separator) ++limit;
     return count > limit ? limit : count;
+}
+
+auto namespace_header(const FormatSyntax& syntax, usize index) -> bool {
+    auto statement = syntax.tokens[index].syntax.statement_id;
+    if (statement >= syntax.statements.len()) return false;
+    const auto& header = syntax.statements[statement];
+    return header.extent.begin == index && header.body_open < syntax.tokens.len() &&
+           syntax.tokens[header.body_open].syntax.block == BlockKind::Namespace;
 }
 
 auto append_newlines(String& output, unsigned count, ref<str> newline) -> void {
@@ -371,13 +462,15 @@ auto make_layout_plan(const FormatSyntax& syntax, const FormatStyle& style)
         if (compact_block(syntax, index, style)) compact_close = token.syntax.pair;
         auto compact_empty = false;
         if (syntax.is(index, "{"_str) && token.syntax.pair == index + usize(1) &&
-            compact_close == usize::MAX && wrap_before(token.syntax, wrapping) &&
+            compact_close == usize::MAX &&
             ! syntax.overlaps(token.source.begin, syntax.tokens[token.syntax.pair].source.end)) {
-            if (token.syntax.block == BlockKind::Function)
-                compact_empty = ! wrapping.split_empty_function;
-            else if (record(token.syntax.block))
+            if (record(token.syntax.block))
                 compact_empty = ! wrapping.split_empty_record;
-            else if (token.syntax.block == BlockKind::Namespace)
+            else if (token.syntax.block == BlockKind::Function &&
+                     wrap_before(token.syntax, wrapping))
+                compact_empty = ! wrapping.split_empty_function;
+            else if (token.syntax.block == BlockKind::Namespace &&
+                     wrap_before(token.syntax, wrapping))
                 compact_empty = ! wrapping.split_empty_namespace;
         }
         if (index == usize {} && token.source.begin >= usize(3) &&
@@ -390,9 +483,21 @@ auto make_layout_plan(const FormatSyntax& syntax, const FormatStyle& style)
         auto newlines = layout_newlines(gap);
         for (auto value : gap.as_bytes())
             if (! whitespace(value)) plain = false;
+        bool after_template_type {};
+        if (index != usize {} &&
+            (token.syntax.declarator_name || token.syntax.initializer_open ||
+             (token.syntax.block == BlockKind::Function && syntax.is(index, "{"_str)))) {
+            auto angle          = syntax.tokens[index - usize(1)].syntax.opaque_template_open;
+            after_template_type = angle < index && inline_protected_template(syntax, angle, index);
+        }
+        auto       after_requires = token.syntax.after_leading_requires ||
+                                    (token.syntax.trailing_requires && syntax.is(index, "{"_str)) ||
+                                    token.syntax.constraint_operator;
         const auto protected_gap =
-            token.syntax.protected_text || syntax.overlaps(begin, token.source.begin) ||
-            (index != usize {} && syntax.tokens[index - usize(1)].syntax.protected_text);
+            (token.syntax.protected_text && ! token.syntax.requires_expression_open) ||
+            syntax.overlaps(begin, token.source.begin) ||
+            (index != usize {} && syntax.tokens[index - usize(1)].syntax.protected_text &&
+             ! after_template_type && ! after_requires);
         if (! plain || protected_gap) {
         } else if (index == usize {}) {
             if (style.keep_empty_lines.at_start_of_file)
@@ -409,12 +514,15 @@ auto make_layout_plan(const FormatSyntax& syntax, const FormatStyle& style)
                                      token.syntax.block != BlockKind::Initializer;
             auto        continuation =
                 a == "}"_str && (token.syntax.brace_continuation || token.syntax.do_while_tail);
+            auto lambda_call =
+                a == "}"_str && b == "("_str && left.syntax.block == BlockKind::Lambda;
             auto wrap_opening = opening && wrap_before(token.syntax, wrapping);
+            auto standalone   = opening && token.syntax.header_begin == index;
             auto wrap_continuation =
                 continuation && (token.syntax.do_while_tail       ? wrapping.before_while
                                  : token.syntax.else_continuation ? wrapping.before_else
                                                                   : wrapping.before_catch);
-            if (compact_close != usize::MAX && index <= compact_close) {
+            if (compact_close != usize::MAX && index <= compact_close && ! standalone) {
                 auto spaces = gap_spaces(syntax, index, style);
                 if (after_open && closing && left.syntax.pair == index)
                     spaces = Some(empty_brace_spaces(syntax, index - usize(1), style));
@@ -423,9 +531,11 @@ auto make_layout_plan(const FormatSyntax& syntax, const FormatStyle& style)
                 auto count = spaces.is_some() ? *spaces : gap.is_empty() ? 0u : 1u;
                 for (unsigned column {}; column < count; ++column) output.push_ascii(' ');
             } else {
-                auto attached =
-                    ((opening && ! wrap_opening) || (continuation && ! wrap_continuation)) &&
-                    ! left.source.line_comment && ! left.syntax.label_end;
+                auto attached = ((opening && ! standalone && ! wrap_opening) ||
+                                 (continuation && ! wrap_continuation) ||
+                                 (a == "}"_str && token.syntax.declarator_name &&
+                                  token.syntax.block_continuation)) &&
+                                ! left.source.line_comment && ! left.syntax.label_end;
                 auto force_newline =
                     left.source.line_comment || after_open || closing || wrap_opening ||
                     wrap_continuation || token.syntax.access_label || token.syntax.label_name ||
@@ -435,15 +545,29 @@ auto make_layout_plan(const FormatSyntax& syntax, const FormatStyle& style)
                      left.syntax.block != BlockKind::Initializer && b != ";"_str && b != ","_str &&
                      b != ")"_str && ! token.syntax.block_continuation);
                 if (token.source.comment && newlines == 0 && ! after_open) force_newline = false;
-                if (attached)
+                if (lambda_call) {
+                    auto spaces = gap_spaces(syntax, index, style).unwrap_or(0u);
+                    for (unsigned count {}; count < spaces; ++count) output.push_ascii(' ');
+                } else if (attached)
                     output.push_ascii(' ');
                 else if (force_newline || newlines != 0) {
                     required_break         = force_newline;
                     auto original_newlines = newlines;
                     if (newlines == 0) newlines = 1;
-                    newlines = limited_newlines(newlines, style, true);
-                    if ((after_open && ! style.keep_empty_lines.at_start_of_block) ||
-                        (closing && ! style.keep_empty_lines.at_end_of_block))
+                    newlines             = limited_newlines(newlines, style, true);
+                    auto namespace_start = after_open && left.syntax.block == BlockKind::Namespace;
+                    auto namespace_end   = closing && token.syntax.block == BlockKind::Namespace;
+                    if (namespace_start || namespace_end) {
+                        if (style.namespace_body_empty_lines == NamespaceBodyEmptyLines::Never)
+                            newlines = 1;
+                        else if (style.namespace_body_empty_lines ==
+                                     NamespaceBodyEmptyLines::Always &&
+                                 (! namespace_start || ! namespace_header(syntax, index)) &&
+                                 (! namespace_end || a != "}"_str ||
+                                  left.syntax.block != BlockKind::Namespace))
+                            newlines = newlines < 2 ? 2 : newlines;
+                    } else if ((after_open && ! style.keep_empty_lines.at_start_of_block) ||
+                               (closing && ! style.keep_empty_lines.at_end_of_block))
                         newlines = 1;
                     if (! force_newline && current.parens != 0 && newlines == original_newlines)
                         output.push_str(gap);
@@ -490,8 +614,9 @@ auto make_layout_plan(const FormatSyntax& syntax, const FormatStyle& style)
     auto protected_suffix = syntax.tokens[syntax.tokens.len() - usize(1)].syntax.protected_text ||
                             syntax.overlaps(previous_end, syntax.bytes().len());
     if (! protected_suffix) {
-        auto count = style.keep_empty_lines.at_end_of_file ? layout_newlines(suffix) : 1u;
-        if (count == 0) count = 1;
+        auto count = layout_newlines(suffix);
+        if (count != 0 && ! style.keep_empty_lines.at_end_of_file) count = 1;
+        if (count == 0 && style.insert_newline_at_eof) count = 1;
         append_newlines(output, limited_newlines(count, style, true), newline);
     }
     plan.gaps.push(PlannedGap {
@@ -527,9 +652,7 @@ auto short_control(const FormatSyntax& syntax, usize statement_index, const Form
     if (statement.control == ControlKind::For || statement.control == ControlKind::While ||
         statement.control == ControlKind::Do)
         return style.short_loops;
-    auto else_branch = false;
-    for (const auto& parent : syntax.statements)
-        if (parent.else_statement == statement_index) else_branch = true;
+    auto else_branch = syntax.is(syntax.previous_token(statement.extent.begin), "else"_str);
     if (statement.control == ControlKind::If)
         return style.short_if != ShortIfStyle::Never &&
                (style.short_if != ShortIfStyle::WithoutElse ||
@@ -545,7 +668,14 @@ auto flat_range_width(const FormatSyntax& syntax,
                       const FormatStyle&  style) -> usize {
     auto width = usize {};
     for (auto index = begin; index < end && index < syntax.tokens.len(); ++index) {
-        if (index != begin) width += usize(plan.gaps[index].flat_spaces);
+        if (index != begin) {
+            const auto& gap    = plan.gaps[index];
+            auto        spaces = gap_text(syntax, gap);
+            if (! gap.editable && layout_newlines(spaces) == 0)
+                width = advance_columns(spaces, width, style.tab_width);
+            else
+                width += usize(gap.flat_spaces);
+        }
         width = advance_columns(syntax.text(index), width, style.tab_width);
     }
     return width;
@@ -590,7 +720,8 @@ auto bracket_breaks(const FormatGroup& group, bool block_initializer, const Form
             result.before_close = style.break_before_close_bracket_switch;
         }
     }
-    if (block_initializer) result.before_close = true;
+    if (block_initializer || (group.kind == GroupKind::Initializer && group.trailing_separator()))
+        result.before_close = true;
     return result;
 }
 
@@ -644,6 +775,38 @@ auto expression_indent_anchor(const FormatSyntax& syntax, TokenRange extent) -> 
     return group_open != usize::MAX ? group_open : anchor;
 }
 
+auto indent_logical_condition_argument(const FormatSyntax&          syntax,
+                                       LayoutPlan&                  plan,
+                                       const ConditionalExpression& conditional,
+                                       const FormatStyle&           style) -> void {
+    auto first = conditional.condition_begin;
+    auto id    = plan.gaps[first].group;
+    if (id >= syntax.groups.len() || conditional.parent != usize::MAX ||
+        style.align_operands != OperandAlignment::Align || ! style.break_before_ternary_operators ||
+        style.bin_pack_arguments || ! style.align_after_open_bracket)
+        return;
+    const auto& group = syntax.groups[id];
+    if (! group.safe || group.kind != GroupKind::Arguments || group.items.len() != usize(1) ||
+        group.items[usize {}].begin != first || group.items[usize {}].end != conditional.extent.end)
+        return;
+    for (const auto& expression : syntax.expressions) {
+        if (expression.extent.begin != first || expression.extent.end != conditional.question)
+            continue;
+        for (auto op : expression.operators) {
+            if (! syntax.is(op, "&&"_str) && ! syntax.is(op, "||"_str)) continue;
+            auto index = style.break_before_binary_operators == BinaryOperatorBreak::None
+                             ? op + usize(1)
+                             : op;
+            if (plan.gaps[index].anchor != first || plan.gaps[index].breaking != GapBreak::Soft)
+                continue;
+            auto indent                                   = style.continuation_indent_width;
+            plan.gaps[index].anchor_offset                = indent * 2;
+            plan.gaps[conditional.question].anchor_offset = indent;
+            plan.gaps[conditional.colon].anchor_offset    = indent;
+        }
+    }
+}
+
 auto annotate_list(const FormatSyntax& syntax,
                    LayoutPlan&         plan,
                    usize               group_index,
@@ -657,10 +820,28 @@ auto annotate_list(const FormatSyntax& syntax,
     state.continuation_indent = indent;
     auto after_colon          = after_list_colon(group, style);
     auto before_comma         = before_list_comma(group, style);
+    if (group.has_directives) {
+        if (! after_colon && plan.gaps[group.open].editable) {
+            set_gap_break(plan, group.open, indent, style);
+            plan.gaps[group.open].breaking = GapBreak::Hard;
+        }
+        auto item_indent = indent + usize(after_colon || before_comma ? 0u : 2u);
+        for (const auto& item : group.items) {
+            auto& gap = plan.gaps[item.begin];
+            if (! gap.editable || ! gap.broken) continue;
+            set_gap_break(
+                plan, item.begin, item_indent, style, layout_newlines(gap_text(syntax, gap)));
+            gap.breaking = GapBreak::Hard;
+        }
+        return;
+    }
     auto after_comma =
         ! constructor && style.break_inheritance_list == InheritanceBreak::AfterComma;
     auto& colon = plan.gaps[group.open];
-    if (colon.editable && colon.breaking != GapBreak::Hard) {
+    if (colon.editable && constructor && syntax.tokens[group.open].syntax.trailing_requires) {
+        set_gap_break(plan, group.open, indent, style);
+        colon.breaking = GapBreak::Hard;
+    } else if (colon.editable && colon.breaking != GapBreak::Hard) {
         set_gap_spaces(plan,
                        group.open,
                        constructor ? style.space_before_ctor_initializer_colon ? 1u : 0u
@@ -703,6 +884,13 @@ auto annotate_plan(const FormatSyntax& syntax, LayoutPlan& plan, const FormatSty
         const auto& statement = syntax.statements[statement_index];
         if (statement.kind == StatementKind::Control && statement.body_open == usize::MAX &&
             statement.body_begin < statement.body_end) {
+            auto body = statement.body_begin;
+            if (statement.control == ControlKind::Else && syntax.is(body, "if"_str) &&
+                body == statement.extent.begin + usize(1)) {
+                if (plan.gaps[body].editable && plan.gaps[body].breaking != GapBreak::Hard)
+                    set_gap_spaces(plan, body, 1);
+                continue;
+            }
             change_indent(plan, statement.body_begin, statement.body_end, 1, style);
             auto compact = short_control(syntax, statement_index, style);
             if (compact && style.column_limit != 0)
@@ -711,7 +899,6 @@ auto annotate_plan(const FormatSyntax& syntax, LayoutPlan& plan, const FormatSty
                         flat_range_width(
                             syntax, plan, statement.extent.begin, statement.body_end, style) <=
                     usize(style.column_limit);
-            auto body = statement.body_begin;
             if (plan.gaps[body].editable) {
                 if (compact) {
                     flatten_range(syntax, plan, body, statement.body_end, style);
@@ -723,9 +910,11 @@ auto annotate_plan(const FormatSyntax& syntax, LayoutPlan& plan, const FormatSty
             }
             if (statement.body_end < syntax.tokens.len() &&
                 plan.gaps[statement.body_end].editable) {
-                set_gap_break(
-                    plan, statement.body_end, plan.gaps[statement.body_end].indent, style);
-                plan.gaps[statement.body_end].breaking = GapBreak::Hard;
+                auto  end   = statement.body_end;
+                auto& gap   = plan.gaps[end];
+                auto  count = layout_newlines(gap_text(syntax, gap));
+                set_gap_break(plan, end, gap.indent, style, count == 0 ? 1u : count);
+                gap.breaking = GapBreak::Hard;
             }
         }
         if (statement.kind == StatementKind::CaseLabel) {
@@ -798,12 +987,82 @@ auto annotate_plan(const FormatSyntax& syntax, LayoutPlan& plan, const FormatSty
                     plan.gaps[index].indent += usize(style.continuation_indent_width);
             }
         }
+        if (statement.kind == StatementKind::Declaration &&
+            statement.name_index < statement.extent.end) {
+            auto name  = statement.name_index;
+            auto scope = statement.scope_id;
+            if ((scope == usize::MAX || syntax.tokens[scope].syntax.block == BlockKind::Namespace ||
+                 syntax.tokens[scope].syntax.block == BlockKind::Export) &&
+                syntax.is(syntax.next_token(name), "("_str) && plan.gaps[name].editable &&
+                plan.gaps[name].breaking != GapBreak::Hard) {
+                auto& gap = plan.gaps[name];
+                set_gap_spaces(plan, name, 1);
+                gap.breaking      = GapBreak::Soft;
+                gap.indent_anchor = statement.declaration_begin;
+                gap.indent_offset = usize(style.continuation_indent_width);
+            }
+            for (auto index = statement.name_index + usize(1); index < statement.extent.end;
+                 ++index) {
+                const auto& token = syntax.tokens[index].syntax;
+                if (token.pair > index && token.pair < statement.extent.end) {
+                    index = token.pair;
+                    continue;
+                }
+                if (! syntax.is(index, ","_str) || token.operator_name) continue;
+                auto following = syntax.next_token(index);
+                if (following >= statement.extent.end || ! plan.gaps[following].editable ||
+                    plan.gaps[following].breaking == GapBreak::Hard)
+                    continue;
+                auto& gap         = plan.gaps[following];
+                gap.breaking      = GapBreak::Soft;
+                gap.indent_anchor = statement.name_index;
+                gap.indent_offset = usize(style.continuation_indent_width);
+            }
+        }
     }
     for (auto index = usize(1); index < syntax.tokens.len(); ++index) {
         auto& gap = plan.gaps[index];
         if (! gap.editable) continue;
         const auto& previous = syntax.tokens[index - usize(1)].syntax;
+        const auto& token    = syntax.tokens[index].syntax;
+        if ((token.trailing_requires && syntax.is(index, "requires"_str)) ||
+            token.after_leading_requires) {
+            auto indent = gap.indent;
+            if (token.trailing_requires && style.indent_requires_clause)
+                indent += usize(style.indent_width);
+            set_gap_break(plan, index, indent, style);
+            gap.breaking = GapBreak::Hard;
+        }
+        if (gap.breaking != GapBreak::Hard &&
+            (token.arrow_role == ArrowRole::Member || syntax.is(index, "."_str)) &&
+            previous.pair < index &&
+            ((syntax.is(index - usize(1), ")"_str) &&
+              syntax.tokens[previous.pair].syntax.paren_role == ParenRole::Call) ||
+             (syntax.is(index - usize(1), "]"_str) &&
+              previous.square_role == SquareRole::Subscript))) {
+            gap.breaking      = GapBreak::Soft;
+            gap.member_access = true;
+            gap.indent_anchor = member_receiver_start(syntax, index - usize(1));
+            gap.indent_offset = usize(style.continuation_indent_width);
+            if (style.column_limit != 0 && style.align_after_open_bracket &&
+                syntax.starts_statement_value(gap.indent_anchor))
+                set_gap_spaces(plan, index, 0);
+        }
+        if (token.arrow_role == ArrowRole::TrailingReturn && gap.breaking != GapBreak::Hard &&
+            token.statement_id < syntax.statements.len() &&
+            ! syntax.tokens[index - usize(1)].source.line_comment) {
+            const auto& declaration = syntax.statements[token.statement_id];
+            gap.breaking            = GapBreak::Soft;
+            gap.indent_anchor       = declaration.extent.begin;
+            gap.indent_offset       = usize(style.continuation_indent_width);
+        }
         if (previous.template_declaration_end) {
+            if (style.indent_requires_clause && syntax.is(index, "requires"_str)) {
+                gap.indent += usize(style.indent_width);
+                if (gap.broken)
+                    set_gap_break(
+                        plan, index, gap.indent, style, layout_newlines(gap_text(syntax, gap)));
+            }
             if (style.break_template_declarations == TemplateBreakStyle::Yes) {
                 set_gap_break(plan, index, gap.indent, style);
                 gap.breaking = GapBreak::Hard;
@@ -812,7 +1071,26 @@ auto annotate_plan(const FormatSyntax& syntax, LayoutPlan& plan, const FormatSty
                 gap.breaking = GapBreak::Soft;
             }
         }
-        if (previous.attribute_end) {
+        if (previous.attribute_end &&
+            syntax.tokens[index].syntax.arrow_role != ArrowRole::TrailingReturn) {
+            if (previous.attribute_placement != AttributePlacement::Declaration) {
+                if (syntax.tokens[index].syntax.word_like && gap.breaking != GapBreak::Hard) {
+                    set_gap_spaces(plan, index, 1);
+                    if (previous.attribute_placement == AttributePlacement::Parameter) {
+                        gap.breaking = GapBreak::Soft;
+                        gap.anchor   = previous.pair;
+                    }
+                }
+                continue;
+            }
+            auto next = syntax.next_token(index - usize(1));
+            if (next < syntax.tokens.len() &&
+                (syntax.tokens[next].syntax.square_role == SquareRole::Attribute ||
+                 syntax.is(next, ")"_str) || syntax.is(next, ","_str) || syntax.is(next, ";"_str) ||
+                 (syntax.is(next, "{"_str) &&
+                  syntax.tokens[next].syntax.block != BlockKind::Initializer &&
+                  syntax.tokens[next].syntax.block != BlockKind::None)))
+                continue;
             if (style.break_after_attributes == AttributeBreakStyle::Always) {
                 set_gap_break(plan, index, gap.indent, style);
                 gap.breaking = GapBreak::Hard;
@@ -825,10 +1103,20 @@ auto annotate_plan(const FormatSyntax& syntax, LayoutPlan& plan, const FormatSty
     for (auto group_index = usize {}; group_index < syntax.groups.len(); ++group_index) {
         const auto& group = syntax.groups[group_index];
         plan.groups.push(PlannedGroup {});
-        if (! group.safe || group.items.is_empty() || group.open >= syntax.tokens.len()) continue;
-        if (group.kind == GroupKind::Attribute || group.kind == GroupKind::LambdaCapture ||
-            group.kind == GroupKind::Enumerators)
+        if ((! group.safe && ! group.has_directives) || group.items.is_empty() ||
+            group.open >= syntax.tokens.len())
             continue;
+        if (group.kind == GroupKind::LambdaCapture) {
+            if (group.safe && style.align_after_open_bracket) {
+                auto first = group.items[usize {}].begin;
+                for (const auto& item : group.items) {
+                    auto& gap = plan.gaps[item.begin];
+                    if (item.begin != first && gap.editable && gap.broken) gap.anchor = first;
+                }
+            }
+            continue;
+        }
+        if (group.kind == GroupKind::Attribute || group.kind == GroupKind::Enumerators) continue;
         if (group.kind == GroupKind::ConstructorInitializers ||
             group.kind == GroupKind::Inheritance) {
             annotate_list(syntax, plan, group_index, style);
@@ -843,10 +1131,39 @@ auto annotate_plan(const FormatSyntax& syntax, LayoutPlan& plan, const FormatSty
               first < syntax.tokens.len() && syntax.tokens[first].source.comment));
         auto indent =
             base + usize(block_initializer ? style.indent_width : style.continuation_indent_width);
+        if (group.if_condition_close < syntax.tokens.len())
+            indent += usize(style.continuation_indent_width);
         auto& group_plan               = plan.groups[group_index];
         group_plan                     = bracket_breaks(group, block_initializer, style);
         group_plan.base_indent         = base;
         group_plan.continuation_indent = indent;
+        group_plan.hang_initializer =
+            block_initializer && style.braced_list_style == BracedListStyle::Block &&
+            style.align_after_open_bracket && ! style.break_after_open_bracket_braced_list &&
+            ! group.trailing_separator();
+        if (group.kind == GroupKind::Arguments && group.items.len() > usize(1) &&
+            style.align_after_open_bracket && ! style.bin_pack_arguments &&
+            ! group_plan.after_open) {
+            auto next = syntax.next_token(group.close);
+            if (next < syntax.tokens.len() &&
+                syntax.tokens[next].syntax.operator_role == OperatorRole::Binary) {
+                auto callee = member_receiver_start(syntax, group.close);
+                auto owner  = syntax.tokens[callee].syntax.statement_id;
+                if (owner < syntax.statements.len() &&
+                    syntax.statements[owner].kind == StatementKind::Return &&
+                    syntax.starts_statement_value(callee))
+                    group_plan.base_anchor = callee;
+            }
+        }
+        if (group.kind == GroupKind::Initializer &&
+            style.braced_list_style == BracedListStyle::Block && style.align_after_open_bracket &&
+            group.trailing_separator() && group.open >= usize(3)) {
+            auto designator = group.open - usize(3);
+            auto owner      = plan.gaps[designator].group;
+            if (owner < group_index && syntax.groups[owner].kind == GroupKind::Initializer &&
+                syntax.designated_assignment({ designator, group.open }) == group.open - usize(1))
+                group_plan.base_anchor = designator;
+        }
         for (const auto& item : group.items) {
             auto index = item.begin;
             if (index >= syntax.tokens.len() || ! plan.gaps[index].editable) continue;
@@ -866,14 +1183,18 @@ auto annotate_plan(const FormatSyntax& syntax, LayoutPlan& plan, const FormatSty
             auto spaces = gap_spaces(syntax, index, style);
             set_gap_spaces(plan, index, spaces.is_some() ? *spaces : gap.flat_spaces);
             gap.breaking = GapBreak::Soft;
-            gap.anchor = style.align_after_open_bracket && ! block_initializer ? first : usize::MAX;
-            gap.group  = group_index;
+            gap.anchor   = style.align_after_open_bracket &&
+                                   (! block_initializer || group_plan.hang_initializer)
+                               ? first
+                               : usize::MAX;
+            gap.group    = group_index;
         }
         if (group.close < syntax.tokens.len() && plan.gaps[group.close].editable) {
             plan.gaps[group.close].indent = base;
-            if (block_initializer && plan.gaps[group.close].broken)
+            if (block_initializer && plan.gaps[group.close].broken &&
+                (style.column_limit == 0 || group.trailing_separator()))
                 set_gap_break(plan, group.close, base, style);
-            else if (! block_initializer && plan.gaps[group.close].breaking != GapBreak::Hard &&
+            else if (plan.gaps[group.close].breaking != GapBreak::Hard &&
                      ! syntax.tokens[group.close - usize(1)].source.comment) {
                 auto spaces = gap_spaces(syntax, group.close, style);
                 if (spaces.is_some()) set_gap_spaces(plan, group.close, *spaces);
@@ -882,28 +1203,63 @@ auto annotate_plan(const FormatSyntax& syntax, LayoutPlan& plan, const FormatSty
     }
     for (const auto& expression : syntax.expressions) {
         if (expression.first_operand >= syntax.tokens.len()) continue;
+        auto indent_anchor    = expression_indent_anchor(syntax, expression.extent);
+        auto arguments        = syntax.tokens[indent_anchor].syntax.group_id;
+        auto argument_operand = false;
+        auto control_operand  = false;
+        if (arguments < syntax.groups.len()) {
+            const auto& group = syntax.groups[arguments];
+            control_operand   = group.kind == GroupKind::Control;
+            if (group.kind == GroupKind::Arguments && group.items.len() > usize(1))
+                for (const auto& item : group.items)
+                    if (item.begin == expression.extent.begin && item.end == expression.extent.end)
+                        argument_operand = true;
+        }
+        auto logical_operand = expression.first_operand;
         for (auto op : expression.operators) {
             auto assignment = syntax.tokens[op].syntax.operator_role == OperatorRole::Assignment;
             auto before     = style.break_before_binary_operators == BinaryOperatorBreak::All ||
                               (! assignment && style.break_before_binary_operators ==
                                                    BinaryOperatorBreak::NonAssignment);
-            expression_break(syntax,
-                             plan,
-                             op,
-                             before,
-                             plan.gaps[expression.extent.begin].indent +
-                                 usize(style.continuation_indent_width),
-                             ! assignment && style.align_operands == OperandAlignment::Align
-                                 ? expression.first_operand
-                                 : usize::MAX,
-                             expression_indent_anchor(syntax, expression.extent),
-                             usize(style.continuation_indent_width),
-                             style);
+            auto text       = syntax.text(op);
+            auto comparison = text == "=="_str || text == "!="_str || text == "<"_str ||
+                              text == ">"_str || text == "<="_str || text == ">="_str ||
+                              text == "<=>"_str;
+            auto nested_comparison =
+                control_operand && comparison && logical_operand != expression.first_operand;
+            auto selected = expression_break(
+                syntax,
+                plan,
+                op,
+                before,
+                plan.gaps[expression.extent.begin].indent + usize(style.continuation_indent_width),
+                ! assignment && style.align_operands == OperandAlignment::Align
+                    ? nested_comparison ? logical_operand : expression.first_operand
+                    : usize::MAX,
+                indent_anchor,
+                usize(style.continuation_indent_width),
+                style);
+            if (text == "&&"_str || text == "||"_str) logical_operand = syntax.next_token(op);
+            if (nested_comparison && selected < syntax.tokens.len() &&
+                style.align_operands == OperandAlignment::Align)
+                plan.gaps[selected].anchor_offset = style.continuation_indent_width;
+            if (argument_operand && ! assignment && selected < syntax.tokens.len() &&
+                style.align_operands == OperandAlignment::Align) {
+                auto& gap = plan.gaps[selected];
+                if (style.column_limit != 0 && gap.broken && gap.breaking == GapBreak::Soft)
+                    set_gap_spaces(
+                        plan, selected, gap_spaces(syntax, selected, style).unwrap_or(1u));
+                gap.anchor_offset = style.continuation_indent_width;
+            }
+            if (expression.constraint && selected < syntax.tokens.len() &&
+                style.column_limit != 0 && plan.gaps[selected].breaking == GapBreak::Soft)
+                set_gap_spaces(plan, selected, 1);
         }
     }
-    for (const auto& conditional : syntax.conditionals) {
-        auto base   = plan.gaps[conditional.extent.begin].indent +
-                      usize(style.continuation_indent_width) * usize(conditional.depth + 1u);
+    for (auto id = usize {}; id < syntax.conditionals.len(); ++id) {
+        const auto& conditional = syntax.conditionals[id];
+        auto        base = plan.gaps[conditional.extent.begin].indent +
+                           usize(style.continuation_indent_width) * usize(conditional.depth + 1u);
         auto anchor = style.align_operands == OperandAlignment::Align ? conditional.condition_begin
                                                                       : usize::MAX;
         auto indent_extent = conditional.extent;
@@ -935,8 +1291,32 @@ auto annotate_plan(const FormatSyntax& syntax, LayoutPlan& plan, const FormatSty
         if (question < syntax.tokens.len() && colon < syntax.tokens.len()) {
             plan.gaps[question].paired = colon;
             plan.gaps[colon].paired    = question;
+            indent_logical_condition_argument(syntax, plan, conditional, style);
         }
     }
+    if (style.column_limit != 0 && style.align_operands == OperandAlignment::Align &&
+        style.break_before_ternary_operators)
+        for (auto root = usize {}; root < syntax.conditionals.len(); ++root) {
+            auto end = false_conditional_chain_end(syntax, root);
+            if (end > syntax.conditionals.len()) {
+                if (style.bin_pack_arguments || ! style.align_after_open_bracket ||
+                    conditional_argument_group(syntax, plan, syntax.conditionals[root]) >=
+                        syntax.groups.len())
+                    continue;
+                end = root + usize(1);
+            }
+            auto safe = true;
+            for (auto id = root; id < end; ++id) {
+                const auto& arm = syntax.conditionals[id];
+                if (plan.gaps[arm.question].paired != arm.colon) safe = false;
+            }
+            if (! safe) continue;
+            for (auto id = root; id < end; ++id) {
+                const auto& arm = syntax.conditionals[id];
+                set_gap_spaces(plan, arm.question, 1);
+                set_gap_spaces(plan, arm.colon, 1);
+            }
+        }
     rebuild_lines(syntax, plan, style);
     if (style.column_limit != 0)
         for (auto index = usize {}; index < syntax.tokens.len(); ++index) {
@@ -945,6 +1325,7 @@ auto annotate_plan(const FormatSyntax& syntax, LayoutPlan& plan, const FormatSty
                 continue;
             auto header = token.syntax.header_begin < index ? token.syntax.header_begin : index;
             auto close  = token.syntax.pair;
+            if (token.syntax.block == BlockKind::Function && close == index + usize(1)) continue;
             if (plan.gaps[header].indent +
                     flat_range_width(syntax, plan, header, close + usize(1), style) <=
                 usize(style.column_limit))
@@ -962,10 +1343,9 @@ auto annotate_plan(const FormatSyntax& syntax, LayoutPlan& plan, const FormatSty
 
 auto annotate_enums(const FormatSyntax& syntax, LayoutPlan& plan, const FormatStyle& style)
     -> void {
-    auto wrapping = style.effective_brace_wrapping();
     for (const auto& body : syntax.enums) {
         if (body.group_index >= syntax.groups.len() || body.close >= syntax.tokens.len()) continue;
-        auto compact = style.short_enums && body.safe;
+        auto compact = compact_enum(body, style);
         if (compact && style.column_limit != 0)
             compact = plan.gaps[body.header_begin].indent +
                           flat_range_width(
@@ -974,7 +1354,7 @@ auto annotate_enums(const FormatSyntax& syntax, LayoutPlan& plan, const FormatSt
         if (compact) continue;
         auto base = plan.gaps[body.open].indent;
         if (plan.gaps[body.open].editable) {
-            if (wrap_before(syntax.tokens[body.open].syntax, wrapping)) {
+            if (wrap_enum_open(body, style)) {
                 set_gap_break(plan, body.open, base, style);
                 plan.gaps[body.open].breaking = GapBreak::Hard;
             } else if (body.open != usize {} &&
@@ -1152,6 +1532,7 @@ auto layout_source(const FormatSyntax& syntax, const FormatStyle& requested_styl
         }
         if (changed) wrap_lines(syntax, *plan, style);
     }
+    pack_array_initializers(syntax, *plan, style);
     align_layout(syntax, *plan, style);
     return emit_layout(syntax, *plan);
 }
