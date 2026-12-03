@@ -215,6 +215,8 @@ class StyleConfiguration {
     Option<bool>                     legacy_keep_start_of_block_;
     Option<bool>                     legacy_keep_end_of_file_;
 
+    Option<WhitespaceSensitiveMacros> whitespace_sensitive_macros_;
+
     friend class StyleConfigurationParser;
 
 public:
@@ -222,6 +224,8 @@ public:
 
     auto apply(FormatStyle base = {}) const -> FormatStyle {
         if (llvm_) base = FormatStyle::llvm();
+        if (whitespace_sensitive_macros_.is_some())
+            base.whitespace_sensitive_macros = *whitespace_sensitive_macros_;
         if (indent_width_.is_some()) base.indent_width = *indent_width_;
         if (tab_width_.is_some()) base.tab_width = *tab_width_;
         if (use_tab_.is_some()) base.use_tab = *use_tab_;
@@ -385,6 +389,7 @@ enum class StyleGroup
     KeepEmptyLines,
     SpacesInParensOptions,
     BraceWrapping,
+    WhitespaceSensitiveMacros,
 };
 
 template<typename T>
@@ -398,6 +403,7 @@ auto style_group_name(StyleGroup group) -> ref<str> {
     case StyleGroup::KeepEmptyLines: return "KeepEmptyLines"_str;
     case StyleGroup::SpacesInParensOptions: return "SpacesInParensOptions"_str;
     case StyleGroup::BraceWrapping: return "BraceWrapping"_str;
+    case StyleGroup::WhitespaceSensitiveMacros: return "WhitespaceSensitiveMacros"_str;
     default: return ""_str;
     }
 }
@@ -416,6 +422,7 @@ class StyleConfigurationParser {
     bool                                       group_has_fields_ {};
     usize                                      group_line_ {};
     Option<usize>                              child_indent_;
+    Vec<String>                                macro_names_;
 
     auto failure(String message) const -> lexical::Error {
         return lexical::Error::at(rstd::move(message),
@@ -503,6 +510,32 @@ class StyleConfigurationParser {
             value.push(rstd::move(byte));
         }
         return Err(failure(rstd::format("unterminated quoted value for option '{}'", key)));
+    }
+
+    auto append_macro_name(ref<str> text) -> lexical::Result<empty> {
+        auto name = scalar(text, "WhitespaceSensitiveMacros"_str);
+        if (name.is_err()) return Err(rstd::move(name).unwrap_err());
+        if (! lexical::is_identifier_spelling(name->as_str()))
+            return Err(failure("WhitespaceSensitiveMacros requires macro identifiers"_str));
+        macro_names_.push(rstd::move(name).unwrap());
+        return Ok(empty {});
+    }
+
+    auto parse_macro_sequence(ref<str> value) -> lexical::Result<empty> {
+        if (! value.starts_with("["_str) || ! value.ends_with("]"_str))
+            return Err(failure("WhitespaceSensitiveMacros requires a sequence"_str));
+        value = value.get(usize(1), value.len() - usize(1)).unwrap().trim_ascii();
+        while (! value.is_empty()) {
+            auto comma = value.find(","_str);
+            auto end   = comma.is_some() ? *comma : value.len();
+            auto item  = append_macro_name(value.get(usize {}, end).unwrap());
+            if (item.is_err()) return item;
+            if (comma.is_none()) break;
+            value = value.get(end + usize(1), value.len()).unwrap().trim_ascii();
+        }
+        configuration_.whitespace_sensitive_macros_ =
+            Some(WhitespaceSensitiveMacros(rstd::move(macro_names_)));
+        return Ok(empty {});
     }
 
     auto number(ref<str> value, ref<str> key) const -> lexical::Result<unsigned> {
@@ -1061,8 +1094,13 @@ class StyleConfigurationParser {
         return unsupported_value(key, value);
     }
 
-    auto finish_mapping() -> lexical::Result<empty> {
-        if (group_ != StyleGroup::Root && ! group_has_fields_)
+    auto finish_group() -> lexical::Result<empty> {
+        if (group_ == StyleGroup::WhitespaceSensitiveMacros) {
+            if (macro_names_.is_empty())
+                return Err(failure("WhitespaceSensitiveMacros requires a sequence"_str));
+            configuration_.whitespace_sensitive_macros_ =
+                Some(WhitespaceSensitiveMacros(rstd::move(macro_names_)));
+        } else if (group_ != StyleGroup::Root && ! group_has_fields_)
             return Err(failure(rstd::format("option '{}' at line {} requires a mapping",
                                             style_group_name(group_),
                                             group_line_)));
@@ -1094,9 +1132,19 @@ class StyleConfigurationParser {
                 if (document_ended_) return Err(failure("duplicate YAML document end"_str));
                 document_ended_ = true;
             }
-            return finish_mapping();
+            return finish_group();
         }
         if (document_ended_) return Err(failure("unexpected content after YAML document end"_str));
+        if (group_ == StyleGroup::WhitespaceSensitiveMacros &&
+            (indent != usize {} || body.starts_with("-"_str))) {
+            if (! body.starts_with("- "_str) && ! body.starts_with("-\t"_str))
+                return Err(failure("expected a WhitespaceSensitiveMacros sequence item"_str));
+            if (child_indent_.is_some() && *child_indent_ != indent)
+                return Err(
+                    failure("inconsistent WhitespaceSensitiveMacros sequence indentation"_str));
+            child_indent_ = Some(indent);
+            return append_macro_name(body.get(usize(1), body.len()).unwrap());
+        }
         if (body.starts_with("-"_str) || body.starts_with("{"_str) || body.starts_with("["_str))
             return Err(failure("only YAML block mappings are supported"_str));
         auto colon = body.find(":"_str);
@@ -1120,9 +1168,16 @@ class StyleConfigurationParser {
             if (result.is_ok()) group_has_fields_ = true;
             return result;
         }
-        auto finished = finish_mapping();
+        auto finished = finish_group();
         if (finished.is_err()) return finished;
-        fields_    = true;
+        fields_ = true;
+        if (key->as_str() == "WhitespaceSensitiveMacros"_str) {
+            auto distinct = unique(key->as_str());
+            if (distinct.is_err()) return distinct;
+            if (! value.is_empty()) return parse_macro_sequence(value);
+            group_ = StyleGroup::WhitespaceSensitiveMacros;
+            return Ok(empty {});
+        }
         auto group = StyleGroup::Root;
         if (key->as_str() == "KeepEmptyLines"_str)
             group = StyleGroup::KeepEmptyLines;
@@ -1160,7 +1215,7 @@ public:
             offset_ = next;
             ++line_;
         }
-        auto finished = finish_mapping();
+        auto finished = finish_group();
         if (finished.is_err()) return Err(rstd::move(finished).unwrap_err());
         return Ok(rstd::move(configuration_));
     }

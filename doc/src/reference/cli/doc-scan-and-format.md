@@ -147,6 +147,7 @@ The table describes the implemented subset; tests use hand-written expected resu
 | `MaxEmptyLinesToKeep` | Unsigned integer |
 | `KeepEmptyLines` | Boolean fields `AtStartOfFile`, `AtEndOfFile`, `AtStartOfBlock`, `AtEndOfBlock` |
 | `ColumnLimit` | Unsigned integer; `0` means no column limit |
+| `WhitespaceSensitiveMacros` | List of macro identifiers; preserves the text of each matched invocation |
 | `ContinuationIndentWidth`, `ConstructorInitializerIndentWidth` | Unsigned integers |
 | `AlignAfterOpenBracket` | Boolean; legacy `Align`, `DontAlign`, `AlwaysBreak`, `BlockIndent` |
 | `BreakAfterOpenBracketFunction`, `BreakAfterOpenBracketBracedList`, `BreakAfterOpenBracketIf`, `BreakAfterOpenBracketLoop`, `BreakAfterOpenBracketSwitch` | Boolean |
@@ -313,7 +314,9 @@ If both a legacy name and its modern `KeepEmptyLines` field occur in the same do
 field wins. Each child configuration applies to its fully resolved parent style.
 
 Builtin accepts a single YAML document with scalar values, comments, and the supported nested
-mapping. Quoted scalar values and an optional document start/end marker are accepted. Unsupported
+mappings. `WhitespaceSensitiveMacros` accepts a block sequence or an inline list. A child
+configuration can replace the inherited list, using `[]` to clear it. Quoted scalar values and an
+optional document start/end marker are accepted. Unsupported
 options, enum values, YAML constructs, and repeated occurrences of the same key produce an error with configuration
 location. They are never silently ignored. Full clang-format configurations can continue to use
 the default external backend.

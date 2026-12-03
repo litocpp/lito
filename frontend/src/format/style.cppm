@@ -248,6 +248,31 @@ struct BraceWrapping {
     bool              split_empty_namespace { true };
 };
 
+class WhitespaceSensitiveMacros {
+    using SharedNames = rstd::sync::Arc<Vec<String>>;
+
+    Option<SharedNames> names_;
+
+public:
+    WhitespaceSensitiveMacros() = default;
+    explicit WhitespaceSensitiveMacros(Vec<String> names) {
+        if (! names.is_empty()) names_ = Some(SharedNames::make(rstd::move(names)));
+    }
+
+    WhitespaceSensitiveMacros(const WhitespaceSensitiveMacros& other)
+        : names_(other.names_.clone()) {}
+    auto operator=(const WhitespaceSensitiveMacros& other) -> WhitespaceSensitiveMacros& {
+        names_ = other.names_.clone();
+        return *this;
+    }
+    WhitespaceSensitiveMacros(WhitespaceSensitiveMacros&&)                    = default;
+    auto operator=(WhitespaceSensitiveMacros&&) -> WhitespaceSensitiveMacros& = default;
+
+    auto names() const -> slice<String> {
+        return names_.is_some() ? (*names_)->as_slice() : slice<String> {};
+    }
+};
+
 struct FormatStyle {
     unsigned                 indent_width { 4 };
     unsigned                 tab_width { 4 };
@@ -327,6 +352,8 @@ struct FormatStyle {
     PreprocessorIndent       indent_pp_directives { PreprocessorIndent::Preserve };
     unsigned                 max_empty_lines_to_keep { unsigned(-1) };
     KeepEmptyLines           keep_empty_lines;
+
+    WhitespaceSensitiveMacros whitespace_sensitive_macros;
 
     auto effective_parens_options() const -> SpacesInParensOptions {
         return spaces_in_parens == SpacesInParens::Custom ? spaces_in_parens_options

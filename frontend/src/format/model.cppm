@@ -147,6 +147,7 @@ struct TokenSource {
     bool               comment {};
     bool               line_comment {};
     bool               start_of_line {};
+    bool               whitespace_sensitive_macro {};
 };
 
 struct TokenSyntax {

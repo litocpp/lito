@@ -191,6 +191,50 @@ auto collect_protection(FormatSyntax& syntax) -> void {
     normalize_ranges(syntax.protected_ranges);
 }
 
+auto merge_whitespace_sensitive_macros(FormatSyntax& syntax, slice<String> names) -> void {
+    if (names.is_empty()) return;
+    auto write         = usize {};
+    auto directive     = usize {};
+    auto directive_end = usize {};
+    for (auto read = usize {}; read < syntax.tokens.len(); ++read) {
+        auto token = syntax.tokens[read];
+        // Directives retain their tokens, but earlier merged calls shift their indices.
+        if (directive < syntax.directives.len() &&
+            syntax.directives[directive].marker_index == read) {
+            auto& entry   = syntax.directives[directive++];
+            auto  shift   = read - write;
+            directive_end = entry.end;
+            entry.marker_index -= shift;
+            if (entry.keyword_index != usize::MAX) entry.keyword_index -= shift;
+            if (entry.name_index != usize::MAX) entry.name_index -= shift;
+        }
+        auto limit = directive < syntax.directives.len() ? syntax.directives[directive].begin
+                                                         : syntax.bytes().len();
+        auto open  = read + usize(1);
+        if (token.source.begin >= directive_end && ! token.source.comment &&
+            token.source.kind == lexical::TokenKind::Identifier && syntax.is(open, "("_str) &&
+            syntax.tokens[open].source.end <= limit) {
+            for (const auto& name : names) {
+                if (name != syntax.text(read)) continue;
+                auto depth = usize(1);
+                for (auto end = open + usize(1);
+                     end < syntax.tokens.len() && syntax.tokens[end].source.end <= limit;
+                     ++end) {
+                    if (syntax.is(end, "("_str)) ++depth;
+                    if (! syntax.is(end, ")"_str) || --depth != usize {}) continue;
+                    token.source.end                        = syntax.tokens[end].source.end;
+                    token.source.whitespace_sensitive_macro = true;
+                    read                                    = end;
+                    break;
+                }
+                break;
+            }
+        }
+        syntax.tokens[write++] = token;
+    }
+    syntax.tokens.truncate(write);
+}
+
 auto opening(ref<str> text) -> bool {
     return text == "("_str || text == "["_str || text == "{"_str;
 }
@@ -1035,7 +1079,9 @@ auto declaration_name(const FormatSyntax& syntax, usize index) -> bool {
 auto protect_constructs(FormatSyntax& syntax, bool inferred) -> void {
     for (auto index = usize {}; index < syntax.tokens.len(); ++index) {
         const auto& token = syntax.tokens[index];
-        if (token.source.comment || syntax.directive(token.source.begin)) continue;
+        if (token.source.comment || token.source.whitespace_sensitive_macro ||
+            syntax.directive(token.source.begin))
+            continue;
         auto text  = syntax.text(index);
         auto next  = syntax.next_token(index);
         bool macro = false;
@@ -1995,7 +2041,8 @@ auto annotate_block_bodies(FormatSyntax& syntax) -> void {
     }
 }
 
-auto parse_source(const lexical::SourceFile& source) -> lexical::Result<FormatSyntax> {
+auto parse_source(const lexical::SourceFile& source, slice<String> whitespace_sensitive_macros)
+    -> lexical::Result<FormatSyntax> {
     if (rstd::str_::from_utf8(source.contents()).is_err())
         return Err(lexical::Error::make("format source is not UTF-8"_str));
     auto sink  = FormatSink(source.snapshot.clone());
@@ -2003,6 +2050,8 @@ auto parse_source(const lexical::SourceFile& source) -> lexical::Result<FormatSy
     if (lexed.is_err()) return Err(rstd::move(lexed).unwrap_err());
     auto syntax = sink.finish();
     collect_protection(syntax);
+    if (! syntax.preserve_all)
+        merge_whitespace_sensitive_macros(syntax, whitespace_sensitive_macros);
     pair_tokens(syntax);
     if (! syntax.preserve_all) {
         protect_constructs(syntax, false);

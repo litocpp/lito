@@ -590,6 +590,33 @@ TEST(BuiltinFormat, PreservesExplicitOrderingAndOpaqueTextPolicies) {
     for (const auto& test : cases) expect_style_output(test);
 }
 
+TEST(BuiltinFormat, PreservesConfiguredWhitespaceSensitiveMacros) {
+    expect_style_output({
+        "WhitespaceSensitiveMacros:\n  - RSTD_ENUM\n  - 'keep_raw' # keep the argument spelling\n"
+        "IndentPPDirectives: None\n"_str,
+        "auto  decl=RSTD_ENUM  ( Type, (Field, (int   value;)) )   ;\n"
+        "auto x=call(  keep_raw( x+( 2 ), \")\", /* ) */ {\n"
+        "      text),  ordinary(1+2) );\n"
+        "    #  define AFTER 1\nauto   keep_raw=1;\n"_str,
+        "auto decl = RSTD_ENUM  ( Type, (Field, (int   value;)) );\n"
+        "auto x = call(keep_raw( x+( 2 ), \")\", /* ) */ {\n"
+        "      text), ordinary(1 + 2));\n"
+        "#define AFTER 1\nauto keep_raw = 1;\n"_str,
+    });
+
+    auto parent = parse_style_configuration("WhitespaceSensitiveMacros: [parent_macro]"_str);
+    auto child  = parse_style_configuration(
+        "BasedOnStyle: InheritParentConfig\nWhitespaceSensitiveMacros: ['keep_raw', RSTD_ENUM]\n"_str);
+    ASSERT_TRUE(parent.is_ok());
+    ASSERT_TRUE(child.is_ok());
+    auto formatted = format_source(
+        format_test_source("auto parent=parent_macro(1+2); auto child=keep_raw(  1+  2 );\n"_str),
+        child->apply(parent->apply()));
+    ASSERT_TRUE(formatted.is_ok());
+    EXPECT_EQ(formatted->as_str(),
+              "auto parent = parent_macro(1 + 2);\nauto child = keep_raw(  1+  2 );\n"_str);
+}
+
 auto test_repository_style_configuration() -> ref<str> {
     return "\xef\xbb\xbf"
            R"yaml(---
@@ -657,6 +684,8 @@ UseTab: Never
 ColumnLimit: 100
 
 BreakAfterAttributes: Always
+WhitespaceSensitiveMacros:
+  - RSTD_ENUM
 )yaml"_str;
 }
 
