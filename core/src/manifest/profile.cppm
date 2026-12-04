@@ -129,6 +129,7 @@ struct BuildProfileDefinition {
 struct BaseProfileDefinition {
     Option<bool> exceptions;
     Option<bool> rtti;
+    Option<bool> safety;
 };
 
 struct ResolvedBuildProfile {
@@ -281,12 +282,14 @@ auto apply_definition(ResolvedBuildProfile profile, const BuildProfileDefinition
 struct ResolvedBaseProfile {
     bool exceptions { true };
     bool rtti { true };
+    bool safety {};
 };
 
 auto resolve_base_profile(const ProjectProfile& project) -> ResolvedBaseProfile {
     auto profile = ResolvedBaseProfile {};
     if (project.base.exceptions.is_some()) profile.exceptions = *project.base.exceptions;
     if (project.base.rtti.is_some()) profile.rtti = *project.base.rtti;
+    if (project.base.safety.is_some()) profile.safety = *project.base.safety;
     return profile;
 }
 
@@ -308,6 +311,7 @@ auto resolve_profile(const ProjectProfile& project, ref<str> name, Vec<String> p
             .family     = BuildProfileFamily::Plain,
             .exceptions = BooleanProfileSetting::with_value(base.exceptions),
             .rtti       = BooleanProfileSetting::with_value(base.rtti),
+            .safety     = base.safety,
         };
         if (name == "debug"_str) {
             profile.family       = BuildProfileFamily::Debug;

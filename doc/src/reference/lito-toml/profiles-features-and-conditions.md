@@ -14,6 +14,8 @@ replacement cannot both be declared in one manifest.
 by `debug`, `release`, `plain`, and all custom profiles. It cannot declare `inherits`, cannot be used
 as an explicit parent, and cannot be selected with `--profile`.
 
+`safety` is a boolean and defaults to `false`. A selectable profile can override the inherited value.
+
 A selectable profile may fix either setting. `plain` otherwise treats the inherited values as
 fallbacks that global C++ build inputs may override. The effective setting applies to the complete
 package graph and participates in compiler, BMI, and artifact identities.

@@ -223,9 +223,11 @@ sources = ["main.cpp"]
 [profile.base]
 exceptions = false
 rtti = false
+safety = true
 
 [profile.release]
 rtti = true
+safety = false
 
 [profile.perf]
 inherits = "release"
@@ -248,18 +250,22 @@ exceptions = true
     EXPECT_FALSE(debug->rtti.is_delegated());
     EXPECT_FALSE(profile_bool(debug->exceptions));
     EXPECT_FALSE(profile_bool(debug->rtti));
+    EXPECT_TRUE(debug->safety);
     EXPECT_TRUE(plain->exceptions.is_delegated());
     EXPECT_TRUE(plain->rtti.is_delegated());
     EXPECT_FALSE(profile_bool(plain->exceptions));
     EXPECT_FALSE(profile_bool(plain->rtti));
+    EXPECT_TRUE(plain->safety);
     EXPECT_FALSE(release->exceptions.is_delegated());
     EXPECT_FALSE(release->rtti.is_delegated());
     EXPECT_FALSE(profile_bool(release->exceptions));
     EXPECT_TRUE(profile_bool(release->rtti));
+    EXPECT_FALSE(release->safety);
     EXPECT_FALSE(perf->exceptions.is_delegated());
     EXPECT_FALSE(perf->rtti.is_delegated());
     EXPECT_TRUE(profile_bool(perf->exceptions));
     EXPECT_TRUE(profile_bool(perf->rtti));
+    EXPECT_FALSE(perf->safety);
 }
 
 TEST_F(BuildProfile, LegacyDottedProfilePolicyMapsToBaseAndConflictsAreRejected) {

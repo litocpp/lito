@@ -2331,6 +2331,10 @@
         "rtti": {
           "type": "boolean",
           "default": true
+        },
+        "safety": {
+          "type": "boolean",
+          "default": false
         }
       },
       "additionalProperties": false
