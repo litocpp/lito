@@ -117,6 +117,29 @@ after possible invalidation, and a return of a view that borrows from a local ob
 Known field and built-in array projections let the checker distinguish borrows of independent
 parts of the same local object. An unknown array index can overlap any element of its array.
 
+`[[safety::borrow(shared)]]` and `[[safety::borrow(exclusive)]]` grant permissions to a view
+returned from one `[[clang::lifetimebound]]` source. Put the attribute on the first declaration.
+An exclusive borrow requires a writable source. Shared borrows can coexist, and a conflicting
+write is diagnosed while any shared borrow is still live. An exclusive borrow also prevents
+overlapping reads outside that borrow. Moving the exclusive view transfers its permission.
+
+```cpp
+struct View;
+
+struct Buffer {
+    [[safety::borrow(shared)]]
+    View read() const& [[clang::lifetimebound]];
+
+    [[safety::borrow(exclusive)]]
+    View write() & [[clang::lifetimebound]];
+};
+```
+
+A view derived from an existing borrow can use the parent's permissions within its own access
+range. Conflicting accesses through the parent resume after the last use of its child borrow.
+The permissions take effect at creation, and liveness follows reachable control-flow paths.
+Exclusive calls require a source the checker can resolve.
+
 Calls through a writable receiver, reference, or pointer can invalidate known borrows.
 Lito uses function definitions in the current build to identify which parts a call may
 invalidate, including through other calls. When a definition or call target is unknown,
@@ -124,6 +147,14 @@ the checker uses the writable inputs as possible sources of invalidation.
 Lito caches the summaries and reruns checks when the combined effects change.
 `[[safety::not_invalidating]]` applies to a receiver or a pointer or reference parameter. The
 checker checks that contract against the modeled effects when it visits the function definition.
+
+The checker follows known local storage through explicit object creation, destruction and
+replacement. Recognized operations include placement construction, `construct_at`,
+`destroy_at`, `launder`, and rstd `MaybeUninit` operations. The analysis follows Clang's
+temporary lifetime extension and checks for views that outlive their temporary source.
+It also tracks active union members and supported `std::variant` alternatives. For local
+rstd `Vec` values with a known capacity bound, an append within the bound preserves existing
+buffer borrows. A possible reallocation invalidates those borrows.
 
 `[[safety::owner]]` opts a class into move checking. The checker tracks local objects and
 by-value parameters, including owner fields and built-in array elements. Evaluating `std::move(x)`
@@ -185,9 +216,8 @@ int read_after_transfer() {
 
 A move or consuming call is diagnosed at the transfer if a known borrow of that owner can still
 be used afterward. A borrow whose last use comes before the transfer allows the move. These
-checks preserve normal C++ destruction. The analysis covers whole local owners and recognized
-borrow origins. Moves of individual fields, general alias analysis, exclusive borrows, and
-arbitrary escapes through wrappers or callbacks are outside this scope.
+checks preserve normal C++ destruction. The analysis covers local owners, recognized subobjects,
+and borrow origins with resolvable access paths.
 
 Bounds checks are the responsibility of the container. Raw indirect function calls require an
 unsafe block, and unsafe destructors are rejected. System-header and imported implementation

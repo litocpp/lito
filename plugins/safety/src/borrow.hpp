@@ -1,6 +1,7 @@
 #pragma once
 
 #include "effects.hpp"
+#include "place.hpp"
 
 namespace safety_plugin
 {
@@ -21,7 +22,18 @@ enum class SafetyProblem {
     MoveWithBorrow,
     ConsumeContract,
     PreserveOwnerContract,
+    ObjectLifetime,
+    ObjectStorage,
+    Launder,
+    InactivePayload,
+    BorrowConflict,
+    ExclusiveBorrowCopy,
+    MovedBorrow,
+    BorrowPermissionContract,
 };
+
+using SafetyDiagnostic =
+    llvm::function_ref<void(SafetyProblem, clang::SourceLocation, clang::SourceLocation)>;
 
 auto is_borrowed(clang::QualType type) -> bool;
 
@@ -35,7 +47,8 @@ auto check_function_effects(
     bool creates_borrow,
     bool uses_owner,
     const EffectIndex& effects,
-    llvm::function_ref<void(SafetyProblem, clang::SourceLocation, clang::SourceLocation)> diagnose)
+    const clang::Sema& sema,
+    SafetyDiagnostic diagnose)
     -> void;
 
 } // namespace safety_plugin

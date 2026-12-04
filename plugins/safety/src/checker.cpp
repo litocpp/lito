@@ -12,6 +12,8 @@ module;
 #include <clang/AST/TypeLoc.h>
 #include <clang/Basic/DiagnosticFrontend.h>
 #include <clang/Frontend/CompilerInstance.h>
+#include <clang/Sema/Sema.h>
+#include <llvm/ADT/SmallVector.h>
 #include <llvm/ADT/STLFunctionalExtras.h>
 
 module safety;
@@ -20,6 +22,7 @@ import std;
 
 #include "borrow.hpp"
 #include "checker.hpp"
+#include "loans.hpp"
 
 namespace safety_plugin
 {
@@ -51,6 +54,14 @@ enum class Operation : unsigned
     ConsumeContract,
     PreserveOwnerContract,
     OwnerDeclaration,
+    ObjectLifetime,
+    ObjectStorage,
+    Launder,
+    InactivePayload,
+    BorrowConflict,
+    ExclusiveBorrowCopy,
+    MovedBorrow,
+    BorrowPermissionContract,
     Dereference,
     Arrow,
     Subscript,
@@ -157,6 +168,14 @@ class Checker : public clang::RecursiveASTVisitor<Checker> {
                     compiler_.getDiagnostics().getCustomDiagID(clang::DiagnosticsEngine::Note,
                                                                "first declaration is here"));
         });
+        validate_loan_contract(function, [&](auto location, auto message, auto original) {
+            if (report(location, Operation::BorrowPermissionContract, message) &&
+                original.isValid())
+                compiler_.getDiagnostics().Report(
+                    original,
+                    compiler_.getDiagnostics().getCustomDiagID(clang::DiagnosticsEngine::Note,
+                                                               "first declaration is here"));
+        });
         if (function.isDependentContext() || function.getDescribedFunctionTemplate() != nullptr ||
             ! function.isThisDeclarationADefinition() ||
             ! functions_.insert(function.getCanonicalDecl()).second)
@@ -186,9 +205,50 @@ class Checker : public clang::RecursiveASTVisitor<Checker> {
             entry.creates_borrow,
             entry.uses_owner,
             index,
+            compiler_.getSema(),
             [&](SafetyProblem problem, auto location, auto related) {
-                auto& diagnostics = compiler_.getDiagnostics();
+                auto&      diagnostics        = compiler_.getDiagnostics();
+                const auto report_with_origin = [&](Operation operation, llvm::StringRef message) {
+                    if (report(location, operation, message) && related.isValid())
+                        diagnostics.Report(
+                            related,
+                            diagnostics.getCustomDiagID(clang::DiagnosticsEngine::Note,
+                                                        "related operation is here"));
+                };
                 switch (problem) {
+                case SafetyProblem::ObjectLifetime:
+                    report_with_origin(Operation::ObjectLifetime,
+                                       "safety: access outside the lifetime of an object");
+                    break;
+                case SafetyProblem::ObjectStorage:
+                    report_with_origin(Operation::ObjectStorage,
+                                       "safety: storage does not fit the object");
+                    break;
+                case SafetyProblem::Launder:
+                    report_with_origin(
+                        Operation::Launder,
+                        "safety: launder requires a live object of the requested type");
+                    break;
+                case SafetyProblem::InactivePayload:
+                    report_with_origin(Operation::InactivePayload,
+                                       "safety: access to a possibly inactive payload");
+                    break;
+                case SafetyProblem::BorrowConflict:
+                    report_with_origin(Operation::BorrowConflict,
+                                       "safety: access conflicts with a live borrow");
+                    break;
+                case SafetyProblem::ExclusiveBorrowCopy:
+                    report_with_origin(Operation::ExclusiveBorrowCopy,
+                                       "safety: cannot copy an exclusive borrow");
+                    break;
+                case SafetyProblem::MovedBorrow:
+                    report_with_origin(Operation::MovedBorrow, "safety: use of a moved borrow");
+                    break;
+                case SafetyProblem::BorrowPermissionContract:
+                    report_with_origin(
+                        Operation::BorrowPermissionContract,
+                        "safety: borrowed result does not satisfy its permission contract");
+                    break;
                 case SafetyProblem::InvalidatedBorrow:
                     if (report(location,
                                Operation::InvalidatedBorrow,

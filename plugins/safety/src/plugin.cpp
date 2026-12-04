@@ -8,6 +8,7 @@ module;
 #include <clang/Basic/DiagnosticFrontend.h>
 #include <clang/Frontend/CompilerInstance.h>
 #include <clang/Frontend/FrontendPluginRegistry.h>
+#include <clang/Lex/Lexer.h>
 #include <clang/Sema/ParsedAttr.h>
 #include <clang/Sema/Sema.h>
 #include <llvm/ADT/STLFunctionalExtras.h>
@@ -18,6 +19,7 @@ import std;
 
 #include "borrow.hpp"
 #include "checker.hpp"
+#include "loans.hpp"
 
 namespace safety_plugin
 {
@@ -87,6 +89,67 @@ enum class Marker
     Owner,
     Consumes,
     PreservesOwner
+};
+
+class BorrowAttribute final : public clang::ParsedAttrInfo {
+    static auto permission(clang::Sema& sema, const clang::ParsedAttr& attribute) -> const char* {
+        const auto& sources  = sema.getSourceManager();
+        const auto& language = sema.getLangOpts();
+        auto        location = clang::Lexer::getLocForEndOfToken(
+            sources.getSpellingLoc(attribute.getRange().getEnd()), 0, sources, language);
+        auto       token = clang::Token {};
+        const auto next  = [&]() {
+            do {
+                if (location.isInvalid() ||
+                    clang::Lexer::getRawToken(location, token, sources, language, true))
+                    return false;
+                location =
+                    clang::Lexer::getLocForEndOfToken(token.getLocation(), 0, sources, language);
+            } while (token.is(clang::tok::comment));
+            return true;
+        };
+        // Clang preserves plugin attributes' argument tokens in the source range.
+        if (! next() || ! token.is(clang::tok::l_paren) || ! next() ||
+            ! token.is(clang::tok::raw_identifier))
+            return nullptr;
+        const auto name = token.getRawIdentifier();
+        if (! next() || ! token.is(clang::tok::r_paren)) return nullptr;
+        if (name == "shared") return shared_loan_annotation;
+        if (name == "exclusive") return exclusive_loan_annotation;
+        return nullptr;
+    }
+
+public:
+    BorrowAttribute() {
+        static constexpr Spelling spellings[] = { { clang::ParsedAttr::AS_CXX11,
+                                                    "safety::borrow" } };
+        Spellings                             = spellings;
+    }
+
+    auto diagAppertainsToDecl(clang::Sema&             sema,
+                              const clang::ParsedAttr& attribute,
+                              const clang::Decl*       declaration) const -> bool override {
+        if (llvm::isa<clang::FunctionDecl>(declaration) &&
+            ! llvm::isa<clang::CXXConstructorDecl, clang::CXXDestructorDecl>(declaration))
+            return true;
+        attribute_diagnostic(
+            sema, attribute.getLoc(), "'safety::borrow' applies to functions returning a view");
+        return false;
+    }
+
+    auto handleDeclAttribute(clang::Sema&             sema,
+                             clang::Decl*             declaration,
+                             const clang::ParsedAttr& attribute) const -> AttrHandling override {
+        const auto* annotation = permission(sema, attribute);
+        if (annotation == nullptr) {
+            attribute_diagnostic(
+                sema, attribute.getLoc(), "'safety::borrow' requires shared or exclusive");
+            return AttributeNotApplied;
+        }
+        declaration->addAttr(clang::AnnotateAttr::Create(
+            sema.Context, annotation, nullptr, 0, attribute.getRange()));
+        return AttributeApplied;
+    }
 };
 
 template<Marker Kind>
@@ -234,5 +297,7 @@ static clang::ParsedAttrInfoRegistry::Add<
 static clang::ParsedAttrInfoRegistry::Add<
     safety_plugin::MarkerAttribute<safety_plugin::Marker::PreservesOwner>>
     preserves_owner_attribute("safety::preserves_owner", "marks a non-consuming rvalue input");
+static clang::ParsedAttrInfoRegistry::Add<safety_plugin::BorrowAttribute>
+    borrow_attribute("safety::borrow", "declares the borrowing permission of a returned view");
 static clang::FrontendPluginRegistry::Add<safety_plugin::Plugin>
     safety_plugin_registration("safety", "checks explicit unsafe operations");
