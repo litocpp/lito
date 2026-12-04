@@ -1,30 +1,15 @@
-module;
-
-#include <clang/AST/Attr.h>
-#include <clang/AST/DeclCXX.h>
-#include <clang/AST/ExprCXX.h>
-#include <clang/AST/ParentMapContext.h>
-#include <clang/AST/StmtCXX.h>
-#include <clang/Analysis/Analyses/LifetimeSafety/LifetimeAnnotations.h>
-#include <clang/Analysis/CFG.h>
-#include <clang/Basic/FileManager.h>
-#include <clang/Basic/SourceManager.h>
-#include <clang/Index/USRGeneration.h>
-#include <clang/Sema/Sema.h>
-#include <llvm/ADT/SmallBitVector.h>
-#include <llvm/ADT/SmallVector.h>
-#include <llvm/ADT/STLFunctionalExtras.h>
-
 module safety;
 
 import std;
-
-#include "borrow.hpp"
-#include "coroutine_frame.hpp"
-#include "coroutine_task.hpp"
-#include "loans.hpp"
-#include "object_lifetime.hpp"
-#include "type_state.hpp"
+import safety.ffi.clang;
+import :borrow;
+import :coroutine_frame;
+import :coroutine_task;
+import :effects;
+import :loans;
+import :object_lifetime;
+import :place;
+import :type_state;
 
 namespace safety_plugin
 {

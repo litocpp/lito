@@ -1,17 +1,10 @@
-module;
-
-#include <clang/AST/ASTContext.h>
-#include <clang/AST/DeclCXX.h>
-#include <clang/AST/ExprCXX.h>
-#include <clang/Analysis/CFG.h>
-#include <clang/Sema/Sema.h>
-#include <llvm/ADT/SmallVector.h>
-
 module safety;
 
 import std;
-
-#include "coroutine_frame.hpp"
+import safety.ffi.clang;
+import :borrow;
+import :coroutine_frame;
+import :place;
 
 namespace safety_plugin
 {

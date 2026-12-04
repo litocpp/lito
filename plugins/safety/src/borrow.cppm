@@ -1,7 +1,7 @@
-#pragma once
+module safety:borrow;
 
-#include "effects.hpp"
-#include "place.hpp"
+import safety.ffi.clang;
+import :effects;
 
 namespace safety_plugin
 {

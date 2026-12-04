@@ -1,8 +1,10 @@
-#pragma once
+module safety:object_lifetime;
 
-#include "borrow.hpp"
-#include "effects.hpp"
-#include "place.hpp"
+import std;
+import safety.ffi.clang;
+import :borrow;
+import :effects;
+import :place;
 
 namespace safety_plugin
 {

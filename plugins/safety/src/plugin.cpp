@@ -1,25 +1,10 @@
-module;
-
-#include <clang/AST/ASTConsumer.h>
-#include <clang/AST/Attr.h>
-#include <clang/AST/Decl.h>
-#include <clang/AST/DeclCXX.h>
-#include <clang/AST/Stmt.h>
-#include <clang/Basic/DiagnosticFrontend.h>
-#include <clang/Frontend/CompilerInstance.h>
-#include <clang/Frontend/FrontendPluginRegistry.h>
-#include <clang/Lex/Lexer.h>
-#include <clang/Sema/ParsedAttr.h>
-#include <clang/Sema/Sema.h>
-#include <llvm/ADT/STLFunctionalExtras.h>
-
 module safety;
 
 import std;
-
-#include "borrow.hpp"
-#include "checker.hpp"
-#include "loans.hpp"
+import safety.ffi.clang;
+import :borrow;
+import :checker;
+import :loans;
 
 namespace safety_plugin
 {

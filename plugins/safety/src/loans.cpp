@@ -1,17 +1,10 @@
-module;
-
-#include <clang/AST/Attr.h>
-#include <clang/AST/DeclCXX.h>
-#include <clang/AST/ExprCXX.h>
-#include <clang/Analysis/Analyses/LifetimeSafety/LifetimeAnnotations.h>
-#include <llvm/ADT/SmallVector.h>
-#include <llvm/ADT/STLFunctionalExtras.h>
-
 module safety;
 
 import std;
-
-#include "loans.hpp"
+import safety.ffi.clang;
+import :borrow;
+import :loans;
+import :place;
 
 namespace safety_plugin
 {

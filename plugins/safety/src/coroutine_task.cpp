@@ -1,17 +1,9 @@
-module;
-
-#include <clang/AST/DeclCXX.h>
-#include <clang/AST/DeclTemplate.h>
-#include <clang/AST/ExprCXX.h>
-#include <clang/Basic/Module.h>
-#include <llvm/ADT/SmallVector.h>
-#include <llvm/ADT/STLFunctionalExtras.h>
-
 module safety;
 
 import std;
-
-#include "coroutine_task.hpp"
+import safety.ffi.clang;
+import :coroutine_task;
+import :place;
 
 namespace safety_plugin
 {

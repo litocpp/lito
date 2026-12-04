@@ -1,9 +1,19 @@
-#pragma once
+module safety:place;
+
+import std;
+import safety.ffi.clang;
 
 namespace safety_plugin
 {
 
-struct RelativePlace;
+// -1 denotes the implicit receiver. Remaining roots are parameter indices.
+struct RelativePlace {
+    int                      root {};
+    std::vector<std::string> path;
+
+    auto operator<=>(const RelativePlace&) const = default;
+};
+
 using Origin = const clang::ValueDecl*;
 
 struct Projection {

@@ -1,20 +1,9 @@
-module;
-
-#include <clang/AST/Decl.h>
-#include <clang/AST/ASTContext.h>
-#include <clang/Basic/Module.h>
-#include <clang/Basic/SourceManager.h>
-#include <clang/Index/USRGeneration.h>
-#include <llvm/ADT/SmallString.h>
-#include <llvm/Support/JSON.h>
-#include <llvm/Support/MemoryBuffer.h>
-#include <llvm/Support/raw_ostream.h>
-
 module safety;
 
 import std;
-
-#include "effects.hpp"
+import safety.ffi.clang;
+import :effects;
+import :place;
 
 namespace safety_plugin
 {

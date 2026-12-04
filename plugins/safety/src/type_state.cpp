@@ -1,20 +1,10 @@
-module;
-
-#include <clang/AST/ASTContext.h>
-#include <clang/AST/Attr.h>
-#include <clang/AST/DeclCXX.h>
-#include <clang/AST/DeclTemplate.h>
-#include <clang/AST/ExprCXX.h>
-#include <clang/Analysis/CFG.h>
-#include <clang/Basic/Module.h>
-#include <clang/Sema/Sema.h>
-#include <llvm/ADT/SmallVector.h>
-
 module safety;
 
 import std;
-
-#include "type_state.hpp"
+import safety.ffi.clang;
+import :borrow;
+import :place;
+import :type_state;
 
 namespace safety_plugin
 {

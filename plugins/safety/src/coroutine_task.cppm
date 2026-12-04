@@ -1,6 +1,7 @@
-#pragma once
+module safety:coroutine_task;
 
-#include "place.hpp"
+import safety.ffi.clang;
+import :place;
 
 namespace safety_plugin
 {

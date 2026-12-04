@@ -1,7 +1,9 @@
-#pragma once
+module safety:type_state;
 
-#include "borrow.hpp"
-#include "place.hpp"
+import std;
+import safety.ffi.clang;
+import :borrow;
+import :place;
 
 namespace safety_plugin
 {
@@ -56,7 +58,10 @@ class TypeState {
                       InvalidatePlace,
                       CheckPlaceWrite,
                       SafetyDiagnostic) -> bool;
-    auto vector_call(const clang::FunctionDecl&, const clang::Stmt&, const Call&, InvalidatePlace,
+    auto vector_call(const clang::FunctionDecl&,
+                     const clang::Stmt&,
+                     const Call&,
+                     InvalidatePlace,
                      CheckPlaceWrite) -> bool;
 
 public:

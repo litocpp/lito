@@ -1,22 +1,11 @@
-module;
-
-#include <clang/AST/ASTContext.h>
-#include <clang/AST/Attr.h>
-#include <clang/AST/DeclCXX.h>
-#include <clang/AST/DeclTemplate.h>
-#include <clang/AST/ExprCXX.h>
-#include <clang/AST/ParentMapContext.h>
-#include <clang/Analysis/CFG.h>
-#include <clang/Basic/Module.h>
-#include <clang/Index/USRGeneration.h>
-#include <llvm/ADT/SmallString.h>
-#include <llvm/ADT/SmallVector.h>
-
 module safety;
 
 import std;
-
-#include "object_lifetime.hpp"
+import safety.ffi.clang;
+import :borrow;
+import :effects;
+import :object_lifetime;
+import :place;
 
 namespace safety_plugin
 {

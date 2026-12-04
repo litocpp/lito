@@ -1,6 +1,9 @@
-#pragma once
+module safety:loans;
 
-#include "borrow.hpp"
+import std;
+import safety.ffi.clang;
+import :borrow;
+import :place;
 
 namespace safety_plugin
 {

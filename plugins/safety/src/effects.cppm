@@ -1,15 +1,11 @@
-#pragma once
+module safety:effects;
+
+import std;
+import safety.ffi.clang;
+import :place;
 
 namespace safety_plugin
 {
-
-// -1 denotes the implicit receiver. Remaining roots are parameter indices.
-struct RelativePlace {
-    int                      root {};
-    std::vector<std::string> path;
-
-    auto operator<=>(const RelativePlace&) const = default;
-};
 
 using Invalidations = std::set<RelativePlace>;
 
@@ -128,7 +124,6 @@ struct EffectIndex {
     std::map<std::string, AliasEffects>  aliases;
 };
 
-struct Call;
 auto effect_symbol(const clang::FunctionDecl&) -> std::string;
 auto summary_call(const clang::FunctionDecl&, const Call&) -> EffectCall;
 auto infer_effects(const EffectRecipes&) -> EffectIndex;

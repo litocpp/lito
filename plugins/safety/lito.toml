@@ -8,6 +8,16 @@ standard = "c++23"
 module = "safety"
 sources = [
     "src/lib.cppm",
+    "src/ffi/clang.cppm",
+    "src/borrow.cppm",
+    "src/checker.cppm",
+    "src/coroutine_frame.cppm",
+    "src/coroutine_task.cppm",
+    "src/effects.cppm",
+    "src/loans.cppm",
+    "src/object_lifetime.cppm",
+    "src/place.cppm",
+    "src/type_state.cppm",
     "src/plugin.cpp",
     "src/checker.cpp",
     "src/borrow.cpp",
