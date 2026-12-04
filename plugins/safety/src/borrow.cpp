@@ -6,6 +6,7 @@ module;
 #include <clang/Analysis/Analyses/LifetimeSafety/LifetimeAnnotations.h>
 #include <clang/Analysis/CFG.h>
 #include <llvm/ADT/SmallBitVector.h>
+#include <llvm/ADT/SmallVector.h>
 #include <llvm/ADT/STLFunctionalExtras.h>
 
 module safety;
@@ -119,24 +120,56 @@ auto local_variable(const clang::Expr* expression) -> const clang::VarDecl* {
 
 using Origin = const clang::ValueDecl*;
 
-auto storage_origin(const clang::FunctionDecl& function, const clang::Expr* expression) -> Origin {
-    if (expression == nullptr) return nullptr;
-    expression = expression->IgnoreParenImpCasts();
-    if (llvm::isa<clang::CXXThisExpr>(expression)) return &function;
-    if (const auto* member = llvm::dyn_cast<clang::MemberExpr>(expression))
-        return storage_origin(function, member->getBase());
-    if (const auto* unary = llvm::dyn_cast<clang::UnaryOperator>(expression);
-        unary != nullptr &&
-        (unary->getOpcode() == clang::UO_AddrOf || unary->getOpcode() == clang::UO_Deref))
-        return storage_origin(function, unary->getSubExpr());
-    const auto* variable = local_variable(expression);
-    if (variable == nullptr || llvm::isa<clang::ParmVarDecl>(variable)) return variable;
-    const auto type = variable->getType();
-    if (type->isReferenceType() || (type->isPointerType() && type.isConstQualified())) {
-        if (local_variable(variable->getInit()) == variable) return nullptr;
-        return storage_origin(function, variable->getInit());
+struct Projection {
+    const clang::FieldDecl*      field {};
+    std::optional<std::uint64_t> index;
+
+    auto operator==(const Projection&) const -> bool = default;
+
+    auto is_unknown_index() const -> bool { return field == nullptr && ! index; }
+};
+
+struct Place {
+    Origin                           root {};
+    llvm::SmallVector<Projection, 2> path;
+    bool                             indirect {};
+
+    explicit operator bool() const { return root != nullptr; }
+    auto     operator==(const Place&) const -> bool = default;
+};
+
+enum class Overlap
+{
+    Disjoint,
+    Possible,
+    Definite
+};
+
+auto overlap(const Place& first, const Place& second) -> Overlap {
+    if (first.root != second.root) return Overlap::Disjoint;
+    if (first.indirect || second.indirect) return Overlap::Possible;
+    auto result = Overlap::Definite;
+    for (const auto& [a, b] : llvm::zip(first.path, second.path)) {
+        if (a.is_unknown_index() || b.is_unknown_index()) {
+            result = Overlap::Possible;
+        } else if (a != b) {
+            if (a.field != nullptr && b.field != nullptr &&
+                (a.field->getParent() != b.field->getParent() || a.field->getParent()->isUnion() ||
+                 a.field->hasAttr<clang::NoUniqueAddressAttr>() ||
+                 b.field->hasAttr<clang::NoUniqueAddressAttr>()))
+                return Overlap::Possible;
+            return Overlap::Disjoint;
+        }
     }
-    return type->isPointerType() ? nullptr : variable;
+    return result;
+}
+
+auto covers(const Place& target, const Place& previous) -> bool {
+    return target.root == previous.root && ! target.indirect && ! previous.indirect &&
+           target.path.size() <= previous.path.size() &&
+           std::ranges::none_of(target.path, &Projection::is_unknown_index) &&
+           std::ranges::equal(target.path,
+                              llvm::ArrayRef(previous.path).take_front(target.path.size()));
 }
 
 struct Call {
@@ -216,10 +249,83 @@ auto owner_operand(const clang::Expr* expression) -> const clang::Expr* {
     return expression;
 }
 
-auto call_storage_origin(const clang::FunctionDecl& function, const clang::Expr* expression)
-    -> Origin {
+auto projection_base(const clang::Expr& expression) -> const clang::Expr* {
+    if (const auto* member = llvm::dyn_cast<clang::MemberExpr>(&expression)) {
+        const auto* field = llvm::dyn_cast<clang::FieldDecl>(member->getMemberDecl());
+        if (field != nullptr && ! field->getType()->isReferenceType() &&
+            (! member->isArrow() ||
+             llvm::isa<clang::CXXThisExpr>(member->getBase()->IgnoreParenImpCasts())))
+            return member->getBase();
+    }
+    if (const auto* subscript = llvm::dyn_cast<clang::ArraySubscriptExpr>(&expression);
+        subscript != nullptr &&
+        subscript->getBase()->IgnoreParenImpCasts()->getType()->isArrayType())
+        return subscript->getBase();
+    return nullptr;
+}
+
+enum class PlaceKind
+{
+    Owner,
+    Storage
+};
+
+auto resolve_place(const clang::FunctionDecl&            function,
+                   const clang::Expr*                    expression,
+                   PlaceKind                             kind,
+                   llvm::ArrayRef<const clang::VarDecl*> aliases = {}) -> Place {
     const auto* operand = owner_operand(expression);
-    return storage_origin(function, operand == nullptr ? expression : operand);
+    if (operand != nullptr) expression = operand;
+    if (expression == nullptr) return {};
+    expression = expression->IgnoreParenImpCasts();
+    if (llvm::isa<clang::CXXThisExpr>(expression)) return { &function, {} };
+    if (const auto* base = projection_base(*expression)) {
+        auto place = resolve_place(function, base, kind, aliases);
+        if (! place || place.indirect) return place;
+        if (kind == PlaceKind::Storage && expression->getType()->isPointerType())
+            return { place.root, {}, true };
+        if (const auto* member = llvm::dyn_cast<clang::MemberExpr>(expression)) {
+            place.path.push_back(
+                { .field = llvm::cast<clang::FieldDecl>(member->getMemberDecl()) });
+        } else {
+            const auto* index      = llvm::cast<clang::ArraySubscriptExpr>(expression)->getIdx();
+            auto        value      = index->getIntegerConstantExpr(function.getASTContext());
+            auto        projection = Projection {};
+            if (value && ! value->isNegative() && value->getActiveBits() <= 64)
+                projection.index = value->getZExtValue();
+            place.path.push_back(projection);
+        }
+        return place;
+    }
+    if (const auto* member = llvm::dyn_cast<clang::MemberExpr>(expression)) {
+        if (kind != PlaceKind::Storage || ! llvm::isa<clang::FieldDecl>(member->getMemberDecl()))
+            return {};
+        auto place = resolve_place(function, member->getBase(), kind, aliases);
+        // Indirect accesses can alias other fields of the same root.
+        return { place.root, {}, true };
+    }
+    if (const auto* unary = llvm::dyn_cast<clang::UnaryOperator>(expression)) {
+        const auto* subexpression = unary->getSubExpr()->IgnoreParenImpCasts();
+        if (unary->getOpcode() == clang::UO_AddrOf && kind == PlaceKind::Storage)
+            return resolve_place(function, subexpression, kind, aliases);
+        if (unary->getOpcode() == clang::UO_Deref &&
+            (kind == PlaceKind::Storage || llvm::isa<clang::CXXThisExpr>(subexpression)))
+            return resolve_place(function, subexpression, kind, aliases);
+    }
+    const auto* variable = local_variable(expression);
+    if (variable == nullptr ||
+        (kind == PlaceKind::Owner && variable->getDeclContext() != &function))
+        return {};
+    if (llvm::isa<clang::ParmVarDecl>(variable)) return { variable, {} };
+    const auto type = variable->getType();
+    if (type->isReferenceType() ||
+        (kind == PlaceKind::Storage && type->isPointerType() && type.isConstQualified())) {
+        if (llvm::is_contained(aliases, variable)) return {};
+        llvm::SmallVector<const clang::VarDecl*, 4> path(aliases.begin(), aliases.end());
+        path.push_back(variable);
+        return resolve_place(function, variable->getInit(), kind, path);
+    }
+    return type->isPointerType() ? Place {} : Place { variable, {} };
 }
 
 auto assignment_operands(const Call& call) -> std::pair<const clang::Expr*, const clang::Expr*> {
@@ -233,14 +339,14 @@ auto assignment_operands(const Call& call) -> std::pair<const clang::Expr*, cons
 }
 
 struct MovedOwner {
-    Origin                owner;
+    Place                 owner;
     clang::SourceLocation location;
     bool                  possible {};
 };
 
 using OwnerState = std::vector<MovedOwner>;
 
-auto moved_owner(OwnerState& state, Origin owner) {
+auto moved_owner(OwnerState& state, const Place& owner) {
     return std::ranges::find(state, owner, &MovedOwner::owner);
 }
 
@@ -264,7 +370,7 @@ auto merge_owners(OwnerState& state, const OwnerState& incoming) -> bool {
 
 struct Borrow {
     const clang::VarDecl* view;
-    Origin                owner;
+    Place                 owner;
     clang::SourceLocation invalidation;
     bool                  diagnosed_at_move {};
 };
@@ -276,6 +382,36 @@ struct FunctionState {
     BorrowState borrows;
     OwnerState  owners;
 };
+
+struct Access {
+    Place                 owner;
+    const clang::VarDecl* view;
+    clang::SourceLocation location;
+};
+
+struct Bind {
+    const clang::VarDecl* variable;
+    const clang::Expr*    expression;
+};
+
+struct Invocation {
+    const clang::Stmt* statement;
+    Call               call;
+};
+
+struct LifetimeEnd {
+    const clang::VarDecl* variable;
+    clang::SourceLocation location;
+};
+
+struct Invalidation {
+    Place                 place;
+    clang::SourceLocation location;
+};
+
+using Event =
+    std::variant<Access, Bind, Invocation, LifetimeEnd, Invalidation, const clang::ReturnStmt*>;
+using BlockEvents = std::vector<std::vector<Event>>;
 
 auto merge_borrows(BorrowState& state, const BorrowState& incoming) -> bool {
     const auto size = state.size();
@@ -347,16 +483,16 @@ class FunctionAnalysis {
                     merge_borrows(result, nested);
                     return;
                 }
-                const auto* origin = call_storage_origin(function_, source);
-                if (origin == nullptr) return;
+                auto origin = resolve_place(function_, source, PlaceKind::Storage);
+                if (! origin) return;
                 const auto size = result.size();
                 for (const auto& borrow : state)
-                    if (borrow.view == origin)
+                    if (borrow.view == origin.root)
                         result.push_back({ binding,
                                            borrow.owner,
                                            borrow.invalidation,
                                            borrow.diagnosed_at_move });
-                if (result.size() == size) result.push_back({ binding, origin, {} });
+                if (result.size() == size) result.push_back({ binding, std::move(origin), {} });
             };
             const auto& summary = effects(*call.function);
             if (summary.borrows_receiver) add(call.receiver);
@@ -370,7 +506,6 @@ class FunctionAnalysis {
 
     auto bind(BorrowState& state, const clang::VarDecl& variable, const clang::Expr* expression)
         -> void {
-        if (! variable.hasLocalStorage() || ! is_borrowed(variable.getType())) return;
         auto binding = origins(state, expression, &variable);
         std::erase_if(state, [&](const Borrow& borrow) {
             return borrow.view == &variable;
@@ -379,14 +514,15 @@ class FunctionAnalysis {
     }
 
     auto invalidate(BorrowState&          state,
-                    Origin                origin,
+                    const Place&          origin,
                     clang::SourceLocation location,
                     const LiveViews*      live = nullptr) -> void {
-        if (origin == nullptr) return;
-        if (stable_.contains(origin))
-            diagnose(SafetyProblem::BorrowContract, location, origin->getLocation());
+        if (! origin) return;
+        if (stable_.contains(origin.root))
+            diagnose(SafetyProblem::BorrowContract, location, origin.root->getLocation());
         for (auto& borrow : state) {
-            if (borrow.owner == origin && borrow.invalidation.isInvalid()) {
+            if (borrow.invalidation.isInvalid() &&
+                overlap(borrow.owner, origin) != Overlap::Disjoint) {
                 borrow.invalidation = location;
                 if (live != nullptr && live->contains(borrow.view)) {
                     borrow.diagnosed_at_move = true;
@@ -401,8 +537,9 @@ class FunctionAnalysis {
         const auto& summary = effects(*call.function);
         if (const auto* method = llvm::dyn_cast<clang::CXXMethodDecl>(call.function);
             call.receiver != nullptr && ! method->isConst() && ! summary.stable_receiver)
-            invalidate(
-                state, call_storage_origin(function_, call.receiver), statement.getBeginLoc());
+            invalidate(state,
+                       resolve_place(function_, call.receiver, PlaceKind::Storage),
+                       statement.getBeginLoc());
 
         for (unsigned i = 0;
              i < std::min<std::size_t>(call.arguments.size(), call.function->getNumParams());
@@ -410,40 +547,35 @@ class FunctionAnalysis {
             auto target = call.function->getParamDecl(i)->getType()->getPointeeType();
             if (! target.isNull() && ! target.isConstQualified() && ! summary.stable_parameters[i])
                 invalidate(state,
-                           call_storage_origin(function_, call.arguments[i]),
+                           resolve_place(function_, call.arguments[i], PlaceKind::Storage),
                            statement.getBeginLoc());
         }
     }
 
-    auto owner_origin(const clang::Expr* expression) const -> Origin {
-        expression = owner_operand(expression);
-        if (expression == nullptr) return nullptr;
-        if (const auto* unary = llvm::dyn_cast<clang::UnaryOperator>(expression);
-            unary != nullptr && unary->getOpcode() == clang::UO_Deref &&
-            llvm::isa<clang::CXXThisExpr>(unary->getSubExpr()->IgnoreParenImpCasts()))
-            expression = unary->getSubExpr()->IgnoreParenImpCasts();
-        if (llvm::isa<clang::CXXThisExpr>(expression))
-            return consumed_on_return_.contains(&function_) || preserved_.contains(&function_)
-                       ? &function_
-                       : nullptr;
-        const auto* variable = local_variable(expression);
-        if (variable == nullptr || variable->getDeclContext() != &function_) return nullptr;
-        if (consumed_on_return_.contains(variable) || preserved_.contains(variable))
-            return variable;
-        const auto type = variable->getType();
-        if (! type->isReferenceType()) return is_owner(type) ? variable : nullptr;
-        const auto* initializer = owner_operand(variable->getInit());
-        return local_variable(initializer) == variable ? nullptr : owner_origin(initializer);
+    auto moving_place(const clang::Expr& expression) const -> Place {
+        auto place = resolve_place(function_, &expression, PlaceKind::Owner);
+        if (! place) return {};
+        const bool has_contract =
+            consumed_on_return_.contains(place.root) || preserved_.contains(place.root);
+        if (place.path.empty() && has_contract) return place;
+        if (place.root == &function_ && place.path.empty()) return {};
+        if (llvm::isa<clang::ParmVarDecl>(place.root) && place.root->getType()->isReferenceType() &&
+            ! has_contract)
+            return {};
+        return is_owner(expression.getType()) ? std::move(place) : Place {};
     }
 
-    auto move_owner(FunctionState& state, Origin owner, const clang::Stmt& statement, bool possible)
-        -> void {
-        if (owner == nullptr) return;
+    auto move_owner(FunctionState&     state,
+                    const Place&       owner,
+                    const clang::Stmt& statement,
+                    bool               possible) -> void {
+        if (! owner) return;
+        possible |= std::ranges::any_of(owner.path, &Projection::is_unknown_index);
         const auto location = statement.getBeginLoc();
         const auto entry    = moved_owner(state.owners, owner);
         if (entry != state.owners.end() && ! entry->possible) return;
-        if (preserved_.contains(owner))
-            diagnose(SafetyProblem::PreserveOwnerContract, location, owner->getLocation());
+        if (preserved_.contains(owner.root))
+            diagnose(SafetyProblem::PreserveOwnerContract, location, owner.root->getLocation());
         if (entry == state.owners.end())
             state.owners.push_back({ owner, location, possible });
         else if (! possible)
@@ -457,22 +589,26 @@ class FunctionAnalysis {
                    const clang::Expr* source,
                    const clang::Stmt& statement,
                    bool               possible,
-                   Origin             destination = nullptr) -> void {
+                   const Place&       destination = {}) -> void {
         source = owner_operand(source);
         if (source == nullptr) return;
         if (const auto* conditional = llvm::dyn_cast<clang::ConditionalOperator>(source);
             conditional != nullptr && conditional->isGLValue()) {
-            const auto* first = owner_origin(conditional->getTrueExpr());
-            if (first != nullptr && first == owner_origin(conditional->getFalseExpr())) {
-                if (first != destination) move_owner(state, first, statement, possible);
+            const auto* first_operand  = owner_operand(conditional->getTrueExpr());
+            const auto* second_operand = owner_operand(conditional->getFalseExpr());
+            const auto  first          = first_operand ? moving_place(*first_operand) : Place {};
+            if (first && second_operand && first == moving_place(*second_operand)) {
+                if (first != destination || overlap(first, destination) != Overlap::Definite)
+                    move_owner(state, first, statement, possible);
             } else {
                 move_from(state, conditional->getTrueExpr(), statement, true, destination);
                 move_from(state, conditional->getFalseExpr(), statement, true, destination);
             }
             return;
         }
-        const auto* origin = owner_origin(source);
-        if (origin != destination) move_owner(state, origin, statement, possible);
+        const auto origin = moving_place(*source);
+        if (origin != destination || overlap(origin, destination) != Overlap::Definite)
+            move_owner(state, origin, statement, possible);
     }
 
     auto apply_ownership(FunctionState& state, const clang::Stmt& statement, const Call& call)
@@ -502,13 +638,13 @@ class FunctionAnalysis {
         if (method != nullptr &&
             (method->isMoveAssignmentOperator() || method->isCopyAssignmentOperator())) {
             const auto [lhs, rhs] = assignment_operands(call);
-            const auto* target    = owner_origin(lhs);
+            const auto target     = resolve_place(function_, lhs, PlaceKind::Owner);
             if (method->isMoveAssignmentOperator() &&
                 is_owner(method->getFunctionObjectParameterType()))
                 move_from(state, rhs, statement, false, target);
-            if (target != nullptr)
+            if (target)
                 std::erase_if(state.owners, [&](const MovedOwner& moved) {
-                    return moved.owner == target;
+                    return covers(target, moved.owner);
                 });
             return;
         }
@@ -529,8 +665,7 @@ class FunctionAnalysis {
         }
     }
 
-    auto record_preserved_moves(const clang::Stmt& statement) -> void {
-        const auto call = call_from(statement);
+    auto record_preserved_moves(const Call& call) -> void {
         if (call.function == nullptr) return;
         const auto& summary = effects(*call.function);
         if (summary.preserves_receiver) collect_preserved_moves(call.receiver, preserved_moves_);
@@ -544,133 +679,176 @@ class FunctionAnalysis {
     }
 
     static auto assignment(const clang::Stmt& statement)
-        -> std::pair<const clang::DeclRefExpr*, const clang::Expr*> {
-        if (llvm::isa<clang::CallExpr>(statement)) {
-            const auto [lhs, rhs] = assignment_operands(call_from(statement));
-            return { local_reference(lhs), rhs };
-        }
+        -> std::pair<const clang::Expr*, const clang::Expr*> {
+        if (llvm::isa<clang::CallExpr>(statement)) return assignment_operands(call_from(statement));
         if (const auto* binary = llvm::dyn_cast<clang::BinaryOperator>(&statement);
             binary != nullptr && binary->getOpcode() == clang::BO_Assign)
-            return { local_reference(binary->getLHS()), binary->getRHS() };
+            return { binary->getLHS(), binary->getRHS() };
         return {};
     }
 
-    static auto write_only_assignment(const clang::Stmt&        statement,
-                                      const clang::DeclRefExpr& target) -> bool {
-        if (! is_owner(target.getType())) return true;
+    static auto write_only_assignment(const clang::Stmt& statement, const clang::Expr& target)
+        -> bool {
+        if (llvm::isa<clang::BinaryOperator>(statement)) return true;
+        if (is_borrowed(target.getType()) && ! is_owner(target.getType())) return true;
         const auto* method =
             llvm::dyn_cast_or_null<clang::CXXMethodDecl>(call_from(statement).function);
         return method != nullptr &&
                (method->isCopyAssignmentOperator() || method->isMoveAssignmentOperator());
     }
 
-    auto check_use(FunctionState& state, Origin origin, clang::SourceLocation location) -> void {
-        if (origin == nullptr) return;
-        const auto moved = moved_owner(state.owners, origin);
-        if (moved != state.owners.end())
-            diagnose(moved->possible ? SafetyProblem::PossiblyMovedOwner
-                                     : SafetyProblem::MovedOwner,
-                     location,
-                     moved->location);
+    auto check_use(const OwnerState& state, const Place& place, clang::SourceLocation location)
+        -> void {
+        if (! place) return;
+        clang::SourceLocation possible;
+        for (const auto& moved : state) {
+            const auto relation = overlap(moved.owner, place);
+            if (relation == Overlap::Disjoint) continue;
+            if (relation == Overlap::Definite && ! moved.possible) {
+                diagnose(SafetyProblem::MovedOwner, location, moved.location);
+                return;
+            }
+            if (possible.isInvalid()) possible = moved.location;
+        }
+        if (possible.isValid()) diagnose(SafetyProblem::PossiblyMovedOwner, location, possible);
     }
 
     auto check_return(FunctionState& state, clang::SourceLocation location) -> void {
         for (auto owner : consumed_on_return_) {
-            const auto moved = moved_owner(state.owners, owner);
+            const auto moved = moved_owner(state.owners, Place { owner, {} });
             if (moved == state.owners.end() || moved->possible)
                 diagnose(SafetyProblem::ConsumeContract, location, owner->getLocation());
         }
     }
 
-    auto transfer(FunctionState&                                       state,
-                  const clang::CFGElement&                             element,
-                  const std::unordered_set<const clang::DeclRefExpr*>& writes,
-                  bool                                                 uses_owner) -> void {
-        if (const auto end = element.getAs<clang::CFGLifetimeEnds>()) {
-            const auto* variable = end->getVarDecl();
-            if (! variable->getType()->isReferenceType() &&
-                ! variable->getType()->isPointerType() && ! borrows_from_caller(*variable)) {
-                const auto* trigger = end->getTriggerStmt();
-                auto location = trigger == nullptr ? variable->getLocation() : trigger->getEndLoc();
-                invalidate(state.borrows, variable, location);
+    auto build_events(const clang::CFG& cfg, bool uses_owner) -> BlockEvents {
+        std::unordered_set<const clang::Expr*> non_reads;
+        for (const auto* block : cfg)
+            for (const auto& element : *block) {
+                const auto item = element.getAs<clang::CFGStmt>();
+                if (! item) continue;
+                const auto& statement = *item->getStmt();
+                if (const auto* expression = llvm::dyn_cast<clang::Expr>(&statement))
+                    if (const auto* base = projection_base(*expression))
+                        non_reads.insert(base->IgnoreParenImpCasts());
+                if (const auto* target = assignment(statement).first;
+                    target != nullptr && write_only_assignment(statement, *target))
+                    non_reads.insert(target->IgnoreParenImpCasts());
+                if (uses_owner) record_preserved_moves(call_from(statement));
             }
+
+        BlockEvents result(cfg.getNumBlockIDs());
+        for (const auto* block : cfg) {
+            auto& events      = result[block->getBlockID()];
+            auto  add_binding = [&](const clang::VarDecl* variable, const clang::Expr* value) {
+                if (variable != nullptr && variable->hasLocalStorage() &&
+                    is_borrowed(variable->getType()))
+                    events.emplace_back(Bind { variable, value });
+            };
+            for (const auto& element : *block) {
+                if (const auto end = element.getAs<clang::CFGLifetimeEnds>()) {
+                    const auto* variable = end->getVarDecl();
+                    const auto* trigger  = end->getTriggerStmt();
+                    events.emplace_back(LifetimeEnd { variable,
+                                                      trigger == nullptr ? variable->getLocation()
+                                                                         : trigger->getEndLoc() });
+                    continue;
+                }
+                const auto item = element.getAs<clang::CFGStmt>();
+                if (! item) continue;
+                const auto* statement = item->getStmt();
+                if (llvm::isa<clang::CallExpr, clang::CXXConstructExpr>(statement))
+                    events.emplace_back(Invocation { statement, call_from(*statement) });
+                if (const auto* declarations = llvm::dyn_cast<clang::DeclStmt>(statement)) {
+                    for (const auto* declaration : declarations->decls())
+                        if (const auto* variable = llvm::dyn_cast<clang::VarDecl>(declaration))
+                            add_binding(variable, variable->getInit());
+                } else if (auto [target, value] = assignment(*statement); target != nullptr) {
+                    add_binding(local_variable(target), value);
+                } else if (const auto* ret = llvm::dyn_cast<clang::ReturnStmt>(statement)) {
+                    events.emplace_back(ret);
+                } else if (const auto* deletion = llvm::dyn_cast<clang::CXXDeleteExpr>(statement)) {
+                    events.emplace_back(Invalidation {
+                        resolve_place(function_, deletion->getArgument(), PlaceKind::Storage),
+                        deletion->getBeginLoc() });
+                } else if (const auto* use = llvm::dyn_cast<clang::Expr>(statement);
+                           use != nullptr && ! non_reads.contains(use) &&
+                           (llvm::isa<clang::DeclRefExpr>(use) ||
+                            projection_base(*use) != nullptr)) {
+                    auto owner =
+                        uses_owner ? resolve_place(function_, use, PlaceKind::Owner) : Place {};
+                    const auto  storage = resolve_place(function_, use, PlaceKind::Storage);
+                    const auto* view    = llvm::dyn_cast_or_null<clang::VarDecl>(storage.root);
+                    if (view != nullptr && ! is_borrowed(view->getType())) view = nullptr;
+                    if (owner || view != nullptr)
+                        events.emplace_back(Access { std::move(owner), view, use->getExprLoc() });
+                }
+            }
+        }
+        return result;
+    }
+
+    auto transfer(FunctionState& state, const Event& event, bool uses_owner) -> void {
+        if (const auto* end = std::get_if<LifetimeEnd>(&event)) {
+            const auto* variable = end->variable;
+            if (! variable->getType()->isReferenceType() &&
+                ! variable->getType()->isPointerType() && ! borrows_from_caller(*variable))
+                invalidate(state.borrows, Place { variable, {} }, end->location);
             std::erase_if(state.borrows, [&](const Borrow& borrow) {
                 return borrow.view == variable;
             });
             if (! consumed_on_return_.contains(variable))
                 std::erase_if(state.owners, [&](const MovedOwner& moved) {
-                    return moved.owner == variable;
+                    return moved.owner.root == variable;
                 });
-            return;
-        }
-
-        const auto cfg_statement = element.getAs<clang::CFGStmt>();
-        if (! cfg_statement) return;
-        const auto& statement       = *cfg_statement->getStmt();
-        const auto* call_expression = llvm::dyn_cast<clang::CallExpr>(&statement);
-        if (call_expression != nullptr && value_category_cast(*call_expression)) {
-            if (uses_owner && explicit_move(*call_expression) &&
-                ! preserved_moves_.contains(call_expression))
-                move_from(state, call_expression->getArg(0), statement, false);
-            return;
-        }
-        const auto call = call_from(statement);
-        if (uses_owner) apply_ownership(state, statement, call);
-        apply_call(state.borrows, statement, call);
-
-        if (const auto* declarations = llvm::dyn_cast<clang::DeclStmt>(&statement)) {
-            for (const auto* declaration : declarations->decls())
-                if (const auto* variable = llvm::dyn_cast<clang::VarDecl>(declaration))
-                    bind(state.borrows, *variable, variable->getInit());
-        } else if (auto [target, value] = assignment(statement); target != nullptr) {
-            bind(state.borrows, *llvm::cast<clang::VarDecl>(target->getDecl()), value);
-        } else if (const auto* use = llvm::dyn_cast<clang::DeclRefExpr>(&statement);
-                   use != nullptr && ! writes.contains(use)) {
-            if (reporting_ && uses_owner) check_use(state, owner_origin(use), use->getLocation());
-            for (const auto& borrow : state.borrows)
-                if (borrow.view == use->getDecl() && borrow.invalidation.isValid() &&
-                    ! borrow.diagnosed_at_move) {
-                    diagnose(
-                        SafetyProblem::InvalidatedBorrow, use->getLocation(), borrow.invalidation);
-                    break;
-                }
-        } else if (const auto* ret = llvm::dyn_cast<clang::ReturnStmt>(&statement)) {
-            if (reporting_) check_return(state, ret->getReturnLoc());
-            if (ret->getRetValue() != nullptr && is_borrowed(ret->getRetValue()->getType()))
-                for (const auto& borrow : origins(state.borrows, ret->getRetValue()))
-                    if (const auto* owner = llvm::dyn_cast<clang::VarDecl>(borrow.owner);
+        } else if (const auto* invocation = std::get_if<Invocation>(&event)) {
+            const auto& statement = *invocation->statement;
+            if (const auto* call = llvm::dyn_cast<clang::CallExpr>(&statement);
+                call != nullptr && value_category_cast(*call)) {
+                if (uses_owner && explicit_move(*call) && ! preserved_moves_.contains(call))
+                    move_from(state, call->getArg(0), statement, false);
+                return;
+            }
+            if (uses_owner) apply_ownership(state, statement, invocation->call);
+            apply_call(state.borrows, statement, invocation->call);
+        } else if (const auto* binding = std::get_if<Bind>(&event)) {
+            bind(state.borrows, *binding->variable, binding->expression);
+        } else if (const auto* use = std::get_if<Access>(&event)) {
+            if (! reporting_) return;
+            check_use(state.owners, use->owner, use->location);
+            if (use->view != nullptr)
+                for (const auto& borrow : state.borrows)
+                    if (borrow.view == use->view && borrow.invalidation.isValid() &&
+                        ! borrow.diagnosed_at_move) {
+                        diagnose(
+                            SafetyProblem::InvalidatedBorrow, use->location, borrow.invalidation);
+                        break;
+                    }
+        } else if (const auto* returned = std::get_if<const clang::ReturnStmt*>(&event)) {
+            const auto& ret = **returned;
+            if (reporting_) check_return(state, ret.getReturnLoc());
+            if (ret.getRetValue() != nullptr && is_borrowed(ret.getRetValue()->getType()))
+                for (const auto& borrow : origins(state.borrows, ret.getRetValue()))
+                    if (const auto* owner = llvm::dyn_cast<clang::VarDecl>(borrow.owner.root);
                         owner != nullptr && ! owner->getType()->isReferenceType() &&
                         ! owner->getType()->isPointerType() && ! borrows_from_caller(*owner))
                         diagnose(SafetyProblem::EscapingBorrow,
-                                 ret->getReturnLoc(),
+                                 ret.getReturnLoc(),
                                  owner->getLocation());
-        } else if (const auto* deletion = llvm::dyn_cast<clang::CXXDeleteExpr>(&statement)) {
-            invalidate(state.borrows,
-                       storage_origin(function_, deletion->getArgument()),
-                       statement.getBeginLoc());
+        } else if (const auto* invalidation = std::get_if<Invalidation>(&event)) {
+            invalidate(state.borrows, invalidation->place, invalidation->location);
         }
     }
 
-    auto track_live_views(const clang::CFG&                                    cfg,
-                          const std::unordered_set<const clang::DeclRefExpr*>& writes) -> void {
-        auto step = [&](LiveViews& live, const clang::CFGElement& element) {
-            const auto statement = element.getAs<clang::CFGStmt>();
-            if (const auto end = element.getAs<clang::CFGLifetimeEnds>()) {
-                live.erase(end->getVarDecl());
-            } else if (statement) {
-                const auto* node = statement->getStmt();
-                if (const auto* decls = llvm::dyn_cast<clang::DeclStmt>(node)) {
-                    for (const auto* decl : decls->decls())
-                        if (const auto* variable = llvm::dyn_cast<clang::VarDecl>(decl))
-                            live.erase(variable);
-                } else if (const auto [target, value] = assignment(*node); target != nullptr) {
-                    live.erase(llvm::cast<clang::VarDecl>(target->getDecl()));
-                } else if (const auto* use = llvm::dyn_cast<clang::DeclRefExpr>(node);
-                           use != nullptr && ! writes.contains(use)) {
-                    if (const auto* view = local_variable(use);
-                        view != nullptr && is_borrowed(view->getType()))
-                        live.insert(view);
-                }
+    auto track_live_views(const clang::CFG& cfg, const BlockEvents& events) -> void {
+        auto step = [](LiveViews& live, const Event& event) {
+            if (const auto* end = std::get_if<LifetimeEnd>(&event)) {
+                live.erase(end->variable);
+            } else if (const auto* binding = std::get_if<Bind>(&event)) {
+                live.erase(binding->variable);
+            } else if (const auto* use = std::get_if<Access>(&event);
+                       use != nullptr && use->view != nullptr) {
+                live.insert(use->view);
             }
         };
         std::vector<LiveViews> inputs(cfg.getNumBlockIDs());
@@ -690,7 +868,7 @@ class FunctionAnalysis {
             const auto* block = worklist.back();
             worklist.pop_back();
             auto live = live_out(*block);
-            for (const auto& element : llvm::reverse(*block)) step(live, element);
+            for (const auto& event : llvm::reverse(events[block->getBlockID()])) step(live, event);
             auto& input = inputs[block->getBlockID()];
             if (live == input) continue;
             input = std::move(live);
@@ -701,12 +879,11 @@ class FunctionAnalysis {
 
         for (const auto* block : cfg) {
             auto live = live_out(*block);
-            for (const auto& element : llvm::reverse(*block)) {
-                if (const auto statement = element.getAs<clang::CFGStmt>();
-                    statement && ! live.empty() &&
-                    llvm::isa<clang::CallExpr, clang::CXXConstructExpr>(statement->getStmt()))
-                    live_at_move_.try_emplace(statement->getStmt(), live);
-                step(live, element);
+            for (const auto& event : llvm::reverse(events[block->getBlockID()])) {
+                if (const auto* call = std::get_if<Invocation>(&event);
+                    call != nullptr && ! live.empty())
+                    live_at_move_.try_emplace(call->statement, live);
+                step(live, event);
             }
         }
     }
@@ -747,32 +924,26 @@ public:
 
         clang::CFG::BuildOptions options;
         options.setAlwaysAdd(clang::Stmt::DeclRefExprClass);
+        options.setAlwaysAdd(clang::Stmt::MemberExprClass);
+        options.setAlwaysAdd(clang::Stmt::ArraySubscriptExprClass);
         options.AddLifetime     = true;
         options.AddInitializers = uses_owner;
         auto cfg                = clang::CFG::buildCFG(
             &function_, function_.getBody(), &function_.getASTContext(), options);
         if (! cfg) return;
 
-        std::unordered_set<const clang::DeclRefExpr*> writes;
-        for (const auto* block : *cfg)
-            for (const auto& element : *block)
-                if (auto statement = element.getAs<clang::CFGStmt>()) {
-                    if (uses_owner) record_preserved_moves(*statement->getStmt());
-                    if (const auto* target = assignment(*statement->getStmt()).first;
-                        target != nullptr && write_only_assignment(*statement->getStmt(), *target))
-                        writes.insert(target);
-                }
-        if (uses_owner && creates_borrow) track_live_views(*cfg, writes);
+        const auto events = build_events(*cfg, uses_owner);
+        if (uses_owner && creates_borrow) track_live_views(*cfg, events);
 
         std::vector<std::optional<FunctionState>> inputs(cfg->getNumBlockIDs());
         std::vector<const clang::CFGBlock*>       worklist { &cfg->getEntry() };
         auto& entry = inputs[cfg->getEntry().getBlockID()].emplace();
         for (const auto* parameter : function_.parameters())
             if (borrows_from_caller(*parameter))
-                entry.borrows.push_back({ parameter, parameter, {} });
+                entry.borrows.push_back({ parameter, Place { parameter, {} }, {} });
         auto run_block = [&](const clang::CFGBlock& block) {
             auto state = *inputs[block.getBlockID()];
-            for (const auto& element : block) transfer(state, element, writes, uses_owner);
+            for (const auto& event : events[block.getBlockID()]) transfer(state, event, uses_owner);
             return state;
         };
         while (! worklist.empty()) {

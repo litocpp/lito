@@ -114,19 +114,23 @@ Unsafe blocks do not authorize the bodies of nested lambdas or local-class metho
 `[[clang::lifetimebound]]` associates the result with the receiver or a parameter. The checker
 tracks recognized local origins through copies, assignments and control flow. It reports a use
 after possible invalidation, and a return of a view that borrows from a local object.
+Known field and built-in array projections let the checker distinguish borrows of independent
+parts of the same local object. An unknown array index can overlap any element of its array.
 
 Calls through a writable receiver, reference, or pointer can invalidate known borrows.
 `[[safety::not_invalidating]]` applies to a receiver or a pointer or reference parameter. The
 checker checks that contract against the modeled effects when it visits the function definition.
 
-`[[safety::owner]]` opts a class into move checking. The checker tracks whole local objects and
-by-value parameters. Evaluating `std::move(x)` or `rstd::move(x)` gives up the tracked binding `x`,
+`[[safety::owner]]` opts a class into move checking. The checker tracks local objects and
+by-value parameters, including owner fields and built-in array elements. Evaluating `std::move(x)`
+or `rstd::move(x)` gives up the tracked binding `x`,
 even if overload resolution selects a copy. The checker also tracks the source of a selected move
 constructor or move assignment operator, including moves that initialize by-value arguments.
 A writable rvalue-reference parameter or a non-const `&&`-qualified receiver consumes its tracked
 source by default. `std::forward` preserves the value category for the selected operation. A
-complete assignment makes the destination available again. When a binding is moved on only some
-reachable paths, a subsequent read reports a possible use after move.
+complete assignment restores the moved parts it covers. Reading a whole object also checks its
+moved fields or elements. A read reports a possible use after move when a move occurs on only some
+reachable paths or when an array index may refer to a moved element.
 
 `[[safety::preserves_owner]]` marks an rvalue-reference parameter or receiver that borrows its
 argument. Apply it to a writable `T&&` parameter or a non-const `&&`-qualified implicit-object
