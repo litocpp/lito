@@ -26,6 +26,7 @@ struct Borrow {
     clang::SourceLocation                    moved {};
     bool                                     escaped {};
     bool                                     unproven {};
+    bool                                     lifetime_only {};
 };
 
 using BorrowState = std::vector<Borrow>;

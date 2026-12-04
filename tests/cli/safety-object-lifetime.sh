@@ -114,6 +114,18 @@ int maybe_uninit_slot() {
     }
 }
 
+void write_slot(MaybeUninit<int>& slot, int value) { slot.write(static_cast<int&&>(value)); }
+
+void drop_slot(MaybeUninit<int>& slot) {
+    [[unsafe]] { slot.assume_init_drop(); }
+}
+
+int summarized_slot_write() {
+    MaybeUninit<int> slot;
+    write_slot(slot, 7);
+    [[unsafe]] { return slot.assume_init_ref(); }
+}
+
 int extended_temporary() {
     const auto& value = Payload(9);
     return value.value;
@@ -164,6 +176,15 @@ int read_bits_without_source() {
 
 int empty_slot() {
     auto slot = MaybeUninit<int>::zeroed();
+    [[unsafe]] {
+        return slot.assume_init_ref(); // expect: safety: access outside the lifetime of an object
+    }
+}
+
+int summarized_slot_drop() {
+    MaybeUninit<int> slot;
+    write_slot(slot, 7);
+    drop_slot(slot);
     [[unsafe]] {
         return slot.assume_init_ref(); // expect: safety: access outside the lifetime of an object
     }

@@ -59,6 +59,7 @@ enum class Operation : unsigned
     Launder,
     InactivePayload,
     BorrowConflict,
+    ParameterAlias,
     ExclusiveBorrowCopy,
     MovedBorrow,
     BorrowPermissionContract,
@@ -257,6 +258,21 @@ class Checker : public clang::RecursiveASTVisitor<Checker> {
                 case SafetyProblem::BorrowConflict:
                     report_with_origin(Operation::BorrowConflict,
                                        "safety: access conflicts with a live borrow");
+                    break;
+                case SafetyProblem::ParameterAlias:
+                case SafetyProblem::PossibleParameterAlias:
+                    if (report(location,
+                               Operation::ParameterAlias,
+                               problem == SafetyProblem::ParameterAlias
+                                   ? "safety: arguments overlap where the callee requires disjoint "
+                                     "storage"
+                                   : "safety: arguments may overlap where the callee requires "
+                                     "disjoint storage") &&
+                        related.isValid())
+                        diagnostics.Report(related,
+                                           diagnostics.getCustomDiagID(
+                                               clang::DiagnosticsEngine::Note,
+                                               "conflicting operation in the callee is here"));
                     break;
                 case SafetyProblem::ExclusiveBorrowCopy:
                     report_with_origin(Operation::ExclusiveBorrowCopy,

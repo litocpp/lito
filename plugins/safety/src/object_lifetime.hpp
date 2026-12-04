@@ -1,13 +1,21 @@
 #pragma once
 
 #include "borrow.hpp"
+#include "effects.hpp"
 #include "place.hpp"
 
 namespace safety_plugin
 {
 
-auto has_object_lifetime_operations(const clang::FunctionDecl&) -> bool;
+auto has_object_lifetime_operations(const clang::FunctionDecl&, const EffectIndex&) -> bool;
 auto object_borrow_origin(const clang::FunctionDecl&, const clang::Expr&) -> std::optional<Place>;
+auto extract_object_flow(const clang::FunctionDecl&, const clang::CFG&) -> ObjectFlow;
+auto exceptional_call_edge(const clang::CFGBlock&,
+                           const clang::CFGBlock::AdjacentBlock&,
+                           const clang::CFGBlock&) -> bool;
+auto can_unwind(const clang::CFGElement&) -> bool;
+auto throwing_constructors(const clang::FunctionDecl&, const clang::CFG&)
+    -> std::unordered_map<const clang::Stmt*, const clang::CFGBlock*>;
 
 class ObjectLifetime {
     enum class Status
@@ -81,6 +89,19 @@ class ObjectLifetime {
                        Status,
                        clang::SourceLocation,
                        InvalidatePlace) -> void;
+    auto        check_storage(const clang::FunctionDecl&,
+                              const Target&,
+                              clang::QualType,
+                              clang::SourceLocation,
+                              SafetyDiagnostic) const -> bool;
+    auto        apply_transition(const clang::FunctionDecl&,
+                                 const Target&,
+                                 clang::QualType,
+                                 ObjectChange,
+                                 bool requires_live,
+                                 clang::SourceLocation,
+                                 InvalidatePlace,
+                                 SafetyDiagnostic) -> void;
 
 public:
     auto merge(const ObjectLifetime&) -> bool;
@@ -90,6 +111,12 @@ public:
                   SafetyDiagnostic) -> void;
     auto exceptional_transfer(const clang::FunctionDecl&, const clang::CFGElement&, InvalidatePlace)
         -> void;
+    auto apply_summary(const clang::FunctionDecl&,
+                       const clang::CFGElement&,
+                       const EffectIndex&,
+                       bool unwinding,
+                       InvalidatePlace,
+                       SafetyDiagnostic) -> void;
 };
 
 } // namespace safety_plugin

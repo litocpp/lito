@@ -46,11 +46,14 @@ export struct Token {
     int value = 0;
     auto borrow() const [[clang::lifetimebound]] -> View { return View{value}; }
 };
-export struct Pair { Token left; Token right; };
+export struct Pair { Token left; Token right; Token slots[3]; };
 export void update(Pair&, int);
 export void update(Pair&, char);
 export void chain(Pair&);
 export void unavailable(Pair&);
+export auto selected_view(const Pair& value [[clang::lifetimebound]]) -> View;
+export auto unavailable_view(const Pair& value [[clang::lifetimebound]]) -> View;
+export auto declared_view(const View& value [[clang::lifetimebound]]) -> View;
 CPP
 write_model() {
   cat >"$test_root/model/model.cpp" <<CPP
@@ -64,6 +67,14 @@ static void walk(Pair& value, bool again) {
     else update(value, 'r');
 }
 void chain(Pair& value) { walk(value, true); }
+
+static auto field_view(const Pair& value) -> View {
+    const auto& token = value.$2;
+    auto view = token.borrow();
+    auto copy = view;
+    return copy;
+}
+auto selected_view(const Pair& value) -> View { return field_view(value); }
 CPP
 }
 printf '%s\n' 'export module effect.consumer;' >"$test_root/lib.cppm"
@@ -71,11 +82,21 @@ cat >"$test_root/ordinary.cpp" <<'CPP'
 import effect.model;
 
 void ordinary(Pair& value) { value.right.value = 3; }
+auto ordinary_view(const Pair& value) -> View { return value.left.borrow(); }
+auto ordinary_reference(Pair& value) -> int& {
+    [[unsafe]] { return value.slots[0].value; }
+}
+auto ordinary_pointer(Pair& value) -> int* {
+    [[unsafe]] { return &value.slots[0].value; }
+}
 CPP
 cat >"$test_root/probe.cpp" <<'CPP'
 import effect.model;
 
 void ordinary(Pair&);
+auto ordinary_view(const Pair&) -> View;
+auto ordinary_reference(Pair&) -> int&;
+auto ordinary_pointer(Pair&) -> int*;
 
 static void local(Pair& value) {
     if (false) value.left.value = 4;
@@ -86,6 +107,35 @@ template<bool Left>
 void template_effect(Pair& value) {
     if constexpr (Left) value.left.value = 5;
     else value.right.value = 6;
+}
+
+template<unsigned Index>
+auto slot_view(const Pair& pair) -> View {
+    [[unsafe]] { return pair.slots[Index].borrow(); }
+}
+
+static auto recursive_view(const Pair& pair, bool repeat) -> View {
+    if (repeat) return recursive_view(pair, false);
+    return ordinary_view(pair);
+}
+
+static auto identity_view(View view) -> View { return view; }
+
+static auto nested_view(const Pair& pair) -> View {
+    auto first = ordinary_view(pair);
+    return identity_view(first);
+}
+
+static auto nested_declared_view(const Pair& pair) -> View {
+    return declared_view(ordinary_view(pair));
+}
+
+static auto pointer_view(const Pair* pair) -> View {
+    [[unsafe]] { return pair->left.borrow(); }
+}
+
+static void change_other_slot(Pair& pair) {
+    [[unsafe]] { pair.slots[2].value = 19; }
 }
 
 int disjoint_overload() {
@@ -117,6 +167,34 @@ int local_and_ordinary() {
     template_effect<false>(value);
     return view.value;
 }
+
+int projected_returns() {
+    Pair value;
+    auto direct = slot_view<0>(value);
+    change_other_slot(value);
+    int a = direct.value;
+    auto forwarded = recursive_view(value, true);
+    auto nested = nested_view(value);
+    auto declared = nested_declared_view(value);
+    auto through_pointer = pointer_view(&value);
+    ordinary(value);
+    return a + forwarded.value + nested.value + declared.value + through_pointer.value;
+}
+
+int changed_return_borrow() {
+    Pair value;
+    auto view = selected_view(value);
+    ordinary(value);
+    return view.value; // changed: safety: use of a potentially invalidated borrow
+}
+
+int native_reference_projection() {
+    Pair value;
+    auto& item = ordinary_reference(value);
+    change_other_slot(value);
+    unavailable(value);
+    return item;
+}
 CPP
 
 build() {
@@ -138,7 +216,7 @@ diagnoses() {
     sort -n >"$test_root/$1.diagnostics"
 }
 
-write_model right
+write_model right left
 require_pass incremental
 touch "$test_root/warm-start"
 require_pass incremental
@@ -149,18 +227,34 @@ if find "$test_root/incremental/safety-effects" -type f ! -name build.lock \
 fi
 index=$(printf '%s\n' "$test_root"/incremental/safety-effects/index-*.json)
 cp "$index" "$test_root/good-index.json"
+recipes=("$test_root"/incremental/safety-effects/tu-*.json)
+recipe=${recipes[0]}
+cp "$recipe" "$test_root/good-recipe.json"
+sed -E 's/("version":"lito-safety-effects-v)[0-9]+"/\12"/' \
+  "$test_root/good-index.json" >"$index"
+sed -E 's/("version":"lito-safety-recipes-v)[0-9]+"/\12"/' \
+  "$test_root/good-recipe.json" >"$recipe"
+if cmp -s "$test_root/good-index.json" "$index" ||
+   cmp -s "$test_root/good-recipe.json" "$recipe"; then
+  printf '%s\n' 'could not prepare an older safety cache schema'
+  exit 1
+fi
+require_pass incremental
+cmp "$test_root/good-index.json" "$index"
+cmp "$test_root/good-recipe.json" "$recipe"
+
 printf '%s\n' 'invalid cache content' >"$index"
 require_pass incremental
 cmp "$test_root/good-index.json" "$index"
 
-write_model left
+write_model left right
 diagnoses incremental
 diagnoses clean
 awk -F '// changed: ' 'NF > 1 { print NR, $2 }' "$test_root/probe.cpp" >"$test_root/expected"
 diff -u "$test_root/expected" "$test_root/incremental.diagnostics"
 diff -u "$test_root/clean.diagnostics" "$test_root/incremental.diagnostics"
 
-write_model right
+write_model right left
 require_pass incremental
 cat >>"$test_root/probe.cpp" <<'CPP'
 
@@ -195,6 +289,57 @@ int indirect_receiver(void (Token::*callback)()) {
     Pair value;
     auto view = value.left.borrow();
     [[unsafe]] { (value.left.*callback)(); }
+    return view.value; // final: safety: use of a potentially invalidated borrow
+}
+
+int projected_return_is_invalidated() {
+    Pair value;
+    auto view = selected_view(value);
+    update(value, 0);
+    return view.value; // final: safety: use of a potentially invalidated borrow
+}
+
+int nested_return_is_invalidated() {
+    Pair value;
+    auto view = nested_view(value);
+    update(value, 0);
+    return view.value; // final: safety: use of a potentially invalidated borrow
+}
+
+int native_source_goes_out_of_scope() {
+    int* pointer = nullptr;
+    {
+        Pair value;
+        pointer = ordinary_pointer(value);
+    }
+    [[unsafe]] {
+        return *pointer; // final: safety: use of a potentially invalidated borrow
+    }
+}
+
+static auto branch_view(const Pair& value, bool left) -> View {
+    auto view = value.right.borrow();
+    const auto& alias = view;
+    if (left) view = value.left.borrow();
+    return alias;
+}
+
+int branch_return_is_invalidated(bool left) {
+    Pair value;
+    auto view = branch_view(value, left);
+    update(value, 0);
+    return view.value; // final: safety: use of a potentially invalidated borrow
+}
+
+static auto incomplete_view(const Pair& value, bool left) -> View {
+    if (left) return value.left.borrow();
+    return unavailable_view(value);
+}
+
+int missing_return_summary(bool left) {
+    Pair value;
+    auto view = incomplete_view(value, left);
+    ordinary(value);
     return view.value; // final: safety: use of a potentially invalidated borrow
 }
 CPP

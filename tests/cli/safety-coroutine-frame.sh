@@ -51,6 +51,8 @@ export struct ValueSource {
 export struct CapturedReceiver {
     int value;
     auto into_task() && -> rstd::async::coro<int>;
+    auto forward() const -> rstd::async::coro<int>;
+    auto forward_twice() const -> rstd::async::CoroFuture<int>;
 };
 CPP
 
@@ -75,6 +77,19 @@ auto ValueSource::into_task() && -> rstd::async::coro<int> {
 auto CapturedReceiver::into_task() && -> rstd::async::coro<int> {
     co_await rstd::async::yield_now();
     co_return value;
+}
+
+auto CapturedReceiver::forward() const -> rstd::async::coro<int> {
+    return capture_value(value); // forward target
+}
+
+static auto pass_task(rstd::async::coro<int> task) -> rstd::async::coro<int> {
+    return rstd::move(task);
+}
+
+auto CapturedReceiver::forward_twice() const -> rstd::async::CoroFuture<int> {
+    auto task = pass_task(forward());
+    return rstd::async::into_future(rstd::move(task));
 }
 CPP
 
@@ -205,7 +220,18 @@ struct [[safety::borrowed]] FrameView {
 struct FrameCell {
     int value;
     auto view() const [[clang::lifetimebound]] -> FrameView { return { &value }; }
+    void set(int next) { value = next; }
 };
+
+auto read_view(FrameView view) -> rstd::async::coro<int> {
+    co_await rstd::async::yield_now();
+    co_return view.read();
+}
+
+auto forward_view(const FrameCell& cell) -> rstd::async::coro<int> {
+    auto view = cell.view();
+    return read_view(view);
+}
 
 struct RawTask {
     struct promise_type;
@@ -274,6 +300,24 @@ auto transfer_from_temporary_receiver() -> rstd::async::coro<int> {
     return ValueSource{4}.into_task();
 }
 
+auto close_tcp_stream(rstd::net::TcpStream stream) {
+    return rstd::move(stream).close();
+}
+
+int resume_forwarded_temporary() {
+    return rstd::async::block_on(CapturedReceiver{4}.forward_twice());
+}
+
+auto escape_forwarded_receiver() -> rstd::async::CoroFuture<int> {
+    return CapturedReceiver{4}.forward_twice(); // expect: safety: coroutine can outlive a captured local borrow
+}
+
+#if defined(__unix__) || defined(__APPLE__)
+auto close_unix_stream(rstd::net::UnixStream stream) {
+    return rstd::move(stream).close();
+}
+#endif
+
 auto change_after_suspension(FrameCell& cell) -> rstd::async::coro<void> {
     co_await rstd::async::yield_now();
     cell.value = 9;
@@ -298,6 +342,14 @@ fi
 if ! "$lito_cli" -C "$test_root" --no-config test --offline --profile ci \
     --build-dir "$test_root/build" --no-timing -j 8 >"$test_root/runtime.log" 2>&1; then
   cat "$test_root/runtime.log"
+  exit 1
+fi
+
+sed 's/return capture_value(value); \/\/ forward target/return read_external(value);/' \
+  "$test_root/producer.cpp" >"$test_root/producer.updated"
+mv "$test_root/producer.updated" "$test_root/producer.cpp"
+if build || ! rg -q 'error: safety: coroutine can outlive a captured local borrow' "$test_root/build.log"; then
+  cat "$test_root/build.log"
   exit 1
 fi
 
@@ -386,6 +438,13 @@ auto escape_external_capture_through_adapter() -> rstd::async::CoroFuture<int> {
 
 auto escape_temporary_receiver() -> rstd::async::coro<int> {
     return CapturedReceiver{4}.into_task(); // expect: safety: coroutine can outlive a captured local borrow
+}
+
+int resume_forwarded_view_after_invalidation() {
+    FrameCell cell{4};
+    auto task = forward_view(cell);
+    cell.set(5);
+    return rstd::async::block_on(rstd::move(task)); // expect: safety: use of a coroutine with an expired capture
 }
 
 void spawn_with_external_capture(rstd::async::Runtime& runtime) {

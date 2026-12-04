@@ -6,14 +6,15 @@
 namespace safety_plugin
 {
 
-inline constexpr char borrowed_annotation[] = "safety::borrowed";
+inline constexpr char borrowed_annotation[]         = "safety::borrowed";
 inline constexpr char not_invalidating_annotation[] = "safety::not_invalidating";
 
-inline constexpr char owner_annotation[] = "safety::owner";
-inline constexpr char consumes_annotation[] = "safety::consumes";
+inline constexpr char owner_annotation[]           = "safety::owner";
+inline constexpr char consumes_annotation[]        = "safety::consumes";
 inline constexpr char preserves_owner_annotation[] = "safety::preserves_owner";
 
-enum class SafetyProblem {
+enum class SafetyProblem
+{
     InvalidatedBorrow,
     EscapingBorrow,
     BorrowContract,
@@ -27,6 +28,8 @@ enum class SafetyProblem {
     Launder,
     InactivePayload,
     BorrowConflict,
+    ParameterAlias,
+    PossibleParameterAlias,
     ExclusiveBorrowCopy,
     MovedBorrow,
     BorrowPermissionContract,
@@ -44,15 +47,13 @@ auto is_borrowed(clang::QualType type) -> bool;
 auto is_owner(clang::QualType type) -> bool;
 auto validate_owner_contract(
     const clang::FunctionDecl& function,
-    llvm::function_ref<void(clang::SourceLocation, llvm::StringRef, clang::SourceLocation)> diagnose)
-    -> void;
-auto check_function_effects(
-    const clang::FunctionDecl& function,
-    bool creates_borrow,
-    bool uses_owner,
-    const EffectIndex& effects,
-    const clang::Sema& sema,
-    SafetyDiagnostic diagnose)
-    -> void;
+    llvm::function_ref<void(clang::SourceLocation, llvm::StringRef, clang::SourceLocation)>
+        diagnose) -> void;
+auto check_function_effects(const clang::FunctionDecl& function,
+                            bool                       creates_borrow,
+                            bool                       uses_owner,
+                            const EffectIndex&         effects,
+                            const clang::Sema&         sema,
+                            SafetyDiagnostic           diagnose) -> void;
 
 } // namespace safety_plugin

@@ -5,7 +5,11 @@ module;
 #include <clang/AST/DeclCXX.h>
 #include <clang/AST/DeclTemplate.h>
 #include <clang/AST/ExprCXX.h>
+#include <clang/AST/ParentMapContext.h>
 #include <clang/Analysis/CFG.h>
+#include <clang/Basic/Module.h>
+#include <clang/Index/USRGeneration.h>
+#include <llvm/ADT/SmallString.h>
 #include <llvm/ADT/SmallVector.h>
 
 module safety;
@@ -114,6 +118,15 @@ auto opaque_construction(const clang::Expr& expression) -> bool {
     return construct == nullptr || ! construct->getConstructor()->isTrivial();
 }
 
+auto placement_change(const clang::CXXNewExpr& allocation) -> ObjectChange {
+    return allocation.hasInitializer() &&
+                   (allocation.getAllocatedType()->isScalarType() ||
+                    opaque_construction(*allocation.getInitializer()) ||
+                    allocation.getInitializationStyle() != clang::CXXNewInitializationStyle::None)
+               ? ObjectChange::BeginLive
+               : ObjectChange::BeginUninitialized;
+}
+
 auto byte_element(clang::QualType type) -> bool {
     if (type.isNull()) return false;
     if (type->isSpecificBuiltinType(clang::BuiltinType::UChar)) return true;
@@ -171,16 +184,385 @@ auto potentially_overlapping(const Place& place) -> bool {
     });
 }
 
+auto object_type_key(clang::ASTContext& context, clang::QualType type) -> std::string {
+    if (type.isNull() || type->isDependentType()) return {};
+    type = context.getCanonicalType(type).getUnqualifiedType();
+    llvm::SmallString<128> usr;
+    if (clang::index::generateUSRForType(type, context, usr)) return {};
+    if (const auto* tag_type = type->getAs<clang::TagType>()) {
+        const auto* module = tag_type->getDecl()->getOwningModuleForLinkage();
+        if (module != nullptr && module->isNamedModule()) {
+            auto name = module->getTopLevelModuleName();
+            return std::format("module {}:{} {}", name.size(), name.str(), usr.str().str());
+        }
+    }
+    return usr.str().str();
+}
+
+auto lookup_objects(const EffectIndex& effects, const clang::FunctionDecl* function)
+    -> const ObjectEffects* {
+    if (function == nullptr) return nullptr;
+    if (const auto* method = llvm::dyn_cast<clang::CXXMethodDecl>(function);
+        method != nullptr && method->isVirtual())
+        return nullptr;
+    const auto summary = effects.objects.find(effect_symbol(*function));
+    return summary == effects.objects.end() ? nullptr : &summary->second;
+}
+
+auto has_transitions(const ObjectEffects& summary) -> bool {
+    const auto nonempty = [](const auto& path) {
+        return ! path.empty();
+    };
+    return std::ranges::any_of(summary.normal, nonempty) ||
+           std::ranges::any_of(summary.exceptional, nonempty);
+}
+
+auto target_expression(const clang::Expr* expression) -> const clang::Expr* {
+    expression = peel(expression);
+    if (expression == nullptr) return nullptr;
+    expression      = expression->IgnoreParenCasts();
+    const auto call = call_from(*expression);
+    if (lifetime_call(call.function) == LifetimeCall::Address && ! call.arguments.empty())
+        return target_expression(call.arguments.front());
+    if (const auto* invocation = llvm::dyn_cast<clang::CallExpr>(expression);
+        invocation != nullptr && value_category_cast(*invocation))
+        return target_expression(invocation->getArg(0));
+    if (const auto* unary = llvm::dyn_cast<clang::UnaryOperator>(expression);
+        unary != nullptr && unary->getOpcode() == clang::UO_AddrOf)
+        return target_expression(unary->getSubExpr());
+    return expression;
+}
+
+auto alias_input(const clang::ParmVarDecl& parameter) -> bool {
+    const auto type = parameter.getType();
+    return type->isPointerType() ||
+           (type->isReferenceType() && ! type->getPointeeType()->isPointerType());
+}
+
+auto object_source(const clang::FunctionDecl& function, const clang::Expr* expression)
+    -> std::optional<RelativePlace> {
+    const auto* input = target_expression(expression);
+    const auto  place = resolve_place(function, input, PlaceKind::Storage);
+    if (const auto* parameter = llvm::dyn_cast_or_null<clang::ParmVarDecl>(place.root)) {
+        if (! alias_input(*parameter)) return std::nullopt;
+        // A by-value pointer's own slot is local to the callee.
+        if (parameter->getType()->isPointerType() && local_variable(input) == parameter) {
+            const auto* original = peel(expression)->IgnoreParenCasts();
+            const auto* unary    = llvm::dyn_cast<clang::UnaryOperator>(original);
+            if ((unary != nullptr && unary->getOpcode() == clang::UO_AddrOf) ||
+                lifetime_call(call_from(*original).function) == LifetimeCall::Address)
+                return std::nullopt;
+        }
+    }
+    return relative_source(function, place);
+}
+
+auto mentions_input(const clang::FunctionDecl& function, const clang::Expr* expression) -> bool {
+    auto pending = llvm::SmallVector<const clang::Stmt*, 8> { expression };
+    while (! pending.empty()) {
+        const auto* node = pending.pop_back_val();
+        if (node == nullptr) continue;
+        if (llvm::isa<clang::CXXThisExpr>(node)) return true;
+        if (const auto* ref = llvm::dyn_cast<clang::DeclRefExpr>(node)) {
+            if (const auto* parameter = llvm::dyn_cast<clang::ParmVarDecl>(ref->getDecl());
+                parameter != nullptr && parameter->getDeclContext() == &function &&
+                alias_input(*parameter))
+                return true;
+        }
+        for (const auto* child : node->children()) pending.push_back(child);
+    }
+    return false;
+}
+
+auto replaced_inputs(const clang::FunctionDecl& function, const clang::CFG& cfg) -> std::set<int> {
+    auto       result = std::set<int> {};
+    const auto mark   = [&](const clang::Expr* use) {
+        if (const auto* variable = local_variable(use);
+            variable != nullptr && variable->getDeclContext() == &function &&
+            variable->getType().getNonReferenceType()->isPointerType())
+            if (const auto* parameter = llvm::dyn_cast<clang::ParmVarDecl>(variable))
+                result.insert(static_cast<int>(parameter->getFunctionScopeIndex()));
+    };
+    for (const auto* block : cfg)
+        for (const auto& element : *block) {
+            const auto item = element.getAs<clang::CFGStmt>();
+            if (! item) continue;
+            const auto* statement = item->getStmt();
+            if (const auto* binary = llvm::dyn_cast<clang::BinaryOperator>(statement);
+                binary != nullptr && binary->isAssignmentOp())
+                mark(binary->getLHS());
+            if (const auto* unary = llvm::dyn_cast<clang::UnaryOperator>(statement);
+                unary != nullptr && unary->isIncrementDecrementOp())
+                mark(unary->getSubExpr());
+            const auto call = call_from(*statement);
+            if (call.function == nullptr) continue;
+            for (unsigned i = 0;
+                 i < std::min<std::size_t>(call.arguments.size(), call.function->getNumParams());
+                 ++i) {
+                auto type = call.function->getParamDecl(i)->getType();
+                if (type->isReferenceType() && type->getPointeeType()->isPointerType() &&
+                    ! type->getPointeeType().isConstQualified())
+                    mark(call.arguments[i]);
+            }
+        }
+    return result;
+}
+
 } // namespace
 
-auto has_object_lifetime_operations(const clang::FunctionDecl& function) -> bool {
+auto exceptional_call_edge(const clang::CFGBlock&                block,
+                           const clang::CFGBlock::AdjacentBlock& edge,
+                           const clang::CFGBlock&                exit) -> bool {
+    if (block.getTerminatorStmt() != nullptr || block.empty() || block.succ_size() < 2 ||
+        &*block.succ_rbegin() != &edge)
+        return false;
+    const auto* target = edge.getReachableBlock();
+    const auto  call   = block.back().getAs<clang::CFGStmt>();
+    return call && llvm::isa<clang::CallExpr>(call->getStmt()) &&
+           (target == &exit || (target != nullptr && llvm::isa_and_nonnull<clang::CXXTryStmt>(
+                                                         target->getTerminatorStmt())));
+}
+
+auto can_unwind(const clang::CFGElement& element) -> bool {
+    const auto  item = element.getAs<clang::CFGStmt>();
+    const auto* call = item ? llvm::dyn_cast<clang::CallExpr>(item->getStmt()) : nullptr;
+    if (call == nullptr) return true;
+    // Clang models a scalar pseudo-destructor as a call, which can get an EH edge.
+    return ! llvm::isa<clang::CXXPseudoDestructorExpr>(call->getCallee()->IgnoreParenImpCasts());
+}
+
+auto throwing_constructors(const clang::FunctionDecl& function, const clang::CFG& cfg)
+    -> std::unordered_map<const clang::Stmt*, const clang::CFGBlock*> {
+    auto handlers = std::unordered_map<const clang::Stmt*, const clang::CFGBlock*> {};
+    if (! function.getASTContext().getLangOpts().CXXExceptions) return handlers;
+    auto dispatches = std::unordered_map<const clang::Stmt*, const clang::CFGBlock*> {};
+    for (const auto* block : cfg.try_blocks())
+        dispatches.emplace(block->getTerminatorStmt(), block);
+    auto& context = function.getASTContext();
+    for (const auto* block : cfg)
+        for (const auto& element : *block) {
+            const auto  item = element.getAs<clang::CFGStmt>();
+            const auto* construct =
+                item ? llvm::dyn_cast<clang::CXXConstructExpr>(item->getStmt()) : nullptr;
+            if (construct == nullptr || construct->getConstructor()
+                                            ->getType()
+                                            ->castAs<clang::FunctionProtoType>()
+                                            ->isNothrow())
+                continue;
+            const auto* handler = &cfg.getExit();
+            if (! dispatches.empty()) {
+                const clang::Stmt* child = construct;
+                while (child != nullptr) {
+                    const auto parents = context.getParents(*child);
+                    if (parents.size() != 1) break;
+                    const auto* parent = parents[0].get<clang::Stmt>();
+                    if (const auto* statement = llvm::dyn_cast_or_null<clang::CXXTryStmt>(parent);
+                        statement != nullptr && statement->getTryBlock() == child) {
+                        if (const auto found = dispatches.find(statement);
+                            found != dispatches.end())
+                            handler = found->second;
+                        break;
+                    }
+                    child = parent;
+                }
+            }
+            handlers.emplace(construct, handler);
+        }
+    return handlers;
+}
+
+auto extract_object_flow(const clang::FunctionDecl& function, const clang::CFG& cfg) -> ObjectFlow {
+    auto flow = ObjectFlow {};
+    if (! llvm::isa<clang::CXXMethodDecl>(function) &&
+        llvm::none_of(function.parameters(), [](const auto* param) {
+            return alias_input(*param);
+        })) {
+        flow.normal.emplace_back();
+        flow.exceptional.emplace_back();
+        return flow;
+    }
+    const auto rebound = replaced_inputs(function, cfg);
+    auto       add     = [&](const clang::Expr* expression,
+                             clang::QualType    type,
+                             ObjectChange       change,
+                             bool               slot_payload,
+                             bool               requires_live) -> std::optional<ObjectStep> {
+        const auto* input = target_expression(expression);
+        auto        place = object_source(function, expression);
+        if (! place || rebound.contains(place->root)) {
+            flow.unknown |= mentions_input(function, input);
+            return std::nullopt;
+        }
+        auto key = object_type_key(function.getASTContext(), type);
+        if (key.empty()) {
+            flow.unknown = true;
+            return std::nullopt;
+        }
+        return ObjectStep { ObjectTransition {
+            std::move(*place), std::move(key), change, slot_payload, requires_live } };
+    };
+    auto step = [&](const clang::CFGElement& element,
+                    bool                     exceptional) -> std::optional<ObjectStep> {
+        if (const auto allocator = element.getAs<clang::CFGNewAllocator>()) {
+            const auto* allocation = allocator->getAllocatorExpr();
+            return add(placement(*allocation),
+                       allocation->getAllocatedType(),
+                       ObjectChange::End,
+                       false,
+                       false);
+        }
+        const auto item = element.getAs<clang::CFGStmt>();
+        if (! item) return std::nullopt;
+        const auto* statement = item->getStmt();
+        if (const auto* allocation = llvm::dyn_cast<clang::CXXNewExpr>(statement))
+            return add(placement(*allocation),
+                       allocation->getAllocatedType(),
+                       placement_change(*allocation),
+                       false,
+                       false);
+        const auto* invocation = llvm::dyn_cast<clang::CallExpr>(statement);
+        if (invocation == nullptr || value_category_cast(*invocation)) return std::nullopt;
+        const auto call      = call_from(*invocation);
+        const auto operation = lifetime_call(call.function);
+        if (operation == LifetimeCall::Construct || operation == LifetimeCall::SlotWrite)
+            return add(call.receiver != nullptr ? call.receiver : call.arguments.front(),
+                       type_for_call(call, operation),
+                       exceptional ? ObjectChange::End : ObjectChange::BeginLive,
+                       call.receiver != nullptr,
+                       false);
+        if (operation == LifetimeCall::Destroy || operation == LifetimeCall::SlotConsume ||
+            operation == LifetimeCall::SlotRead || operation == LifetimeCall::SlotBorrow)
+            return add(call.receiver != nullptr ? call.receiver : call.arguments.front(),
+                       type_for_call(call, operation),
+                       operation == LifetimeCall::Destroy || operation == LifetimeCall::SlotConsume
+                           ? ObjectChange::End
+                           : ObjectChange::RequireLive,
+                       call.receiver != nullptr,
+                       true);
+        if (operation != LifetimeCall::None) {
+            if (operation == LifetimeCall::Start || operation == LifetimeCall::CopyBytes)
+                flow.unknown |=
+                    ! call.arguments.empty() && mentions_input(function, call.arguments.front());
+            return std::nullopt;
+        }
+        if (const auto* destructor =
+                llvm::dyn_cast_or_null<clang::CXXDestructorDecl>(call.function))
+            return add(call.receiver,
+                       destructor->getFunctionObjectParameterType(),
+                       ObjectChange::End,
+                       false,
+                       true);
+        if (const auto* pseudo = llvm::dyn_cast<clang::CXXPseudoDestructorExpr>(
+                invocation->getCallee()->IgnoreParenImpCasts()))
+            return add(
+                pseudo->getBase(), pseudo->getDestroyedType(), ObjectChange::End, false, true);
+        if (call.function == nullptr) {
+            flow.unknown |= mentions_input(function, invocation);
+            return std::nullopt;
+        }
+        auto edge = summary_call(function, call);
+        edge.arguments.clear();
+        auto bind = [&](int root) {
+            const auto* operand = argument_for(call, root);
+            auto        place   = object_source(function, operand);
+            if (place && ! rebound.contains(place->root))
+                edge.arguments.emplace(root, std::move(*place));
+            else
+                flow.unknown |= mentions_input(function, target_expression(operand));
+        };
+        bind(-1);
+        for (unsigned i = 0;
+             i < std::min<std::size_t>(call.arguments.size(), call.function->getNumParams());
+             ++i)
+            if (alias_input(*call.function->getParamDecl(i))) bind(static_cast<int>(i));
+        if (edge.arguments.empty()) return std::nullopt;
+        return ObjectStep { std::move(edge), exceptional };
+    };
+
+    using Path = std::vector<ObjectStep>;
+    struct State {
+        const clang::CFGBlock* block;
+        Path                   path;
+    };
+    const auto     handlers  = throwing_constructors(function, cfg);
+    auto           states    = std::vector<std::vector<Path>>(cfg.getNumBlockIDs());
+    auto           pending   = std::vector<State> {};
+    constexpr auto max_paths = 8;
+    constexpr auto max_steps = 16;
+    const auto     insert    = [&](std::vector<Path>& paths, const Path& path) {
+        if (llvm::is_contained(paths, path)) return false;
+        if (paths.size() == max_paths) {
+            flow.unknown = true;
+            return false;
+        }
+        paths.push_back(path);
+        return true;
+    };
+    const auto append = [&](Path& path, std::optional<ObjectStep> operation) {
+        if (! operation) return;
+        if (path.size() == max_steps)
+            flow.unknown = true;
+        else
+            path.push_back(std::move(*operation));
+    };
+    const auto propagate = [&](const clang::CFGBlock& next, const Path& path, bool unwind) {
+        if (&next == &cfg.getExit()) {
+            insert(unwind ? flow.exceptional : flow.normal, path);
+        } else if (insert(states[next.getBlockID()], path)) {
+            pending.push_back({ &next, path });
+        }
+    };
+    propagate(cfg.getEntry(), {}, false);
+    while (! pending.empty()) {
+        auto state = std::move(pending.back());
+        pending.pop_back();
+        const auto& block          = *state.block;
+        auto        path           = std::move(state.path);
+        auto        before_last    = path;
+        bool        explicit_throw = false;
+        auto        remaining      = block.size();
+        for (const auto& element : block) {
+            if (const auto item = element.getAs<clang::CFGStmt>()) {
+                const auto* statement = item->getStmt();
+                explicit_throw |= llvm::isa<clang::CXXThrowExpr>(statement);
+                if (const auto handler = handlers.find(statement); handler != handlers.end())
+                    propagate(*handler->second, path, true);
+            }
+            if (--remaining == 0) before_last = path;
+            append(path, step(element, false));
+        }
+        for (const auto& edge : block.succs()) {
+            const auto* target = edge.getReachableBlock();
+            if (target == nullptr) continue;
+            if (exceptional_call_edge(block, edge, cfg.getExit())) {
+                if (! can_unwind(block.back())) continue;
+                auto unwind = before_last;
+                append(unwind, step(block.back(), true));
+                propagate(*target, unwind, true);
+            } else {
+                const auto* dispatch =
+                    llvm::dyn_cast_or_null<clang::CXXTryStmt>(block.getTerminatorStmt());
+                if (! block.hasNoReturnElement() || explicit_throw)
+                    propagate(*target, path, explicit_throw || dispatch != nullptr);
+            }
+        }
+    }
+    return flow;
+}
+
+auto has_object_lifetime_operations(const clang::FunctionDecl& function, const EffectIndex& effects)
+    -> bool {
     auto pending = llvm::SmallVector<const clang::Stmt*, 32> { function.getBody() };
     while (! pending.empty()) {
         const auto* statement = pending.pop_back_val();
         if (statement == nullptr) continue;
-        if (const auto* call = llvm::dyn_cast<clang::CallExpr>(statement);
-            call != nullptr && lifetime_call(call->getDirectCallee()) != LifetimeCall::None)
-            return true;
+        if (const auto* call = llvm::dyn_cast<clang::CallExpr>(statement)) {
+            const auto* callee = call->getDirectCallee();
+            if (lifetime_call(callee) != LifetimeCall::None) return true;
+            if (const auto* summary = lookup_objects(effects, callee);
+                summary != nullptr && has_transitions(*summary))
+                return true;
+        }
         if (const auto* allocation = llvm::dyn_cast<clang::CXXNewExpr>(statement);
             allocation != nullptr && placement(*allocation) != nullptr)
             return true;
@@ -530,6 +912,223 @@ auto ObjectLifetime::merge(const ObjectLifetime& incoming) -> bool {
     return changed;
 }
 
+auto ObjectLifetime::check_storage(const clang::FunctionDecl& function,
+                                   const Target&              target,
+                                   clang::QualType            type,
+                                   clang::SourceLocation      location,
+                                   SafetyDiagnostic           diagnose) const -> bool {
+    const auto& context = function.getASTContext();
+    const auto& address = target.address;
+    const auto  width   = static_size(context, type);
+    if (width <= 0) return false;
+    const auto alignment = context.getTypeAlignInChars(type).getQuantity();
+    if ((address.place.path.empty() && ! address.declared_type.isNull() &&
+         address.declared_type.isConstQualified()) ||
+        address.offset < 0 || address.offset > address.size ||
+        width > address.size - address.offset || address.alignment < alignment ||
+        address.offset % alignment != 0) {
+        diagnose(SafetyProblem::ObjectStorage, location, address.place.root->getLocation());
+        return false;
+    }
+    for (const auto& fact : state_at(address, type))
+        if (fact.status == Status::StorageEnded) {
+            diagnose(SafetyProblem::ObjectLifetime, location, fact.transition);
+            return false;
+        }
+    return true;
+}
+
+auto ObjectLifetime::apply_transition(const clang::FunctionDecl& function,
+                                      const Target&              target,
+                                      clang::QualType            type,
+                                      ObjectChange               operation,
+                                      bool                       requires_live,
+                                      clang::SourceLocation      location,
+                                      InvalidatePlace            invalidate,
+                                      SafetyDiagnostic           diagnose) -> void {
+    if (requires_live &&
+        ! usable(function,
+                 target,
+                 type,
+                 target.address.slot_payload || operation == ObjectChange::RequireLive,
+                 SafetyProblem::ObjectLifetime,
+                 location,
+                 diagnose))
+        return;
+    if (operation == ObjectChange::RequireLive) return;
+    if (! requires_live && ! check_storage(function, target, type, location, diagnose)) return;
+    auto status = Status::Empty;
+    if (operation != ObjectChange::End) {
+        status = operation == ObjectChange::BeginLive ? Status::Live : Status::Uninitialized;
+    }
+    change(function, target, type, status, location, invalidate);
+}
+
+auto ObjectLifetime::apply_summary(const clang::FunctionDecl& function,
+                                   const clang::CFGElement&   element,
+                                   const EffectIndex&         effects,
+                                   bool                       unwinding,
+                                   InvalidatePlace            invalidate,
+                                   SafetyDiagnostic           diagnose) -> void {
+    const auto item = element.getAs<clang::CFGStmt>();
+    if (! item) return;
+    const auto* statement = item->getStmt();
+    const auto  call      = call_from(*statement);
+    if (lifetime_call(call.function) != LifetimeCall::None ||
+        llvm::isa_and_nonnull<clang::CXXDestructorDecl>(call.function))
+        return;
+    const auto* summary = lookup_objects(effects, call.function);
+    if (summary == nullptr || ! has_transitions(*summary)) return;
+
+    auto&       context  = function.getASTContext();
+    const auto  location = statement->getBeginLoc();
+    const auto& paths    = unwinding ? summary->exceptional : summary->normal;
+    auto        result   = std::optional<ObjectLifetime> {};
+    auto        reported = std::set<SafetyProblem> {};
+    auto        report =
+        [&](SafetyProblem problem, clang::SourceLocation use, clang::SourceLocation prior) {
+            if (reported.insert(problem).second) diagnose(problem, use, prior);
+        };
+    auto matches = [&](clang::QualType type, const std::string& key) {
+        return object_type_key(context, type) == key;
+    };
+    // Prefer types reachable through the caller's actual expression. A void* boundary
+    // can still be resolved if the type recorded by the provider is known in this TU.
+    auto       saved_types  = std::map<std::string, clang::QualType> {};
+    const auto resolve_type = [&](clang::QualType type, const std::string& key) -> clang::QualType {
+        if (matches(type, key)) return type;
+        const auto [cached, fresh] = saved_types.try_emplace(key);
+        if (! fresh) return cached->second;
+        for (const auto* candidate : context.getTypes()) {
+            const auto available = clang::QualType(candidate, 0);
+            if (matches(available, key)) {
+                cached->second = available;
+                break;
+            }
+        }
+        return cached->second;
+    };
+    for (const auto& path : paths) {
+        auto state = *this;
+        for (const auto& transition : path) {
+            const auto* argument = argument_for(call, transition.target.root);
+            if (argument == nullptr ||
+                transition.target.root >= static_cast<int>(call.function->getNumParams()))
+                continue;
+            auto       type    = argument->IgnoreParenImpCasts()->getType();
+            const auto pointer = transition.target.root < 0
+                                     ? argument->getType()->isPointerType()
+                                     : call.function->getParamDecl(transition.target.root)
+                                           ->getType()
+                                           ->isPointerType();
+            auto       targets =
+                pointer ? state.address_of(function, argument) : state.lvalue(function, argument);
+            if (pointer && type->isPointerType()) type = type->getPointeeType();
+            auto candidates = std::optional<ObjectLifetime> {};
+            auto merge      = [&](const ObjectLifetime& after) {
+                if (candidates)
+                    candidates->merge(after);
+                else
+                    candidates = after;
+            };
+            for (auto target : targets) {
+                auto  projected_type = type;
+                auto& address        = target.address;
+                auto  logical_place  = address.place;
+                if (! transition.target.path.empty()) {
+                    auto projected =
+                        project_effect(function, address.place, type, transition.target, true);
+                    if (! projected || address.offset != 0 ||
+                        ! matches_type(context, address.declared_type, type)) {
+                        if (transition.change != ObjectChange::RequireLive)
+                            invalidate(address.place, location);
+                        merge(state);
+                        continue;
+                    }
+                    auto storage_type = type;
+                    auto indices      = std::size_t {};
+                    auto offset       = std::int64_t {};
+                    for (const auto& step :
+                         llvm::drop_begin(projected.path, address.place.path.size())) {
+                        if (step.field != nullptr) {
+                            projected_type = step.field->getType();
+                            storage_type   = projected_type;
+                            indices        = 0;
+                            offset         = 0;
+                        } else if (const auto* array = context.getAsArrayType(projected_type)) {
+                            projected_type          = array->getElementType();
+                            const auto size         = static_size(context, projected_type);
+                            auto       displacement = std::int64_t {};
+                            if (! step.index ||
+                                *step.index > std::numeric_limits<std::int64_t>::max() ||
+                                size <= 0 ||
+                                __builtin_mul_overflow(
+                                    static_cast<std::int64_t>(*step.index), size, &displacement) ||
+                                __builtin_add_overflow(offset, displacement, &offset)) {
+                                projected_type = {};
+                                break;
+                            }
+                            ++indices;
+                        }
+                    }
+                    if (projected_type.isNull()) {
+                        merge(state);
+                        continue;
+                    }
+                    logical_place = projected;
+                    projected.path.resize(projected.path.size() - indices);
+                    const auto* field =
+                        projected.path.empty() ? nullptr : projected.path.back().field;
+                    const auto alignment  = field != nullptr
+                                                ? context.getDeclAlign(field)
+                                                : context.getTypeAlignInChars(storage_type);
+                    address.place         = std::move(projected);
+                    address.offset        = offset;
+                    address.size          = static_size(context, storage_type);
+                    address.alignment     = alignment.getQuantity();
+                    address.declared_type = storage_type;
+                }
+                if (transition.slot_payload) {
+                    projected_type              = slot_type(projected_type);
+                    address.declared_type       = {};
+                    address.initialized_storage = false;
+                    address.implicit_objects    = false;
+                    address.slot_payload        = true;
+                }
+                const auto resolved = resolve_type(projected_type, transition.type);
+                if (resolved.isNull()) {
+                    if (transition.change != ObjectChange::RequireLive)
+                        invalidate(logical_place, location);
+                    merge(state);
+                    continue;
+                }
+                auto after = state;
+                after.apply_transition(
+                    function,
+                    target,
+                    resolved,
+                    transition.change,
+                    transition.requires_live,
+                    location,
+                    [&](const Place&, auto transition_site) {
+                        invalidate(logical_place, transition_site);
+                    },
+                    report);
+                merge(after);
+            }
+            if (candidates) state = std::move(*candidates);
+        }
+        if (result)
+            result->merge(state);
+        else
+            result = std::move(state);
+    }
+    if (result) {
+        if (summary->unknown) result->merge(*this);
+        *this = std::move(*result);
+    }
+}
+
 auto ObjectLifetime::transfer(const clang::FunctionDecl& function,
                               const clang::CFGElement&   element,
                               InvalidatePlace            invalidate,
@@ -561,32 +1160,14 @@ auto ObjectLifetime::transfer(const clang::FunctionDecl& function,
     }
 
     const auto& context = function.getASTContext();
-    auto        check_storage =
-        [&](const Target& target, clang::QualType type, clang::SourceLocation loc) {
-            const auto& address = target.address;
-            const auto  width   = static_size(context, type);
-            if (width <= 0) return false;
-            const auto alignment = context.getTypeAlignInChars(type).getQuantity();
-            if ((address.place.path.empty() && ! address.declared_type.isNull() &&
-                 address.declared_type.isConstQualified()) ||
-                address.offset < 0 || address.offset > address.size ||
-                width > address.size - address.offset || address.alignment < alignment ||
-                address.offset % alignment != 0) {
-                diagnose(SafetyProblem::ObjectStorage, loc, address.place.root->getLocation());
-                return false;
-            }
-            for (const auto& fact : state_at(address, type))
-                if (fact.status == Status::StorageEnded) {
-                    diagnose(SafetyProblem::ObjectLifetime, loc, fact.transition);
-                    return false;
-                }
-            return true;
-        };
+    auto fits = [&](const Target& target, clang::QualType type, clang::SourceLocation location) {
+        return check_storage(function, target, type, location, diagnose);
+    };
 
     if (const auto allocator = element.getAs<clang::CFGNewAllocator>()) {
         const auto* expr = allocator->getAllocatorExpr();
         for (const auto& target : address_of(function, placement(*expr)))
-            if (check_storage(target, expr->getAllocatedType(), expr->getBeginLoc()))
+            if (fits(target, expr->getAllocatedType(), expr->getBeginLoc()))
                 change(function,
                        target,
                        expr->getAllocatedType(),
@@ -657,16 +1238,15 @@ auto ObjectLifetime::transfer(const clang::FunctionDecl& function,
         return;
     }
     if (const auto* allocation = llvm::dyn_cast<clang::CXXNewExpr>(statement)) {
-        auto type = allocation->getAllocatedType();
-        auto status =
-            allocation->hasInitializer() &&
-                    (type->isScalarType() || opaque_construction(*allocation->getInitializer()) ||
-                     allocation->getInitializationStyle() != clang::CXXNewInitializationStyle::None)
-                ? Status::Live
-                : Status::Uninitialized;
         for (const auto& target : address_of(function, placement(*allocation)))
-            if (check_storage(target, type, location))
-                change(function, target, type, status, location, invalidate);
+            apply_transition(function,
+                             target,
+                             allocation->getAllocatedType(),
+                             placement_change(*allocation),
+                             false,
+                             location,
+                             invalidate,
+                             diagnose);
         return;
     }
     if (const auto* cast = llvm::dyn_cast<clang::ImplicitCastExpr>(statement);
@@ -708,7 +1288,7 @@ auto ObjectLifetime::transfer(const clang::FunctionDecl& function,
                        (state.status == Status::Empty && state.transition.isInvalid() &&
                         target.address.implicit_objects);
             });
-            if (initializes && check_storage(target, type, location)) {
+            if (initializes && fits(target, type, location)) {
                 std::erase_if(objects_, [&](const auto& previous) {
                     return same_position(previous.address, target.address);
                 });
@@ -806,7 +1386,7 @@ auto ObjectLifetime::transfer(const clang::FunctionDecl& function,
             }))
             return;
         for (const auto& target : address_of(function, call.arguments.front()))
-            if (target.address.implicit_objects && check_storage(target, type, location))
+            if (target.address.implicit_objects && fits(target, type, location))
                 change(function, target, type, Status::Live, location, invalidate);
         return;
     }
@@ -824,15 +1404,17 @@ auto ObjectLifetime::transfer(const clang::FunctionDecl& function,
         }
         if (operation == LifetimeCall::Construct || operation == LifetimeCall::SlotWrite ||
             (operation == LifetimeCall::Start && type->isScalarType())) {
-            if (check_storage(target, type, location))
-                change(function,
-                       target,
-                       type,
-                       operation == LifetimeCall::Start && ! target.address.initialized_storage
-                           ? Status::Uninitialized
-                           : Status::Live,
-                       location,
-                       invalidate);
+            apply_transition(function,
+                             target,
+                             type,
+                             operation == LifetimeCall::Start &&
+                                     ! target.address.initialized_storage
+                                 ? ObjectChange::BeginUninitialized
+                                 : ObjectChange::BeginLive,
+                             false,
+                             location,
+                             invalidate,
+                             diagnose);
         } else if (operation != LifetimeCall::Start) {
             const auto problem = operation == LifetimeCall::Launder ? SafetyProblem::Launder
                                                                     : SafetyProblem::ObjectLifetime;

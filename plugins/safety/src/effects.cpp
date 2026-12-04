@@ -21,8 +21,8 @@ namespace safety_plugin
 namespace
 {
 
-constexpr auto recipe_version = "lito-safety-recipes-v2";
-constexpr auto index_version  = "lito-safety-effects-v2";
+constexpr auto recipe_version = "lito-safety-recipes-v3";
+constexpr auto index_version  = "lito-safety-effects-v3";
 
 auto prefix(const RelativePlace& first, const RelativePlace& second) -> bool {
     return first.root == second.root && first.path.size() <= second.path.size() &&
@@ -85,6 +85,343 @@ auto decode_places(const llvm::json::Array* array) -> std::optional<Invalidation
     return effects;
 }
 
+auto encode_sources(const PlaceEffects& sources) -> llvm::json::Object {
+    return llvm::json::Object { { "places", encode_places(sources.places) },
+                                { "writable", encode_places(sources.writable) },
+                                { "views", encode_places(sources.views) },
+                                { "unknown", sources.unknown } };
+}
+
+auto decode_sources(const llvm::json::Value& value) -> std::optional<PlaceEffects> {
+    const auto* object = value.getAsObject();
+    if (object == nullptr) return std::nullopt;
+    auto places   = decode_places(object->getArray("places"));
+    auto writable = decode_places(object->getArray("writable"));
+    auto views    = decode_places(object->getArray("views"));
+    auto unknown  = object->getBoolean("unknown");
+    if (! places || ! writable || ! views || ! unknown) return std::nullopt;
+    return PlaceEffects { std::move(*places), std::move(*writable), *unknown, std::move(*views) };
+}
+
+auto encode_returned(const ReturnedPlaces&) -> llvm::json::Object;
+auto decode_returned(const llvm::json::Value&) -> std::optional<ReturnedPlaces>;
+
+auto encode_call(const EffectCall& call) -> llvm::json::Object {
+    auto arguments = llvm::json::Array {};
+    for (const auto& [slot, argument] : call.arguments)
+        arguments.push_back(llvm::json::Array { slot, encode_place(argument) });
+    auto result =
+        llvm::json::Object { { "symbol", call.symbol }, { "arguments", std::move(arguments) } };
+    if (call.fallback) result["fallback"] = encode_sources(*call.fallback);
+    if (! call.argument_sources.empty()) {
+        auto sources = llvm::json::Array {};
+        for (const auto& [slot, source] : call.argument_sources)
+            sources.push_back(llvm::json::Array { slot, encode_returned(source) });
+        result["argument_sources"] = std::move(sources);
+    }
+    if (! call.fallback_arguments.empty()) {
+        auto slots = llvm::json::Array {};
+        for (const auto& [slot, writable] : call.fallback_arguments)
+            slots.push_back(llvm::json::Array { slot, writable });
+        result["fallback_arguments"] = std::move(slots);
+    }
+    return result;
+}
+
+auto decode_call(const llvm::json::Value& value) -> std::optional<EffectCall> {
+    const auto* call = value.getAsObject();
+    if (call == nullptr) return std::nullopt;
+    auto        name = call->getString("symbol");
+    const auto* args = call->getArray("arguments");
+    if (! name || args == nullptr) return std::nullopt;
+    auto result = EffectCall { name->str() };
+    for (const auto& value : *args) {
+        const auto* arg = value.getAsArray();
+        if (arg == nullptr || arg->size() != 2) return std::nullopt;
+        auto slot  = arg->front().getAsInteger();
+        auto place = decode_place((*arg)[1]);
+        if (! slot || ! place || *slot < -1 || *slot > std::numeric_limits<int>::max())
+            return std::nullopt;
+        if (! result.arguments.emplace(static_cast<int>(*slot), std::move(*place)).second)
+            return std::nullopt;
+    }
+    if (const auto* fallback = call->get("fallback")) {
+        result.fallback = decode_sources(*fallback);
+        if (! result.fallback) return std::nullopt;
+    }
+    if (const auto* sources = call->get("argument_sources")) {
+        const auto* array = sources->getAsArray();
+        if (array == nullptr) return std::nullopt;
+        for (const auto& item : *array) {
+            const auto* entry = item.getAsArray();
+            if (entry == nullptr || entry->size() != 2) return std::nullopt;
+            auto slot   = entry->front().getAsInteger();
+            auto source = decode_returned((*entry)[1]);
+            if (! slot || *slot < -1 || *slot > std::numeric_limits<int>::max() || ! source ||
+                ! result.argument_sources.emplace(static_cast<int>(*slot), std::move(*source))
+                      .second)
+                return std::nullopt;
+        }
+    }
+    if (const auto* fallback = call->get("fallback_arguments")) {
+        const auto* array = fallback->getAsArray();
+        if (array == nullptr) return std::nullopt;
+        for (const auto& item : *array) {
+            const auto* entry = item.getAsArray();
+            if (entry == nullptr || entry->size() != 2) return std::nullopt;
+            auto slot     = entry->front().getAsInteger();
+            auto writable = (*entry)[1].getAsBoolean();
+            if (! slot || *slot < -1 || *slot > std::numeric_limits<int>::max() || ! writable ||
+                ! result.argument_sources.contains(static_cast<int>(*slot)) ||
+                ! result.fallback_arguments.emplace(static_cast<int>(*slot), *writable).second)
+                return std::nullopt;
+        }
+    }
+    return result;
+}
+
+template<typename Range, typename Encode>
+auto encode_array(const Range& entries, Encode encode) -> llvm::json::Array {
+    auto result = llvm::json::Array {};
+    for (const auto& entry : entries) result.push_back(encode(entry));
+    return result;
+}
+
+template<typename Decode>
+auto decode_array(const llvm::json::Array* array, Decode decode) {
+    using Entry = typename std::invoke_result_t<Decode, const llvm::json::Value&>::value_type;
+    auto result = std::optional<std::vector<Entry>> {};
+    if (array == nullptr) return result;
+    result.emplace();
+    for (const auto& item : *array) {
+        auto entry = decode(item);
+        if (! entry) {
+            result.reset();
+            break;
+        }
+        result->push_back(std::move(*entry));
+    }
+    return result;
+}
+
+auto encode_returned(const ReturnedPlaces& returned) -> llvm::json::Object {
+    return llvm::json::Object { { "direct", encode_sources(returned.direct) },
+                                { "forwarded", encode_array(returned.forwarded, encode_call) },
+                                { "borrow_sources", returned.borrow_sources } };
+}
+
+auto decode_returned(const llvm::json::Value& value) -> std::optional<ReturnedPlaces> {
+    const auto* object = value.getAsObject();
+    const auto* direct = object == nullptr ? nullptr : object->get("direct");
+    if (direct == nullptr) return std::nullopt;
+    auto sources = decode_sources(*direct);
+    auto calls   = decode_array(object->getArray("forwarded"), decode_call);
+    auto borrows = object->getBoolean("borrow_sources");
+    if (! sources || ! calls || ! borrows) return std::nullopt;
+    return ReturnedPlaces { std::move(*sources), std::move(*calls), *borrows };
+}
+
+auto encode_transition(const ObjectTransition& transition) -> llvm::json::Object {
+    return llvm::json::Object { { "target", encode_place(transition.target) },
+                                { "type", transition.type },
+                                { "change", static_cast<int>(transition.change) },
+                                { "slot_payload", transition.slot_payload },
+                                { "requires_live", transition.requires_live } };
+}
+
+auto decode_transition(const llvm::json::Value& value) -> std::optional<ObjectTransition> {
+    const auto* object = value.getAsObject();
+    const auto* target = object == nullptr ? nullptr : object->get("target");
+    if (target == nullptr) return std::nullopt;
+    auto place         = decode_place(*target);
+    auto type          = object->getString("type");
+    auto change        = object->getInteger("change");
+    auto slot          = object->getBoolean("slot_payload");
+    auto requires_live = object->getBoolean("requires_live");
+    if (! place || ! type || ! change || ! slot || ! requires_live || *change < 0 ||
+        *change > static_cast<int>(ObjectChange::RequireLive))
+        return std::nullopt;
+    return ObjectTransition {
+        std::move(*place), type->str(), static_cast<ObjectChange>(*change), *slot, *requires_live
+    };
+}
+
+auto encode_step(const ObjectStep& step) -> llvm::json::Object {
+    if (const auto* transition = std::get_if<ObjectTransition>(&step.effect))
+        return llvm::json::Object { { "transition", encode_transition(*transition) } };
+    return llvm::json::Object { { "call", encode_call(std::get<EffectCall>(step.effect)) },
+                                { "unwinding", step.unwinding } };
+}
+
+auto decode_step(const llvm::json::Value& value) -> std::optional<ObjectStep> {
+    const auto* object = value.getAsObject();
+    if (object == nullptr) return std::nullopt;
+    if (const auto* transition = object->get("transition")) {
+        auto decoded = decode_transition(*transition);
+        if (decoded) return ObjectStep { std::move(*decoded) };
+        return std::nullopt;
+    }
+    const auto* call      = object->get("call");
+    auto        unwinding = object->getBoolean("unwinding");
+    if (call == nullptr || ! unwinding) return std::nullopt;
+    auto decoded = decode_call(*call);
+    if (! decoded) return std::nullopt;
+    return ObjectStep { std::move(*decoded), *unwinding };
+}
+
+template<typename Effects, typename Encode>
+auto encode_object_paths(const Effects& effects, Encode encode) -> llvm::json::Object {
+    auto path = [&](const auto& steps) {
+        return encode_array(steps, encode);
+    };
+    return llvm::json::Object { { "normal", encode_array(effects.normal, path) },
+                                { "exceptional", encode_array(effects.exceptional, path) },
+                                { "unknown", effects.unknown } };
+}
+
+template<typename Effects, typename Decode>
+auto decode_object_paths(const llvm::json::Value& value, Decode decode) -> std::optional<Effects> {
+    const auto* object = value.getAsObject();
+    if (object == nullptr) return std::nullopt;
+    auto path = [&](const auto& steps) {
+        return decode_array(steps.getAsArray(), decode);
+    };
+    auto normal      = decode_array(object->getArray("normal"), path);
+    auto exceptional = decode_array(object->getArray("exceptional"), path);
+    auto unknown     = object->getBoolean("unknown");
+    if (! normal || ! exceptional || ! unknown) return std::nullopt;
+    return Effects { std::move(*normal), std::move(*exceptional), *unknown };
+}
+
+auto encode_location(const auto& access) -> llvm::json::Array {
+    return llvm::json::Array { access.file, access.line, access.column };
+}
+
+auto decode_location(const llvm::json::Object& object, auto& access) -> bool {
+    const auto* location = object.getArray("location");
+    if (location == nullptr || location->size() != 3) return false;
+    auto file   = (*location)[0].getAsString();
+    auto line   = (*location)[1].getAsInteger();
+    auto column = (*location)[2].getAsInteger();
+    if (! file || ! line || ! column || *line < 0 || *column < 0 ||
+        *line > std::numeric_limits<unsigned>::max() ||
+        *column > std::numeric_limits<unsigned>::max())
+        return false;
+    access.file   = file->str();
+    access.line   = static_cast<unsigned>(*line);
+    access.column = static_cast<unsigned>(*column);
+    return true;
+}
+
+auto encode_aliases(const AliasEffects& aliases) -> llvm::json::Object {
+    const auto encode = [](const AliasConstraint& constraint) -> llvm::json::Object {
+        return llvm::json::Object { { "borrowed", encode_place(constraint.borrowed) },
+                                    { "modified", encode_place(constraint.modified) },
+                                    { "location", encode_location(constraint) } };
+    };
+    return llvm::json::Object { { "constraints", encode_array(aliases.constraints, encode) },
+                                { "unknown", aliases.unknown } };
+}
+
+auto decode_aliases(const llvm::json::Value& value) -> std::optional<AliasEffects> {
+    const auto* object = value.getAsObject();
+    if (object == nullptr) return std::nullopt;
+    auto unknown = object->getBoolean("unknown");
+    if (! unknown) return std::nullopt;
+    auto result = AliasEffects { .unknown = *unknown };
+    auto decode = [](const llvm::json::Value& value) -> std::optional<AliasConstraint> {
+        const auto* entry = value.getAsObject();
+        if (entry == nullptr) return std::nullopt;
+        const auto* borrowed = entry->get("borrowed");
+        const auto* modified = entry->get("modified");
+        if (borrowed == nullptr || modified == nullptr) return std::nullopt;
+        auto first  = decode_place(*borrowed);
+        auto second = decode_place(*modified);
+        if (! first || ! second) return std::nullopt;
+        auto constraint = AliasConstraint { std::move(*first), std::move(*second) };
+        if (! decode_location(*entry, constraint)) return std::nullopt;
+        return constraint;
+    };
+    auto constraints = decode_array(object->getArray("constraints"), decode);
+    if (! constraints) return std::nullopt;
+    result.constraints.insert(std::make_move_iterator(constraints->begin()),
+                              std::make_move_iterator(constraints->end()));
+    return result;
+}
+
+auto encode_access(const AliasAccess& access) -> llvm::json::Object {
+    auto result = llvm::json::Object { { "borrowed", encode_returned(access.borrowed) },
+                                       { "location", encode_location(access) } };
+    if (const auto* place = std::get_if<RelativePlace>(&access.modified))
+        result["modified"] = encode_place(*place);
+    else
+        result["call"] = encode_call(std::get<EffectCall>(access.modified));
+    return result;
+}
+
+auto decode_access(const llvm::json::Value& value) -> std::optional<AliasAccess> {
+    const auto* object = value.getAsObject();
+    if (object == nullptr) return std::nullopt;
+    const auto* source = object->get("borrowed");
+    const auto* place  = object->get("modified");
+    const auto* call   = object->get("call");
+    if (source == nullptr || (place == nullptr) == (call == nullptr)) return std::nullopt;
+    auto borrowed = decode_returned(*source);
+    if (! borrowed) return std::nullopt;
+    auto result = AliasAccess { std::move(*borrowed), RelativePlace {} };
+    if (place != nullptr) {
+        auto modified = decode_place(*place);
+        if (! modified) return std::nullopt;
+        result.modified = std::move(*modified);
+    } else {
+        auto modified = decode_call(*call);
+        if (! modified) return std::nullopt;
+        result.modified = std::move(*modified);
+    }
+    if (! decode_location(*object, result)) return std::nullopt;
+    return result;
+}
+
+template<typename Item, typename Decode, typename Merge>
+auto merge_member(const llvm::json::Object& object,
+                  llvm::StringRef           name,
+                  std::optional<Item>&      target,
+                  Decode                    decode,
+                  Merge                     merge) -> bool {
+    const auto* value = object.get(name);
+    if (value == nullptr) return true;
+    auto entry = decode(*value);
+    if (! entry) return false;
+    if (target)
+        merge(*target, *entry);
+    else
+        target = std::move(entry);
+    return true;
+}
+
+auto merge_sources(PlaceEffects& first, const PlaceEffects& second) -> void {
+    for (const auto& place : second.places) insert(first.places, place);
+    for (const auto& place : second.writable) insert(first.writable, place);
+    for (const auto& place : second.views) insert(first.views, place);
+    first.unknown |= second.unknown;
+}
+
+auto merge_returned(ReturnedPlaces& first, const ReturnedPlaces& second) -> void {
+    merge_sources(first.direct, second.direct);
+    first.forwarded.append_range(second.forwarded);
+}
+
+auto merge_flow(ObjectFlow& first, const ObjectFlow& second) -> void {
+    first.normal.append_range(second.normal);
+    first.exceptional.append_range(second.exceptional);
+    first.unknown |= second.unknown;
+}
+
+auto merge_aliases(AliasEffects& first, const AliasEffects& second) -> void {
+    first.constraints.insert(second.constraints.begin(), second.constraints.end());
+    first.unknown |= second.unknown;
+}
+
 auto read_json(std::string_view path) -> std::optional<llvm::json::Value> {
     auto file = llvm::MemoryBuffer::getFile(path);
     if (! file) return std::nullopt;
@@ -118,35 +455,329 @@ auto read_recipes(std::string_view path, EffectRecipes& recipes) -> bool {
     for (const auto& value : *array) {
         const auto* object = value.getAsObject();
         if (object == nullptr) return false;
-        auto        symbol    = object->getString("symbol");
-        auto        complete  = object->getBoolean("complete");
-        auto        coroutine = object->getBoolean("coroutine");
-        auto        direct    = decode_places(object->getArray("direct"));
-        const auto* calls     = object->getArray("calls");
-        if (! symbol || ! complete || ! coroutine || ! direct || calls == nullptr) return false;
+        auto symbol         = object->getString("symbol");
+        auto complete       = object->getBoolean("complete");
+        auto coroutine      = object->getBoolean("coroutine");
+        auto direct         = decode_places(object->getArray("direct"));
+        auto calls          = decode_array(object->getArray("calls"), decode_call);
+        auto alias_calls    = decode_array(object->getArray("alias_calls"), decode_call);
+        auto alias_accesses = decode_array(object->getArray("alias_accesses"), decode_access);
+        if (! symbol || ! complete || ! coroutine || ! direct || ! calls || ! alias_calls ||
+            ! alias_accesses)
+            return false;
         auto& recipe = recipes[symbol->str()];
         recipe.complete &= *complete;
         recipe.coroutine_entry |= *coroutine;
-        for (auto& effect : *direct) insert(recipe.direct, effect);
-        for (const auto& entry : *calls) {
-            const auto* call = entry.getAsObject();
-            if (call == nullptr) return false;
-            auto        name = call->getString("symbol");
-            const auto* args = call->getArray("arguments");
-            if (! name || args == nullptr) return false;
-            auto parsed = EffectCall { name->str(), {} };
-            for (const auto& value : *args) {
-                const auto* arg = value.getAsArray();
-                if (arg == nullptr || arg->size() != 2) return false;
-                auto slot  = arg->front().getAsInteger();
-                auto place = decode_place((*arg)[1]);
-                if (! slot || ! place || *slot < -1 || *slot > std::numeric_limits<int>::max())
-                    return false;
-                if (! parsed.arguments.emplace(static_cast<int>(*slot), std::move(*place)).second)
-                    return false;
+        for (const auto& effect : *direct) insert(recipe.direct, effect);
+        recipe.calls.append_range(*calls);
+        recipe.alias_calls.append_range(*alias_calls);
+        recipe.alias_accesses.append_range(*alias_accesses);
+        if (! merge_member(
+                *object, "borrows", recipe.returned_borrows, decode_returned, merge_returned) ||
+            ! merge_member(*object, "captures", recipe.captures, decode_returned, merge_returned) ||
+            ! merge_member(
+                *object,
+                "objects",
+                recipe.objects,
+                [](const auto& value) {
+                    return decode_object_paths<ObjectFlow>(value, decode_step);
+                },
+                merge_flow) ||
+            ! merge_member(*object, "aliases", recipe.aliases, decode_aliases, merge_aliases))
+            return false;
+    }
+    return true;
+}
+
+auto remap(const EffectCall& call, const RelativePlace& place) -> std::optional<RelativePlace> {
+    const auto found = call.arguments.find(place.root);
+    if (found == call.arguments.end()) return std::nullopt;
+    return substitution(found->second, place);
+}
+
+using SourceIndex  = std::map<std::string, PlaceEffects>;
+using SourceRecipe = std::optional<ReturnedPlaces> EffectRecipe::*;
+
+auto compose_sources(PlaceEffects&         result,
+                     const ReturnedPlaces& recipe,
+                     const SourceIndex&    index,
+                     const SourceIndex&    borrows) -> void {
+    merge_sources(result, recipe.direct);
+    for (const auto& call : recipe.forwarded) {
+        const auto& domain           = recipe.borrow_sources ? borrows : index;
+        const auto  compose_argument = [&](const ReturnedPlaces& source,
+                                           bool                  writable,
+                                           bool                  view,
+                                           const RelativePlace*  projection = nullptr) {
+            auto sources = PlaceEffects {};
+            compose_sources(sources, source, domain, borrows);
+            if (writable) sources.writable = sources.places;
+            if (view) sources.views = sources.places;
+            if (projection != nullptr && ! projection->path.empty()) {
+                const auto project = [&](const Invalidations& from, Invalidations& to) {
+                    for (const auto& place : from) insert(to, substitution(place, *projection));
+                };
+                project(sources.places, result.places);
+                project(sources.writable, result.writable);
+                project(sources.views, result.views);
+                result.unknown |= sources.unknown;
+            } else {
+                merge_sources(result, sources);
             }
-            recipe.calls.push_back(std::move(parsed));
+        };
+        const auto fallback = [&] {
+            if (call.fallback) merge_sources(result, *call.fallback);
+            for (const auto& [slot, writable] : call.fallback_arguments)
+                compose_argument(call.argument_sources.at(slot), writable, false);
+        };
+        const auto callee = domain.find(call.symbol);
+        if (callee == domain.end()) {
+            fallback();
+            if (! call.fallback && call.fallback_arguments.empty()) result.unknown = true;
+            continue;
         }
+        for (const auto& place : callee->second.places) {
+            const auto includes = [&](const Invalidations& properties) {
+                return std::ranges::any_of(properties, [&](const auto& part) {
+                    return prefix(part, place) || prefix(place, part);
+                });
+            };
+            const auto writable = includes(callee->second.writable);
+            const auto view     = includes(callee->second.views);
+            if (const auto input = call.argument_sources.find(place.root);
+                input != call.argument_sources.end()) {
+                compose_argument(input->second, writable, view, &place);
+            } else if (auto relative = remap(call, place)) {
+                if (writable) insert(result.writable, *relative);
+                if (view) insert(result.views, *relative);
+                insert(result.places, std::move(*relative));
+            } else {
+                result.unknown = true;
+            }
+        }
+        if (callee->second.unknown) {
+            fallback();
+            result.unknown |= ! call.fallback && call.fallback_arguments.empty();
+        }
+    }
+}
+
+auto infer_sources(const EffectRecipes& recipes,
+                   SourceRecipe         member,
+                   const SourceIndex*   borrows = nullptr) -> SourceIndex {
+    auto index = SourceIndex {};
+    for (const auto& [symbol, recipe] : recipes)
+        if (const auto& sources = recipe.*member) index.emplace(symbol, sources->direct);
+
+    bool changed;
+    do {
+        changed = false;
+        for (auto& [symbol, sources] : index) {
+            auto updated = sources;
+            compose_sources(updated,
+                            *(recipes.at(symbol).*member),
+                            index,
+                            borrows == nullptr ? index : *borrows);
+            if (updated != sources) {
+                sources = std::move(updated);
+                changed = true;
+            }
+        }
+    } while (changed);
+    return index;
+}
+
+using ObjectPath  = std::vector<ObjectTransition>;
+using ObjectPaths = std::vector<ObjectPath>;
+using ObjectIndex = std::map<std::string, ObjectEffects>;
+
+constexpr std::size_t object_path_limit = 16;
+constexpr std::size_t object_step_limit = 24;
+
+auto add_path(ObjectPaths& paths, ObjectPath path, bool& unknown) -> void {
+    if (path.size() > object_step_limit) {
+        // The retained prefix is only a possible trace.
+        path.resize(object_step_limit);
+        unknown = true;
+    }
+    const auto position = std::ranges::lower_bound(paths, path);
+    if (position != paths.end() && *position == path) return;
+    if (paths.size() == object_path_limit) {
+        unknown = true;
+        return;
+    }
+    paths.insert(position, std::move(path));
+}
+
+auto expand_objects(const std::vector<std::vector<ObjectStep>>& flow,
+                    const ObjectIndex&                          index,
+                    ObjectPaths&                                result,
+                    bool&                                       unknown) -> void {
+    for (const auto& path : flow) {
+        auto prefixes = ObjectPaths { ObjectPath {} };
+        for (const auto& step : path) {
+            if (const auto* transition = std::get_if<ObjectTransition>(&step.effect)) {
+                for (auto& prefix : prefixes) {
+                    if (prefix.size() < object_step_limit)
+                        prefix.push_back(*transition);
+                    else
+                        unknown = true;
+                }
+                continue;
+            }
+            const auto& call   = std::get<EffectCall>(step.effect);
+            const auto  callee = index.find(call.symbol);
+            if (callee == index.end()) {
+                unknown |= ! call.arguments.empty();
+                continue;
+            }
+            unknown |= callee->second.unknown && ! call.arguments.empty();
+            const auto& endings =
+                step.unwinding ? callee->second.exceptional : callee->second.normal;
+            auto composed = ObjectPaths {};
+            if (callee->second.unknown) composed = prefixes;
+            for (const auto& suffix : endings) {
+                auto mapped = ObjectPath {};
+                for (const auto& transition : suffix) {
+                    if (auto target = remap(call, transition.target)) {
+                        auto       effect   = transition;
+                        const auto argument = call.arguments.find(transition.target.root);
+                        if (argument->second.path.size() + transition.target.path.size() > 16) {
+                            unknown = true;
+                            continue;
+                        }
+                        effect.target = std::move(*target);
+                        mapped.push_back(std::move(effect));
+                    }
+                }
+                for (auto prefix : prefixes) {
+                    prefix.append_range(mapped);
+                    add_path(composed, std::move(prefix), unknown);
+                }
+            }
+            prefixes = std::move(composed);
+        }
+        for (auto& prefix : prefixes) add_path(result, std::move(prefix), unknown);
+    }
+}
+
+auto infer_objects(const EffectRecipes& recipes) -> ObjectIndex {
+    auto index = ObjectIndex {};
+    for (const auto& [symbol, recipe] : recipes)
+        if (recipe.objects) index.try_emplace(symbol);
+    bool changed;
+    do {
+        changed = false;
+        for (auto& [symbol, effects] : index) {
+            auto        updated = effects;
+            const auto& flow    = *recipes.at(symbol).objects;
+            updated.unknown |= flow.unknown;
+            expand_objects(flow.normal, index, updated.normal, updated.unknown);
+            expand_objects(flow.exceptional, index, updated.exceptional, updated.unknown);
+            if (updated != effects) {
+                effects = std::move(updated);
+                changed = true;
+            }
+        }
+    } while (changed);
+    return index;
+}
+
+auto infer_aliases(const EffectRecipes&                        recipes,
+                   const std::map<std::string, Invalidations>& invalidations,
+                   const ObjectIndex&                          objects,
+                   const SourceIndex& borrows) -> std::map<std::string, AliasEffects> {
+    auto index = std::map<std::string, AliasEffects> {};
+    for (const auto& [symbol, recipe] : recipes) {
+        if (! recipe.aliases) continue;
+        auto& aliases = index.emplace(symbol, *recipe.aliases).first->second;
+        for (const auto& access : recipe.alias_accesses) {
+            auto sources = PlaceEffects {};
+            compose_sources(sources, access.borrowed, borrows, borrows);
+            aliases.unknown |= sources.unknown;
+            if (sources.places.empty()) continue;
+            const auto include = [&](const RelativePlace& modified) {
+                for (const auto& borrowed : sources.places)
+                    if (modified.root != borrowed.root)
+                        aliases.constraints.insert(
+                            { borrowed, modified, access.file, access.line, access.column });
+            };
+            if (const auto* modified = std::get_if<RelativePlace>(&access.modified)) {
+                include(*modified);
+                continue;
+            }
+            const auto& call           = std::get<EffectCall>(access.modified);
+            const auto  include_mapped = [&](const RelativePlace& place) {
+                if (auto modified = remap(call, place)) include(*modified);
+            };
+            const auto modifies = invalidations.find(call.symbol);
+            if (modifies != invalidations.end()) {
+                for (const auto& place : modifies->second) include_mapped(place);
+            } else {
+                aliases.unknown = true;
+            }
+            if (const auto state = objects.find(call.symbol); state != objects.end()) {
+                auto collect = [&](const ObjectPaths& paths) {
+                    for (const auto& path : paths)
+                        for (const auto& transition : path)
+                            if (transition.change != ObjectChange::RequireLive)
+                                include_mapped(transition.target);
+                };
+                collect(state->second.normal);
+                collect(state->second.exceptional);
+            }
+        }
+    }
+    bool changed;
+    do {
+        changed = false;
+        for (auto& [symbol, effects] : index) {
+            auto updated = effects;
+            for (const auto& call : recipes.at(symbol).alias_calls) {
+                const auto callee = index.find(call.symbol);
+                if (callee == index.end()) {
+                    updated.unknown |= ! call.arguments.empty();
+                    continue;
+                }
+                updated.unknown |= callee->second.unknown;
+                for (const auto& constraint : callee->second.constraints) {
+                    auto borrowed = remap(call, constraint.borrowed);
+                    auto modified = remap(call, constraint.modified);
+                    if (borrowed && modified)
+                        updated.constraints.insert({ std::move(*borrowed),
+                                                     std::move(*modified),
+                                                     constraint.file,
+                                                     constraint.line,
+                                                     constraint.column });
+                }
+            }
+            if (updated != effects) {
+                effects = std::move(updated);
+                changed = true;
+            }
+        }
+    } while (changed);
+    return index;
+}
+
+template<typename Index, typename Encode>
+auto encode_index(const Index& index, Encode encode) -> llvm::json::Array {
+    auto array = llvm::json::Array {};
+    for (const auto& [symbol, entry] : index)
+        array.push_back(llvm::json::Array { symbol, encode(entry) });
+    return array;
+}
+
+template<typename Index, typename Decode>
+auto decode_index(const llvm::json::Array* array, Index& index, Decode decode) -> bool {
+    if (array == nullptr) return false;
+    for (const auto& value : *array) {
+        const auto* item = value.getAsArray();
+        if (item == nullptr || item->size() != 2) return false;
+        auto symbol = item->front().getAsString();
+        auto entry  = decode((*item)[1]);
+        if (! symbol || ! entry || ! index.emplace(symbol->str(), std::move(*entry)).second)
+            return false;
     }
     return true;
 }
@@ -208,25 +839,31 @@ auto infer_effects(const EffectRecipes& recipes) -> EffectIndex {
             }
         }
     } while (changed);
+    result.returned_borrows = infer_sources(recipes, &EffectRecipe::returned_borrows);
+    result.captures = infer_sources(recipes, &EffectRecipe::captures, &result.returned_borrows);
+    result.objects  = infer_objects(recipes);
+    result.aliases =
+        infer_aliases(recipes, result.invalidations, result.objects, result.returned_borrows);
     return result;
 }
 
 auto write_effect_recipes(std::string_view path, const EffectRecipes& recipes) -> bool {
     auto array = llvm::json::Array {};
     for (const auto& [symbol, recipe] : recipes) {
-        auto calls = llvm::json::Array {};
-        for (const auto& call : recipe.calls) {
-            auto arguments = llvm::json::Array {};
-            for (const auto& [slot, argument] : call.arguments)
-                arguments.push_back(llvm::json::Array { slot, encode_place(argument) });
-            calls.push_back(llvm::json::Object { { "symbol", call.symbol },
-                                                 { "arguments", std::move(arguments) } });
-        }
-        array.push_back(llvm::json::Object { { "symbol", symbol },
-                                             { "complete", recipe.complete },
-                                             { "coroutine", recipe.coroutine_entry },
-                                             { "direct", encode_places(recipe.direct) },
-                                             { "calls", std::move(calls) } });
+        auto entry =
+            llvm::json::Object { { "symbol", symbol },
+                                 { "complete", recipe.complete },
+                                 { "coroutine", recipe.coroutine_entry },
+                                 { "direct", encode_places(recipe.direct) },
+                                 { "calls", encode_array(recipe.calls, encode_call) },
+                                 { "alias_calls", encode_array(recipe.alias_calls, encode_call) },
+                                 { "alias_accesses",
+                                   encode_array(recipe.alias_accesses, encode_access) } };
+        if (recipe.returned_borrows) entry["borrows"] = encode_returned(*recipe.returned_borrows);
+        if (recipe.captures) entry["captures"] = encode_returned(*recipe.captures);
+        if (recipe.objects) entry["objects"] = encode_object_paths(*recipe.objects, encode_step);
+        if (recipe.aliases) entry["aliases"] = encode_aliases(*recipe.aliases);
+        array.push_back(std::move(entry));
     }
     return write_json(
         path,
@@ -250,9 +887,18 @@ auto merge_effect_recipes(std::string_view list, std::string_view output) -> boo
     auto coroutines = llvm::json::Array {};
     for (const auto& symbol : inferred.coroutines) coroutines.push_back(symbol);
     return write_json(output,
-                      llvm::json::Object { { "version", index_version },
-                                           { "functions", std::move(array) },
-                                           { "coroutines", std::move(coroutines) } });
+                      llvm::json::Object {
+                          { "version", index_version },
+                          { "functions", std::move(array) },
+                          { "coroutines", std::move(coroutines) },
+                          { "borrows", encode_index(inferred.returned_borrows, encode_sources) },
+                          { "captures", encode_index(inferred.captures, encode_sources) },
+                          { "objects",
+                            encode_index(inferred.objects,
+                                         [](const auto& entry) {
+                                             return encode_object_paths(entry, encode_transition);
+                                         }) },
+                          { "aliases", encode_index(inferred.aliases, encode_aliases) } });
 }
 
 auto read_effect_index(std::string_view path) -> std::optional<EffectIndex> {
@@ -276,6 +922,15 @@ auto read_effect_index(std::string_view path) -> std::optional<EffectIndex> {
             ! index.invalidations.emplace(symbol->str(), std::move(*effects)).second)
             return std::nullopt;
     }
+    if (! decode_index(object->getArray("borrows"), index.returned_borrows, decode_sources) ||
+        ! decode_index(object->getArray("captures"), index.captures, decode_sources) ||
+        ! decode_index(object->getArray("objects"),
+                       index.objects,
+                       [](const auto& value) {
+                           return decode_object_paths<ObjectEffects>(value, decode_transition);
+                       }) ||
+        ! decode_index(object->getArray("aliases"), index.aliases, decode_aliases))
+        return std::nullopt;
     return index;
 }
 
