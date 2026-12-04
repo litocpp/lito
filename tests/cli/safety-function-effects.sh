@@ -195,6 +195,25 @@ int native_reference_projection() {
     unavailable(value);
     return item;
 }
+
+struct Block {
+    int coefficients[64];
+};
+
+struct Component {
+    Block block;
+    auto coefficients() & [[clang::lifetimebound]] -> Block& { return block; }
+};
+
+static int advance(Block& block) {
+    [[unsafe]] { return ++block.coefficients[0]; }
+}
+
+int assign_through_native_reference(Component& component, bool clear) {
+    auto& block = component.coefficients();
+    if (clear) block = Block{};
+    return advance(block);
+}
 CPP
 
 build() {
@@ -315,6 +334,30 @@ int native_source_goes_out_of_scope() {
     [[unsafe]] {
         return *pointer; // final: safety: use of a potentially invalidated borrow
     }
+}
+
+int& native_reference_cannot_escape_after_assignment() {
+    Pair value;
+    auto& item = ordinary_reference(value);
+    item = 1;
+    return item; // final: safety: returning a borrow of a local object
+}
+
+struct [[safety::borrowed]] PointerView {
+    const int* pointer;
+};
+
+struct Slot {
+    int value;
+    PointerView borrow() const [[clang::lifetimebound]] { return {&value}; }
+};
+
+PointerView view_replaced_through_reference(const Slot& caller) {
+    auto view = caller.borrow();
+    auto& alias = view;
+    Slot local{1};
+    alias = local.borrow();
+    return alias; // final: safety: returning a borrow of a local object
 }
 
 static auto branch_view(const Pair& value, bool left) -> View {

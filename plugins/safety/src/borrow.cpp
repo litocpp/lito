@@ -655,6 +655,7 @@ struct Bind {
     const clang::VarDecl*       variable;
     const clang::Expr*          expression;
     const clang::CXXMethodDecl* assignment {};
+    bool                        loan_value_only {};
 };
 
 struct Invocation {
@@ -1750,8 +1751,13 @@ class FunctionAnalysis {
     auto bind(BorrowState& state, const Bind& bind_event) -> void {
         const auto& variable     = *bind_event.variable;
         const auto* expression   = bind_event.expression;
-        const auto  trace_native = alias_recipe_ != nullptr && native_borrow(variable.getType());
+        const auto  trace_native = ! bind_event.loan_value_only && alias_recipe_ != nullptr &&
+                                   native_borrow(variable.getType());
         auto        binding      = origins(state, expression, &variable, trace_native);
+        if (bind_event.loan_value_only)
+            std::erase_if(binding, [](const Borrow& borrow) {
+                return borrow.loan == nullptr;
+            });
         if (trace_native && binding.empty()) {
             auto place = resolve_place(function_, expression, PlaceKind::Storage);
             if (alias_source(function_, place))
@@ -1775,7 +1781,7 @@ class FunctionAnalysis {
                               });
             }
         }
-        expire_loan_binding(state, variable);
+        expire_loan_binding(state, variable, bind_event.loan_value_only);
         merge_borrows(state, binding);
     }
 
@@ -2297,13 +2303,14 @@ class FunctionAnalysis {
                 auto& events      = points.emplace_back(ProgramPoint { element, {} }).events;
                 auto  add_binding = [&](const clang::VarDecl*       variable,
                                         const clang::Expr*          value,
-                                        const clang::CXXMethodDecl* method = nullptr) {
+                                        const clang::CXXMethodDecl* method          = nullptr,
+                                        bool                        loan_value_only = false) {
                     if (variable != nullptr && variable->hasLocalStorage() &&
                         (is_borrowed(variable->getType()) || native_borrow(variable->getType()) ||
                          (check_tasks_ && is_rstd_coroutine_task(variable->getType())) ||
                          (check_loans_ && variable->getType()->isRecordType() &&
                           (method == nullptr || method->isDefaulted()))))
-                        events.emplace_back(Bind { variable, value, method });
+                        events.emplace_back(Bind { variable, value, method, loan_value_only });
                 };
                 if (const auto end = element.getAs<clang::CFGLifetimeEnds>()) {
                     const auto* variable = end->getVarDecl();
@@ -2341,10 +2348,23 @@ class FunctionAnalysis {
                             add_binding(variable, variable->getInit());
                 } else if (auto [target, value] = summarized_assignment(*statement);
                            target != nullptr) {
-                    add_binding(local_variable(target),
-                                value,
-                                llvm::dyn_cast_or_null<clang::CXXMethodDecl>(
-                                    call_from(*statement).function));
+                    const auto* variable = local_variable(target);
+                    if (variable != nullptr) {
+                        const auto type   = variable->getType();
+                        const auto object = type.getNonReferenceType();
+                        const auto carries_borrow =
+                            object->isPointerType() || is_borrowed(object) ||
+                            (check_tasks_ && is_rstd_coroutine_task(object));
+                        // A record can carry an explicit loan without a type annotation.
+                        const auto loan_value_only = type->isReferenceType() && ! carries_borrow &&
+                                                     check_loans_ && object->isRecordType();
+                        if (! type->isReferenceType() || carries_borrow || loan_value_only)
+                            add_binding(variable,
+                                        value,
+                                        llvm::dyn_cast_or_null<clang::CXXMethodDecl>(
+                                            call_from(*statement).function),
+                                        loan_value_only);
+                    }
                 } else if (const auto* ret = llvm::dyn_cast<clang::ReturnStmt>(statement)) {
                     events.emplace_back(ret);
                 } else if (const auto* ret = llvm::dyn_cast<clang::CoreturnStmt>(statement)) {
@@ -2458,7 +2478,8 @@ class FunctionAnalysis {
                         : ReturnedPlaces { .direct = { .unknown = true } };
                 state.alias_views.insert_or_assign(binding->variable, std::move(sources));
             }
-            if (check_tasks_ && (native_borrow(type) || is_rstd_coroutine_task(type)))
+            if (check_tasks_ && ! binding->loan_value_only &&
+                (native_borrow(type) || is_rstd_coroutine_task(type)))
                 bind_capture(state, *binding);
         } else if (const auto* use = std::get_if<Access>(&event)) {
             if (! reporting_) return;

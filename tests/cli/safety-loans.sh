@@ -212,6 +212,16 @@ void possibly_escaped() {
     value.value = 1; // expect: safety: access conflicts with a live borrow
 }
 
+int loan_replaced_through_reference(Cell& caller) {
+    auto view = caller.read();
+    auto& alias = view;
+    {
+        Cell local;
+        alias = local.read();
+    }
+    return alias.get(); // expect: safety: use of a potentially invalidated borrow
+}
+
 [[safety::borrow(shared)]]
 Shared wrong_source(const Cell& value [[clang::lifetimebound]], const Cell& other) {
     return other.read(); // expect: safety: borrowed result does not satisfy its permission contract

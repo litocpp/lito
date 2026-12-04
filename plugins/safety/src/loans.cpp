@@ -240,12 +240,14 @@ auto transfer_loan(BorrowState&          state,
     }
 }
 
-auto expire_loan_binding(BorrowState& state, const clang::VarDecl& binding) -> void {
+auto expire_loan_binding(BorrowState& state, const clang::VarDecl& binding, bool loans_only)
+    -> void {
+    const auto matches = [&](const Borrow& borrow) {
+        return borrow.view == &binding && (! loans_only || borrow.loan != nullptr);
+    };
     for (auto& borrow : state)
-        if (borrow.view == &binding && borrow.escaped) borrow.view = nullptr;
-    std::erase_if(state, [&](const Borrow& borrow) {
-        return borrow.view == &binding;
-    });
+        if (matches(borrow) && borrow.escaped) borrow.view = nullptr;
+    std::erase_if(state, matches);
 }
 
 auto same_loan(const Borrow& lhs, const Borrow& rhs) -> bool {
