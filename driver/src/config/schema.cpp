@@ -196,7 +196,7 @@ auto configured_build_options(const Option<lito::config::wire::Build>& build)
     -> ConfigResult<ProjectBuildOptions> {
     auto result = ProjectBuildOptions {};
     if (build.is_none()) return Ok(rstd::move(result));
-    result.safety = build->safety.is_some() && *build->safety;
+    result.safety = build->safety;
     auto root     = rstd::serde::DataPath().with_field("build"_str);
     auto cpp      = rstd_try(configured_build_option_input(
         build->options, root.with_field("options"_str), "config.build.options"_str));

@@ -17,7 +17,7 @@ struct ProfileValue {
 struct BuildProfile {
     Option<String>       inherits;
     Option<ProfileValue> optimization, debug, strip, lto;
-    Option<bool>         exceptions, rtti;
+    Option<bool>         exceptions, rtti, safety;
 };
 struct Profiles {
     Option<BaseProfile>                               base;
@@ -53,6 +53,7 @@ struct Impl<serde::Deserialize, lito::manifest::wire::BuildProfile> {
         auto lto          = serde::OptionalField<ProfileValue>("lto"_str);
         auto exceptions   = serde::OptionalField<bool>("exceptions"_str);
         auto rtti         = serde::OptionalField<bool>("rtti"_str);
+        auto safety       = serde::OptionalField<bool>("safety"_str);
         rstd_try(serde::deserialize_record(d,
                                            serde::UnknownFieldPolicy::Reject,
                                            inherits,
@@ -61,14 +62,16 @@ struct Impl<serde::Deserialize, lito::manifest::wire::BuildProfile> {
                                            strip,
                                            lto,
                                            exceptions,
-                                           rtti));
+                                           rtti,
+                                           safety));
         return Ok(BuildProfile { .inherits     = inherits.take(),
                                  .optimization = optimization.take(),
                                  .debug        = debug.take(),
                                  .strip        = strip.take(),
                                  .lto          = lto.take(),
                                  .exceptions   = exceptions.take(),
-                                 .rtti         = rtti.take() });
+                                 .rtti         = rtti.take(),
+                                 .safety       = safety.take() });
     }
 };
 template<>

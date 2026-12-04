@@ -23,6 +23,7 @@ package graph and participates in compiler, BMI, and artifact identities.
 - `inherits` names a parent. It is required for custom profiles and forbidden for built-in `debug`,
   `release`, and `plain`.
 - `exceptions` and `rtti` are booleans inherited from the parent profile.
+- `safety` is a boolean inherited from the parent profile. It defaults to `false`.
 - `opt-level` is integer `0`, `1`, `2`, or `3`, or string `"s"` or `"z"`.
 - `debug` is boolean; integer `0`, `1`, or `2`; or `"none"`, `"line-directives-only"`,
   `"line-tables-only"`, `"limited"`, or `"full"`.
@@ -42,6 +43,18 @@ flags. See [Usage and linking](usage-and-linking.md#c-exceptions-and-rtti).
 
 The built-in defaults are described in
 [Profiles, features, and conditions](../../guide/profiles-features-and-conditions.md).
+
+For a CI or test build, enable the C++ safety checker in a named profile.
+
+```toml
+[profile.ci]
+inherits = "debug"
+safety = true
+```
+
+Run `lito test --profile ci` from the project. Lito selects the profile from the build root, which
+is the workspace manifest for a workspace build. Dependencies build with the consuming project's
+effective setting. An explicit [`build.safety`](../config/keys.md#build) setting overrides the profile.
 
 Lito defines `LITO_COMPILER_EXTENSION=1` in the C++ compilation of targets used exclusively
 by compiler extensions. These targets use the extension policy with exceptions and RTTI

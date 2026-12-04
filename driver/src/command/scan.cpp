@@ -134,7 +134,7 @@ auto scan(const ScanRequest& request) -> CommandResult<ScanReport> {
     }
     auto source_target = *selected;
 
-    if (project.configuration.global_options.safety &&
+    if (metadata.profiles[discovery.profile].safety &&
         discovery.contexts[source_target].language.is_Cpp()) {
         auto safety = resolve_safety_plugin(request.registries, toolchain, tool_resolver);
         if (safety.is_err()) return Err(CommandError::Build(rstd::move(safety).unwrap_err()));

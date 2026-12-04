@@ -33,7 +33,7 @@ struct ProjectBuildOptions {
     Vec<BuildOptionInput> cpp;
     Vec<BuildOptionInput> c;
     Vec<BuildOptionInput> linker;
-    bool                  safety { false };
+    Option<bool>          safety;
 
     auto clone() const -> ProjectBuildOptions {
         auto clone_inputs = [](const Vec<BuildOptionInput>& inputs) {

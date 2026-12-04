@@ -120,6 +120,7 @@ auto parse_build_profile(ref<str> name, wire::BuildProfile value)
     }
     result.exceptions = value.exceptions;
     result.rtti       = value.rtti;
+    result.safety     = value.safety;
     if (value.optimization.is_some())
         result.optimization = Some(rstd_try(parse_profile_optimization(
             *value.optimization, rstd::format("{}.opt-level", context.as_str()).as_str())));

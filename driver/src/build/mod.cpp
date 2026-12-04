@@ -772,7 +772,7 @@ auto execute_build(const BuildRequest&                       request,
     }
     auto native_target_plan = rstd::move(resolved).unwrap();
     auto safety_plugin      = Option<ResolvedCompilerPluginUsage> {};
-    if (project.configuration.global_options.safety &&
+    if (metadata.profiles[native_target_plan.profile].safety &&
         native_target_plan.target_order.iter().any([&](auto target) {
             return native_target_plan.contexts[*target].allows_build_plugin();
         })) {

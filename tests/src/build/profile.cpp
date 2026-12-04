@@ -48,6 +48,7 @@ TEST_F(BuildProfile, ProjectProfileDefaultsAndRootOwnershipAreTyped) {
     ASSERT_TRUE(default_profile.is_ok());
     EXPECT_TRUE(profile_bool(default_profile->exceptions));
     EXPECT_TRUE(profile_bool(default_profile->rtti));
+    EXPECT_FALSE(default_profile->safety);
 
     auto disabled_project = manifest_project("disabled"_str, R"toml([package]
 name = "fixture-profile-disabled"
@@ -83,6 +84,9 @@ version = "0.1.0"
 
 [profile]
 rtti = false
+
+[profile.plain]
+safety = true
 )toml"_str,
         },
         {
@@ -109,6 +113,7 @@ sources = ["main.cpp"]
     EXPECT_TRUE(workspace_profile->rtti.is_delegated());
     EXPECT_TRUE(profile_bool(workspace_profile->exceptions));
     EXPECT_FALSE(profile_bool(workspace_profile->rtti));
+    EXPECT_TRUE(workspace_profile->safety);
 
     const ProjectFile dependency_files[] = {
         {
@@ -141,6 +146,9 @@ sources = ["library.cppm"]
 [profile]
 exceptions = false
 rtti = false
+
+[profile.debug]
+safety = true
 )toml"_str,
         },
     };
@@ -154,6 +162,52 @@ rtti = false
     ASSERT_TRUE(dependency_profile.is_ok());
     EXPECT_TRUE(profile_bool(dependency_profile->exceptions));
     EXPECT_TRUE(profile_bool(dependency_profile->rtti));
+    EXPECT_FALSE(dependency_profile->safety);
+}
+
+TEST_F(BuildProfile, SafetyIsInheritedAndProjectConfigurationCanOverrideIt) {
+    auto project = manifest_project("profile-safety"_str, R"toml([package]
+name = "fixture-profile-safety"
+version = "0.1.0"
+
+[[bin]]
+name = "profile-safety"
+sources = ["main.cpp"]
+
+[profile.ci]
+inherits = "debug"
+safety = true
+
+[profile.extended]
+inherits = "ci"
+
+[profile.unchecked]
+inherits = "ci"
+safety = false
+)toml"_str);
+    ASSERT_TRUE(project.is_ok());
+    auto graph = lito::package::resolve_package_graph(project->root.as_path());
+    ASSERT_TRUE(graph.is_ok());
+    auto parser = lito::make_clang_cpp_argument_parser();
+    ASSERT_TRUE(parser.is_ok());
+
+    const struct {
+        ref<str>     name;
+        Option<bool> override_value;
+        bool         expected;
+    } cases[] = {
+        { "debug"_str, None(), false },   { "ci"_str, None(), true },
+        { "extended"_str, None(), true }, { "unchecked"_str, None(), false },
+        { "ci"_str, Some(false), false }, { "unchecked"_str, Some(true), true },
+    };
+    for (const auto& test : cases) {
+        auto input                  = configuration();
+        input.global_options.safety = test.override_value;
+        auto resolved =
+            lito::cpp::make_profile_spec(input, graph->profile, build_profile(test.name), *parser);
+        ASSERT_TRUE(resolved.is_ok());
+        EXPECT_EQ(resolved->safety, test.expected);
+    }
 }
 
 TEST_F(BuildProfile, BaseProfileIsInheritedAndSelectableProfilesCanOverrideIt) {
@@ -373,7 +427,8 @@ TEST_F(BuildProfile, GlobalCOptionsRemainInTheCLanguageDomain) {
 TEST_F(BuildProfile, HostProjectionKeepsOnlyProfileOwnedOptions) {
     auto parser = lito::make_clang_cpp_argument_parser();
     ASSERT_TRUE(parser.is_ok());
-    auto options = lito::config::ProjectBuildOptions {};
+    auto options   = lito::config::ProjectBuildOptions {};
+    options.safety = Some(false);
     options.cpp.push(lito::config::BuildOptionInput {
         .arguments = strings("-O2"_str,
                              "-g"_str,
@@ -397,6 +452,8 @@ TEST_F(BuildProfile, HostProjectionKeepsOnlyProfileOwnedOptions) {
 
     auto projected = lito::cpp::project_host_profile_options(options, *parser);
     ASSERT_TRUE(projected.is_ok());
+    ASSERT_TRUE(projected->safety.is_some());
+    EXPECT_FALSE(*projected->safety);
     ASSERT_EQ(projected->cpp.len(), usize(6));
     EXPECT_EQ(projected->cpp[usize {}].arguments[usize {}].as_str(), "-O2"_str);
     EXPECT_EQ(projected->cpp[usize(1)].arguments[usize {}].as_str(), "-g"_str);

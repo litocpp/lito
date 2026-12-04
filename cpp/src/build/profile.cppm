@@ -52,6 +52,7 @@ struct CppLanguageSettingSources {
 struct ProfileSpec {
     String                             name;
     lito::manifest::BuildProfileFamily family { lito::manifest::BuildProfileFamily::Debug };
+    bool                               safety {};
     BmiRequest                         bmi;
     lito::c::CCompileOptions           c;
     CppCompileOptions                  cpp;
@@ -96,7 +97,7 @@ auto check_build_environment(const ProfileSpec& project, const ProfileSpec& host
         project.bmi.representation != host.bmi.representation ||
         project.bmi.source_embedding != host.bmi.source_embedding ||
         project.c_ndebug != host.c_ndebug || project.cpp_ndebug != host.cpp_ndebug ||
-        project.strip != host.strip)
+        project.strip != host.strip || project.safety != host.safety)
         return Some(BuildEnvironmentDifference::Profile);
     if (project.link_lto != host.link_lto || project.linker_strip != host.linker_strip ||
         project.linker_options != host.linker_options ||
@@ -852,10 +853,12 @@ auto make_profile_spec(const BuildConfiguration&               configuration,
         return Err(lito::manifest::BuildProfileError::Options(
             erase_error(rstd::move(cpp_result).unwrap_err())));
     }
-    auto cpp = rstd::move(cpp_result).unwrap();
+    auto        cpp    = rstd::move(cpp_result).unwrap();
+    const auto& safety = configuration.global_options.safety;
     return Ok(ProfileSpec {
         .name   = selected.name.value.clone(),
         .family = selected.family,
+        .safety = safety.is_some() ? *safety : selected.safety,
         .bmi    = BmiRequest { .representation   = configuration.bmi_mode,
                                .source_embedding = configuration.bmi_source_embedding },
         .c      = rstd::move(c).unwrap(),

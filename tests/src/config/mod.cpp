@@ -928,6 +928,8 @@ TEST_F(Config, RuntimeOverridesShareOneSchemaDecode) {
     ASSERT_TRUE(rstd::fs::write(config.as_path(),
                                 "[toolchain]\n"
                                 "cxx = 7\n"
+                                "[build]\n"
+                                "safety = true\n"
                                 "[tools.cmake]\n"
                                 "generator = \"Ninja\"\n"_str.as_bytes())
                     .is_ok());
@@ -940,6 +942,7 @@ TEST_F(Config, RuntimeOverridesShareOneSchemaDecode) {
     overrides.push("toolchain.stdlib=libstdc++"_Str);
     overrides.push("toolchain.stdlib-runtime=dynamic"_Str);
     overrides.push("build.options=[\"-pthread\"]"_Str);
+    overrides.push("build.safety=false"_Str);
     overrides.push("build.c.options=[\"-Wstrict-prototypes\"]"_Str);
     overrides.push("build.linker-options=[\"-Wl,--as-needed\"]"_Str);
     overrides.push("tools.cmake=runtime-cmake"_Str);
@@ -961,6 +964,8 @@ TEST_F(Config, RuntimeOverridesShareOneSchemaDecode) {
     EXPECT_EQ(loaded->standard_library, lito::config::StandardLibrarySelection::Libstdcxx);
     EXPECT_EQ(loaded->standard_library_runtime, lito::config::StandardLibraryRuntime::Dynamic);
     ASSERT_EQ(loaded->build_options.cpp.len(), usize(1));
+    ASSERT_TRUE(loaded->build_options.safety.is_some());
+    EXPECT_FALSE(*loaded->build_options.safety);
     EXPECT_EQ(loaded->build_options.cpp[usize {}].source.as_str(), "config.build.options"_str);
     EXPECT_EQ(loaded->build_options.cpp[usize {}].arguments[usize {}].as_str(), "-pthread"_str);
     ASSERT_EQ(loaded->build_options.c.len(), usize(1));

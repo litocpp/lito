@@ -215,8 +215,9 @@ auto resolve_safety_plugin(const Option<lito::config::LitoBootstrapConfig>& regi
     request.configuration.toolchain.ar  = PathBuf::from(toolchain.ar_path());
     request.configuration.standard_library =
         lito::config::standard_library_selection(sdk->standard_library);
-    request.configuration.language_standard = "c++20"_Str;
-    request.sources.network                 = lito::source::NetworkPolicy::Offline;
+    request.configuration.language_standard     = "c++20"_Str;
+    request.configuration.global_options.safety = Some(false);
+    request.sources.network                     = lito::source::NetworkPolicy::Offline;
     request.profile = Some(lito::manifest::BuildProfileName { .value = "release"_Str });
     auto built      = rstd_try(build_with_tool_resolver(request, tool_resolver));
     for (const auto& plugin : built.compiler_plugins) {

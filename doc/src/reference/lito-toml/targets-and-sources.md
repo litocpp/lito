@@ -78,7 +78,8 @@ unknown-attribute warning. `-Wno-unknown-attributes` disables Lito's warnings to
 
 ### Project safety checks
 
-Lito provides the `safety` checker as a project build option. Enable it in `lito-config.toml`:
+Enable the `safety` checker in the selected [root profile](profiles-features-and-conditions.md#profilename)
+or set `build.safety` in `lito-config.toml` to override the profile:
 
 ```toml
 [build]

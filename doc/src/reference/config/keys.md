@@ -235,8 +235,9 @@ option appends them to the C, C++, and link streams respectively for build-orien
 contents use command-fragment tokenization; malformed quoting or non-UTF-8 values are errors that
 name the variable.
 
-`build.safety` enables Lito's built-in C++ safety checks. It defaults to `false`. Enable it in
-`lito-config.toml` or `.lito/config.toml`:
+`build.safety` overrides the C++ safety setting from the selected [root profile](../lito-toml/profiles-features-and-conditions.md#profilename).
+When both settings are omitted, safety checks are off. Enable them in `lito-config.toml` or
+`.lito/config.toml`:
 
 ```toml
 [build]

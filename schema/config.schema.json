@@ -237,9 +237,8 @@
           "$ref": "#/definitions/cBuild"
         },
         "safety": {
-          "description": "Enable Lito's built-in C++ safety checks.",
-          "type": "boolean",
-          "default": false
+          "description": "Override the selected root profile's C++ safety setting. Safety checks default to off when neither setting is specified.",
+          "type": "boolean"
         }
       },
       "additionalProperties": false

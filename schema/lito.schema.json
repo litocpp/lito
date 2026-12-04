@@ -2258,6 +2258,10 @@
         "rtti": {
           "type": "boolean"
         },
+        "safety": {
+          "type": "boolean",
+          "description": "Enable C++ safety checks when this profile is selected by the build root. An explicit build.safety setting takes precedence."
+        },
         "opt-level": {
           "oneOf": [
             {

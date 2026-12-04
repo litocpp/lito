@@ -810,6 +810,7 @@ auto clone_profile(const ProfileSpec& profile) -> ProfileSpec {
     return ProfileSpec {
         .name                  = profile.name.clone(),
         .family                = profile.family,
+        .safety                = profile.safety,
         .bmi                   = profile.bmi,
         .c                     = profile.c.clone(),
         .cpp                   = as<Clone>(profile.cpp).clone(),
