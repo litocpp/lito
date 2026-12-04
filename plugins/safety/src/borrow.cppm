@@ -17,6 +17,7 @@ enum class SafetyProblem
 {
     InvalidatedBorrow,
     EscapingBorrow,
+    StoredBorrow,
     BorrowContract,
     MovedOwner,
     PossiblyMovedOwner,

@@ -30,6 +30,7 @@ enum class Operation : unsigned
     Annotation,
     InvalidatedBorrow,
     EscapingBorrow,
+    StoredBorrow,
     BorrowContract,
     MovedOwner,
     PossiblyMovedOwner,
@@ -286,6 +287,11 @@ class Checker : public clang::RecursiveASTVisitor<Checker> {
                             related,
                             diagnostics.getCustomDiagID(clang::DiagnosticsEngine::Note,
                                                         "borrowed object is declared here"));
+                    break;
+                case SafetyProblem::StoredBorrow:
+                    report_with_origin(
+                        Operation::StoredBorrow,
+                        "safety: storing a borrow that may not outlive static storage");
                     break;
                 case SafetyProblem::BorrowContract:
                     if (report(location,
