@@ -156,6 +156,19 @@ It also tracks active union members and supported `std::variant` alternatives. F
 rstd `Vec` values with a known capacity bound, an append within the bound preserves existing
 buffer borrows. A possible reallocation invalidates those borrows.
 
+Coroutine suspension preserves the lifetime of objects still in scope in the frame. A
+`co_return` that exposes a pointer or a view into the frame is diagnosed. For rstd
+`async::coro<T>` and `CoroFuture<T>`, Lito follows known captured sources across local
+ownership transfers. Blocking execution, polling, and awaiting check those sources before
+resuming a frame. Returning or scheduling a task checks that its captures can outlive the
+current function. Coroutine entry summaries distinguish deferred execution from an ordinary
+function that creates a task.
+
+For recognized `std::coroutine_handle` values, aliases created by copying, erasing the
+promise type, or round-tripping the address refer to the same frame. Destroying the frame
+invalidates those handles and known promise borrows. A `done()` test can establish final
+suspension, where resumption is diagnosed and destruction remains valid.
+
 `[[safety::owner]]` opts a class into move checking. The checker tracks local objects and
 by-value parameters, including owner fields and built-in array elements. Evaluating `std::move(x)`
 or `rstd::move(x)` gives up the tracked binding `x`,

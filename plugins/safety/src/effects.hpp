@@ -20,12 +20,17 @@ struct EffectCall {
 
 struct EffectRecipe {
     bool complete { true };
+    bool coroutine_entry {};
     Invalidations direct;
     std::vector<EffectCall> calls;
 };
 
 using EffectRecipes = std::map<std::string, EffectRecipe>;
-using EffectIndex = std::map<std::string, Invalidations>;
+
+struct EffectIndex {
+    std::map<std::string, Invalidations> invalidations;
+    std::set<std::string> coroutines;
+};
 
 auto effect_symbol(const clang::FunctionDecl&) -> std::string;
 auto infer_effects(const EffectRecipes&) -> EffectIndex;

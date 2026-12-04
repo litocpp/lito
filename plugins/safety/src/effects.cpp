@@ -21,8 +21,8 @@ namespace safety_plugin
 namespace
 {
 
-constexpr auto recipe_version = "lito-safety-recipes-v1";
-constexpr auto index_version  = "lito-safety-effects-v1";
+constexpr auto recipe_version = "lito-safety-recipes-v2";
+constexpr auto index_version  = "lito-safety-effects-v2";
 
 auto prefix(const RelativePlace& first, const RelativePlace& second) -> bool {
     return first.root == second.root && first.path.size() <= second.path.size() &&
@@ -118,13 +118,15 @@ auto read_recipes(std::string_view path, EffectRecipes& recipes) -> bool {
     for (const auto& value : *array) {
         const auto* object = value.getAsObject();
         if (object == nullptr) return false;
-        auto        symbol   = object->getString("symbol");
-        auto        complete = object->getBoolean("complete");
-        auto        direct   = decode_places(object->getArray("direct"));
-        const auto* calls    = object->getArray("calls");
-        if (! symbol || ! complete || ! direct || calls == nullptr) return false;
+        auto        symbol    = object->getString("symbol");
+        auto        complete  = object->getBoolean("complete");
+        auto        coroutine = object->getBoolean("coroutine");
+        auto        direct    = decode_places(object->getArray("direct"));
+        const auto* calls     = object->getArray("calls");
+        if (! symbol || ! complete || ! coroutine || ! direct || calls == nullptr) return false;
         auto& recipe = recipes[symbol->str()];
         recipe.complete &= *complete;
+        recipe.coroutine_entry |= *coroutine;
         for (auto& effect : *direct) insert(recipe.direct, effect);
         for (const auto& entry : *calls) {
             const auto* call = entry.getAsObject();
@@ -173,9 +175,12 @@ auto effect_symbol(const clang::FunctionDecl& function) -> std::string {
 }
 
 auto infer_effects(const EffectRecipes& recipes) -> EffectIndex {
-    auto index = EffectIndex {};
-    for (const auto& [symbol, recipe] : recipes)
+    auto  result = EffectIndex {};
+    auto& index  = result.invalidations;
+    for (const auto& [symbol, recipe] : recipes) {
         if (recipe.complete) index.emplace(symbol, recipe.direct);
+        if (recipe.coroutine_entry) result.coroutines.insert(symbol);
+    }
     bool changed;
     do {
         changed =
@@ -203,7 +208,7 @@ auto infer_effects(const EffectRecipes& recipes) -> EffectIndex {
             }
         }
     } while (changed);
-    return index;
+    return result;
 }
 
 auto write_effect_recipes(std::string_view path, const EffectRecipes& recipes) -> bool {
@@ -219,6 +224,7 @@ auto write_effect_recipes(std::string_view path, const EffectRecipes& recipes) -
         }
         array.push_back(llvm::json::Object { { "symbol", symbol },
                                              { "complete", recipe.complete },
+                                             { "coroutine", recipe.coroutine_entry },
                                              { "direct", encode_places(recipe.direct) },
                                              { "calls", std::move(calls) } });
     }
@@ -236,26 +242,38 @@ auto merge_effect_recipes(std::string_view list, std::string_view output) -> boo
         auto file = item.getAsString();
         if (! file || ! read_recipes(file->str(), recipes)) return false;
     }
-    auto array = llvm::json::Array {};
-    for (const auto& [symbol, effects] : infer_effects(recipes))
+    auto inferred = infer_effects(recipes);
+    auto array    = llvm::json::Array {};
+    for (const auto& [symbol, effects] : inferred.invalidations)
         array.push_back(
             llvm::json::Object { { "symbol", symbol }, { "invalidates", encode_places(effects) } });
-    return write_json(
-        output,
-        llvm::json::Object { { "version", index_version }, { "functions", std::move(array) } });
+    auto coroutines = llvm::json::Array {};
+    for (const auto& symbol : inferred.coroutines) coroutines.push_back(symbol);
+    return write_json(output,
+                      llvm::json::Object { { "version", index_version },
+                                           { "functions", std::move(array) },
+                                           { "coroutines", std::move(coroutines) } });
 }
 
 auto read_effect_index(std::string_view path) -> std::optional<EffectIndex> {
     auto        document = read_json(path);
     const auto* array    = document ? records(*document, index_version) : nullptr;
     if (array == nullptr) return std::nullopt;
+    const auto* object     = document->getAsObject();
+    const auto* coroutines = object->getArray("coroutines");
+    if (coroutines == nullptr) return std::nullopt;
     auto index = EffectIndex {};
+    for (const auto& entry : *coroutines) {
+        auto symbol = entry.getAsString();
+        if (! symbol || ! index.coroutines.insert(symbol->str()).second) return std::nullopt;
+    }
     for (const auto& entry : *array) {
         const auto* object = entry.getAsObject();
         if (object == nullptr) return std::nullopt;
         auto symbol  = object->getString("symbol");
         auto effects = decode_places(object->getArray("invalidates"));
-        if (! symbol || ! effects || ! index.emplace(symbol->str(), std::move(*effects)).second)
+        if (! symbol || ! effects ||
+            ! index.invalidations.emplace(symbol->str(), std::move(*effects)).second)
             return std::nullopt;
     }
     return index;

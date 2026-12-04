@@ -30,6 +30,10 @@ enum class SafetyProblem {
     ExclusiveBorrowCopy,
     MovedBorrow,
     BorrowPermissionContract,
+    CoroutineHandle,
+    CoroutineFrameBorrow,
+    EscapingCoroutine,
+    ExpiredCoroutineCapture,
 };
 
 using SafetyDiagnostic =

@@ -62,6 +62,10 @@ enum class Operation : unsigned
     ExclusiveBorrowCopy,
     MovedBorrow,
     BorrowPermissionContract,
+    CoroutineHandle,
+    CoroutineFrameBorrow,
+    EscapingCoroutine,
+    ExpiredCoroutineCapture,
     Dereference,
     Arrow,
     Subscript,
@@ -216,6 +220,23 @@ class Checker : public clang::RecursiveASTVisitor<Checker> {
                                                         "related operation is here"));
                 };
                 switch (problem) {
+                case SafetyProblem::CoroutineHandle:
+                    report_with_origin(
+                        Operation::CoroutineHandle,
+                        "safety: coroutine handle operation requires a live suspended frame");
+                    break;
+                case SafetyProblem::CoroutineFrameBorrow:
+                    report_with_origin(Operation::CoroutineFrameBorrow,
+                                       "safety: returning a borrow of a coroutine frame");
+                    break;
+                case SafetyProblem::EscapingCoroutine:
+                    report_with_origin(Operation::EscapingCoroutine,
+                                       "safety: coroutine can outlive a captured local borrow");
+                    break;
+                case SafetyProblem::ExpiredCoroutineCapture:
+                    report_with_origin(Operation::ExpiredCoroutineCapture,
+                                       "safety: use of a coroutine with an expired capture");
+                    break;
                 case SafetyProblem::ObjectLifetime:
                     report_with_origin(Operation::ObjectLifetime,
                                        "safety: access outside the lifetime of an object");
