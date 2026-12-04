@@ -169,13 +169,14 @@ public:
 };
 
 class Plugin final : public clang::PluginASTAction {
-    bool annotations_only_ { false };
+    bool    annotations_only_ { false };
+    Options options_;
 
 public:
     auto CreateASTConsumer(clang::CompilerInstance& compiler, llvm::StringRef)
         -> std::unique_ptr<clang::ASTConsumer> override {
         if (annotations_only_) return std::make_unique<clang::ASTConsumer>();
-        return make_consumer(compiler);
+        return make_consumer(compiler, std::move(options_));
     }
 
     auto ParseArgs(const clang::CompilerInstance&  compiler,
@@ -185,8 +186,29 @@ public:
             annotations_only_ = true;
             return true;
         }
+        if (arguments.size() == 1) {
+            const auto& argument = arguments.front();
+            if (argument == "defer-flow") {
+                options_.mode = Mode::DeferFlow;
+                return true;
+            }
+            if (argument.starts_with("extract=") && argument.size() > 8) {
+                options_ = { Mode::Extract, {}, argument.substr(8) };
+                return true;
+            }
+            if (argument.starts_with("check=") && argument.size() > 6) {
+                options_ = { Mode::IndexedCheck, argument.substr(6), {} };
+                return true;
+            }
+        }
+        if (arguments.size() == 2 && arguments[0].starts_with("merge=") &&
+            arguments[0].size() > 6 && arguments[1].starts_with("out=") &&
+            arguments[1].size() > 4) {
+            options_ = { Mode::Merge, arguments[0].substr(6), arguments[1].substr(4) };
+            return true;
+        }
         compiler.getDiagnostics().Report(clang::diag::err_fe_backend_plugin)
-            << "safety plugin accepts only the 'annotations-only' argument";
+            << "safety plugin received invalid arguments";
         return false;
     }
 

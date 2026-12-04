@@ -118,6 +118,10 @@ Known field and built-in array projections let the checker distinguish borrows o
 parts of the same local object. An unknown array index can overlap any element of its array.
 
 Calls through a writable receiver, reference, or pointer can invalidate known borrows.
+Lito uses function definitions in the current build to identify which parts a call may
+invalidate, including through other calls. When a definition or call target is unknown,
+the checker uses the writable inputs as possible sources of invalidation.
+Lito caches the summaries and reruns checks when the combined effects change.
 `[[safety::not_invalidating]]` applies to a receiver or a pointer or reference parameter. The
 checker checks that contract against the modeled effects when it visits the function definition.
 

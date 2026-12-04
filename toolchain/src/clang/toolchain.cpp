@@ -1203,6 +1203,30 @@ auto ClangToolchain::append_plugin_arguments(Vec<String>&                       
     return Ok(empty {});
 }
 
+auto ClangToolchain::prepare_frontend_plugin(const CompileInvocation& invocation,
+                                             ref<rstd::path::Path>    source,
+                                             ref<str> action) -> FrontendPluginInvocation {
+    auto arguments = Vec<String>::make();
+    for (usize i {}; i < invocation.arguments.len(); ++i) {
+        auto argument = invocation.arguments[i].as_str();
+        if (argument == toolchain::clang_options::OUTPUT) {
+            ++i;
+        } else if (argument != toolchain::clang_options::COMPILE &&
+                   ! argument.starts_with(toolchain::clang_options::MODULE_OUTPUT) &&
+                   argument != toolchain::clang_options::EMBED_ALL_FILES) {
+            arguments.push(invocation.arguments[i].clone());
+        }
+    }
+    arguments.push("-fsyntax-only"_Str);
+    arguments.push("-Wno-unused-command-line-argument"_Str);
+    return FrontendPluginInvocation {
+        .arguments         = rstd::move(arguments),
+        .working_directory = invocation.working_directory.clone(),
+        .source            = PathBuf::from(source),
+        .action            = String::make(action),
+    };
+}
+
 auto ClangToolchain::prepare_frontend_plugin(
     const cpp::CompileContext&                compile_context,
     ref<rstd::path::Path>                     source,

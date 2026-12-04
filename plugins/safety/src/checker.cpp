@@ -82,6 +82,12 @@ class Checker : public clang::RecursiveASTVisitor<Checker> {
     std::unordered_map<const clang::FunctionDecl*, bool> contracts_;
     std::unordered_set<std::uint64_t>                    reported_;
     std::unordered_set<const clang::CXXCtorInitializer*> initializers_;
+    struct FunctionCheck {
+        const clang::FunctionDecl* function;
+        bool                       creates_borrow;
+        bool                       uses_owner;
+    };
+    std::vector<FunctionCheck> checks_;
 
     auto local(clang::SourceLocation location) const -> bool {
         const auto& sources = compiler_.getSourceManager();
@@ -170,10 +176,16 @@ class Checker : public clang::RecursiveASTVisitor<Checker> {
                 if (! initializer->isInClassMemberInitializer())
                     statement(initializer->getInit(), evaluation);
         statement(function.getBody(), evaluation);
+        checks_.push_back({ &function, creates_borrow, uses_owner });
+    }
+
+    auto check(const FunctionCheck& entry, const EffectIndex& index) -> void {
+        const auto& function = *entry.function;
         check_function_effects(
             function,
-            creates_borrow,
-            uses_owner,
+            entry.creates_borrow,
+            entry.uses_owner,
+            index,
             [&](SafetyProblem problem, auto location, auto related) {
                 auto& diagnostics = compiler_.getDiagnostics();
                 switch (problem) {
@@ -524,6 +536,23 @@ class Checker : public clang::RecursiveASTVisitor<Checker> {
 public:
     explicit Checker(clang::CompilerInstance& compiler): compiler_(compiler) {}
 
+    auto extract() const -> EffectRecipes {
+        auto recipes = EffectRecipes {};
+        for (const auto& entry : checks_) {
+            const auto& function = *entry.function;
+            auto        symbol   = effect_symbol(function);
+            if (symbol.empty()) continue;
+            auto recipe         = extract_effect_recipe(function);
+            auto [at, inserted] = recipes.try_emplace(std::move(symbol), std::move(recipe));
+            if (! inserted) at->second.complete = false;
+        }
+        return recipes;
+    }
+
+    auto check_functions(const EffectIndex& index) -> void {
+        for (const auto& entry : checks_) check(entry, index);
+    }
+
     auto shouldVisitTemplateInstantiations() const -> bool { return true; }
     auto shouldVisitImplicitCode() const -> bool { return true; }
     auto TraverseTypeLoc(clang::TypeLoc, bool = true) -> bool { return true; }
@@ -562,18 +591,45 @@ public:
 };
 
 class SafetyConsumer final : public clang::ASTConsumer {
-    Checker checker_;
+    clang::CompilerInstance& compiler_;
+    Checker                  checker_;
+    Options                  options_;
+
+    auto failure(llvm::StringRef message) -> void {
+        compiler_.getDiagnostics().Report(clang::diag::err_fe_backend_plugin) << message;
+    }
 
 public:
-    explicit SafetyConsumer(clang::CompilerInstance& compiler): checker_(compiler) {}
+    SafetyConsumer(clang::CompilerInstance& compiler, Options options)
+        : compiler_(compiler), checker_(compiler), options_(std::move(options)) {}
 
     auto HandleTranslationUnit(clang::ASTContext& context) -> void override {
+        if (options_.mode == Mode::Merge) {
+            if (! merge_effect_recipes(options_.input, options_.output))
+                failure("safety: could not merge function effect summaries");
+            return;
+        }
         checker_.TraverseAST(context);
+        if (options_.mode == Mode::DeferFlow) return;
+        if (options_.mode == Mode::Extract) {
+            if (! write_effect_recipes(options_.output, checker_.extract()))
+                failure("safety: could not write function effect summary");
+        } else if (options_.mode == Mode::IndexedCheck) {
+            auto index = read_effect_index(options_.input);
+            if (! index)
+                failure("safety: could not read function effect index");
+            else
+                checker_.check_functions(*index);
+        } else {
+            const auto index = infer_effects(checker_.extract());
+            checker_.check_functions(index);
+        }
     }
 };
 
-auto make_consumer(clang::CompilerInstance& compiler) -> std::unique_ptr<clang::ASTConsumer> {
-    return std::make_unique<SafetyConsumer>(compiler);
+auto make_consumer(clang::CompilerInstance& compiler, Options options)
+    -> std::unique_ptr<clang::ASTConsumer> {
+    return std::make_unique<SafetyConsumer>(compiler, std::move(options));
 }
 
 } // namespace safety_plugin

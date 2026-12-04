@@ -225,12 +225,14 @@ public:
                                const ResolvedCompilerPluginUsage& usage) const
         -> ToolchainResult<empty>;
 
-private:
     static auto append_plugin_arguments(Vec<String>&                       arguments,
                                         const ResolvedCompilerPluginUsage& usage)
         -> ToolchainResult<empty>;
 
-public:
+    static auto prepare_frontend_plugin(const CompileInvocation& invocation,
+                                        ref<rstd::path::Path>    source,
+                                        ref<str> action) -> FrontendPluginInvocation;
+
     auto prepare_frontend_plugin(const cpp::CompileContext&                compile_context,
                                  ref<rstd::path::Path>                     source,
                                  ref<rstd::path::Path>                     working_directory,

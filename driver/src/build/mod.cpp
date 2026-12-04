@@ -1607,6 +1607,39 @@ auto execute_build(const BuildRequest&                       request,
         }));
     }
     rstd_try(sync_compilation_database(actions.compile, units, layout));
+    if (safety != nullptr) {
+        auto effect_units = prepare_safety_effect_units(actions.compile, units, object_identities);
+        if (! effect_units.is_empty()) {
+            auto selection = Vec<u8>::with_capacity(actions.compile.nodes.len());
+            for (auto unit = cpp::UnitId {}; unit < actions.compile.nodes.len(); ++unit)
+                selection.push(object_identities[unit].is_none() ? u8(1) : u8 {});
+            auto checked = rstd_try(execute_compile_plan_selection(package,
+                                                                   units,
+                                                                   actions.compile,
+                                                                   selection,
+                                                                   rstd::move(object_identities),
+                                                                   cache,
+                                                                   toolchain.compile_executor(),
+                                                                   request.observer,
+                                                                   *compile_execution,
+                                                                   stage_timing));
+            object_identities = rstd::move(checked.object_identities);
+            compiled += checked.compiled;
+            reused += checked.reused;
+            compile_statistics.merge(checked.statistics);
+            const auto& compile_timing = checked.timing.timing(BuildOperation::Compile);
+            if (compile_timing.count != usize {})
+                build_timing.record(BuildOperation::Compile, compile_timing.total);
+            for (auto& test : checked.compile_tests) compile_tests.push(rstd::move(test));
+            auto safety_scope = stage_timing.scope(BuildStage::Plugin);
+            rstd_try(check_safety_effects(toolchain,
+                                          *safety,
+                                          layout.output(),
+                                          effect_units,
+                                          object_identities,
+                                          *compile_execution));
+        }
+    }
     const BuiltArtifact* configured_artifact_processor = nullptr;
     if (project.configuration.toolchain.wasm.is_some() &&
         project.configuration.toolchain.wasm->processor.is_some()) {

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "effects.hpp"
+
 namespace safety_plugin
 {
 
@@ -32,6 +34,7 @@ auto check_function_effects(
     const clang::FunctionDecl& function,
     bool creates_borrow,
     bool uses_owner,
+    const EffectIndex& effects,
     llvm::function_ref<void(SafetyProblem, clang::SourceLocation, clang::SourceLocation)> diagnose)
     -> void;
 
