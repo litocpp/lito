@@ -69,18 +69,28 @@ Feature names start with an ASCII letter or `_`, followed by letters, digits, `-
 
 `default` is a boolean and defaults to `false`.
 
-`enables` is an optional array of `dependency/feature` strings. When this feature is enabled,
-each entry requests the named feature through an active direct dependency, development dependency,
-or runtime dependency.
+`enables` is an optional array of feature requests.
+
+- `feature` enables a declared feature of the same package.
+- `dependency/feature` requests a feature through an active direct dependency, development
+  dependency, or runtime dependency.
+
 For example:
 
 ```toml
 [features.waywallen]
 enables = ["shared-cli/waywallen"]
 
+[features.full]
+enables = ["waywallen"]
+
 [dependencies]
 shared-cli = { version = "0.1" }
 ```
+
+Local requests are expanded transitively before conditions are evaluated. An enabled feature
+activates every local feature reachable from it, including around cycles. A cycle with no incoming
+request and no initially enabled member stays disabled.
 
 The dependency remains available with or without the package feature. Its `condition` still controls
 whether the edge is active; forwarding never activates a disabled edge, even if another consumer
@@ -91,10 +101,10 @@ continue through the provider's own feature declarations.
 Runtime requests apply only when the consumer is being installed. Forwarding to a runtime package
 does not make it a compile/link dependency or activate it during an ordinary build.
 
-Normal/development C++/plugin/pmacro dependencies and runtime dependencies support these requests.
-Entries must reference a declared direct dependency; script and external dependencies, local feature
-names, `dep:`, and `?/feature` are not supported. Duplicate entries are rejected. A requested provider
-feature must exist.
+Normal/development C++/plugin/pmacro dependencies and runtime dependencies support forwarded
+requests. Qualified entries must reference a declared direct dependency. Script and external
+dependencies, `dep:`, and `?/feature` are not supported. Duplicate entries are rejected. A
+requested provider feature must exist.
 
 Lito derives the package-local macro as `LITO_FEAT_` plus the uppercased feature name with `-`
 changed to `_`. Two features that normalize to the same macro are rejected.

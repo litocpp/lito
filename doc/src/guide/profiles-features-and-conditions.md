@@ -109,20 +109,24 @@ lito build --features luato/vendored
 The second command requires `luato` to be a direct dependency of a selected root. Disable all root
 default features with `--no-default-features`; this does not disable defaults requested by dependencies.
 
-To forward a package feature to a dependency, declare `enables`:
+Use `enables` to combine local features and forward requests to dependencies:
 
 ```toml
 [features.tracing]
 enables = ["media/tracing"]
 
+[features.full]
+enables = ["tracing"]
+
 [dependencies]
 media = { version = "0.1" }
 ```
 
-Now `--features tracing` also requests `media`'s `tracing` feature. The same forwarding occurs when
-the package feature is enabled by defaults, configuration, or another dependency. Without it, the
-dependency remains available without this extra request. An inactive dependency condition or an
-unused development dependency prevents forwarding; requests from active consumers are unified.
+Now `--features full` enables the local `tracing` feature, which requests `media`'s `tracing` feature.
+Lito expands local requests before it evaluates dependency conditions. The same expansion and
+forwarding occur when a feature is enabled by defaults, configuration, or another dependency.
+Dependency conditions and development target selection determine which requests are forwarded.
+Lito unifies requests from active consumers.
 Runtime dependencies accept the same feature requests, including `enables` forwarding and qualified
 CLI selectors, but contribute them only when their consumer is being installed.
 

@@ -270,6 +270,7 @@ public:
                                  request.source.as_str())));
         }
         package.features.clear();
+        auto pending = Vec<usize>::make();
         for (const auto& declaration : package.manifest.features) {
             auto feature = ResolvedFeature {
                 .name       = declaration.name.clone(),
@@ -290,7 +291,39 @@ public:
             for (const auto& request : requests_)
                 if (request.package == name && request.feature == declaration.name.as_str())
                     append(request.source.as_str());
+            if (feature.enabled && ! declaration.local_enables.is_empty())
+                pending.emplace_back(package.features.len());
             package.features.push(rstd::move(feature));
+        }
+        if (pending.is_empty()) return Ok(empty {});
+
+        auto indices = rstd::collections::BTreeMap<String, usize>::make();
+        for (usize index {}; index < package.features.len(); ++index)
+            indices.insert(package.features[index].name.clone(), index);
+        while (! pending.is_empty()) {
+            auto        next        = *pending.pop();
+            const auto& declaration = package.manifest.features[next];
+            for (const auto& enabled : declaration.local_enables) {
+                auto index = indices.get(enabled.as_str());
+                if (index.is_none()) {
+                    return Err(PackageError::Message(
+                        rstd::format("feature '{}/{}' enables undeclared local feature '{}'",
+                                     name,
+                                     declaration.name.as_str(),
+                                     enabled.as_str())));
+                }
+                auto& feature = package.features[**index];
+                if (! feature.enabled) {
+                    feature.enabled = true;
+                    if (! package.manifest.features[**index].local_enables.is_empty())
+                        pending.emplace_back(**index);
+                }
+                feature.activation_sources.push(rstd::format("feature '{}/{}' enables '{}/{}'",
+                                                             name,
+                                                             declaration.name.as_str(),
+                                                             name,
+                                                             enabled.as_str()));
+            }
         }
         return Ok(empty {});
     }

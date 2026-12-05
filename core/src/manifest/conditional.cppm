@@ -33,6 +33,7 @@ struct FeatureDeclaration {
     String                 macro_name;
     bool                   default_enabled { false };
     Vec<DependencyFeature> enables;
+    Vec<String>            local_enables;
 };
 
 auto valid_feature_name(ref<str> value) -> bool {

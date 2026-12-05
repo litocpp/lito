@@ -1076,15 +1076,35 @@ auto parse_features(Option<wire::Features> value) -> ManifestSchemaResult<Vec<Fe
                 rstd::move(item), "normalized macro is repeated"_str)));
         }
         macros.insert(macro.clone(), name.clone());
-        auto enables = Vec<DependencyFeature>::make();
+        auto enables       = Vec<DependencyFeature>::make();
+        auto local_enables = Vec<String>::make();
         for (usize index {}; index < specification->enables.len(); ++index) {
             auto selector = specification->enables[index].as_str();
             auto parts    = selector.split_once("/"_str);
             auto location = item.with_field("enables"_str).with_index(index);
-            if (parts.is_none() || ! package_name_is_valid(parts->get<0>()) ||
-                ! valid_feature_name(parts->get<1>())) {
+            if (parts.is_none()) {
+                if (! valid_feature_name(selector)) {
+                    return Err(ManifestSchemaError::Data(rstd::serde::Error::invalid_value(
+                        rstd::move(location), "expected feature or dependency/feature"_str)));
+                }
+                if (! features.contains_key(selector)) {
+                    return Err(ManifestSchemaError::Data(rstd::serde::Error::invalid_value(
+                        rstd::move(location),
+                        rstd::format("feature '{}' is not declared in this package", selector)
+                            .as_str())));
+                }
+                for (const auto& previous : local_enables) {
+                    if (previous == selector) {
+                        return Err(ManifestSchemaError::Data(rstd::serde::Error::invalid_value(
+                            rstd::move(location), "local feature is repeated"_str)));
+                    }
+                }
+                local_enables.push(selector.into());
+                continue;
+            }
+            if (! package_name_is_valid(parts->get<0>()) || ! valid_feature_name(parts->get<1>())) {
                 return Err(ManifestSchemaError::Data(rstd::serde::Error::invalid_value(
-                    rstd::move(location), "expected dependency/feature"_str)));
+                    rstd::move(location), "expected feature or dependency/feature"_str)));
             }
             for (const auto& previous : enables) {
                 if (previous.dependency == parts->get<0>() && previous.feature == parts->get<1>()) {
@@ -1099,6 +1119,7 @@ auto parse_features(Option<wire::Features> value) -> ManifestSchemaResult<Vec<Fe
             .macro_name      = rstd::move(macro),
             .default_enabled = specification->default_enabled,
             .enables         = rstd::move(enables),
+            .local_enables   = rstd::move(local_enables),
         });
     }
     return Ok(rstd::move(result));
