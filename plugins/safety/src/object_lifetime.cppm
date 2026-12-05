@@ -9,6 +9,26 @@ import :place;
 namespace safety_plugin
 {
 
+enum class LifetimeCall
+{
+    None,
+    Address,
+    Construct,
+    Destroy,
+    Launder,
+    Start,
+    BitCast,
+    CopyBytes,
+    SlotMake,
+    SlotAddress,
+    SlotWrite,
+    SlotRead,
+    SlotBorrow,
+    SlotConsume,
+};
+
+auto lifetime_call(const clang::FunctionDecl*) -> LifetimeCall;
+auto constant_size(const clang::FunctionDecl&, const clang::Expr*) -> std::optional<std::uint64_t>;
 auto has_object_lifetime_operations(const clang::FunctionDecl&, const EffectIndex&) -> bool;
 auto object_borrow_origin(const clang::FunctionDecl&, const clang::Expr&) -> std::optional<Place>;
 auto extract_object_flow(const clang::FunctionDecl&, const clang::CFG&) -> ObjectFlow;

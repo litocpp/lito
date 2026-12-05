@@ -12,24 +12,6 @@ namespace safety_plugin
 namespace
 {
 
-enum class LifetimeCall
-{
-    None,
-    Address,
-    Construct,
-    Destroy,
-    Launder,
-    Start,
-    BitCast,
-    CopyBytes,
-    SlotMake,
-    SlotAddress,
-    SlotWrite,
-    SlotRead,
-    SlotBorrow,
-    SlotConsume,
-};
-
 auto slot_type(const clang::CXXRecordDecl* record) -> clang::QualType {
     const auto* specialized =
         llvm::dyn_cast_or_null<clang::ClassTemplateSpecializationDecl>(record);
@@ -48,6 +30,8 @@ auto slot_type(clang::QualType type) -> clang::QualType {
     return slot_type(type->getAsCXXRecordDecl());
 }
 
+} // namespace
+
 auto lifetime_call(const clang::FunctionDecl* function) -> LifetimeCall {
     if (function == nullptr || function->getIdentifier() == nullptr) return LifetimeCall::None;
     const auto name = function->getName();
@@ -65,6 +49,11 @@ auto lifetime_call(const clang::FunctionDecl* function) -> LifetimeCall {
         (name == "__builtin_memcpy" || name == "__builtin_memmove" || name == "memcpy" ||
          name == "memmove"))
         return LifetimeCall::CopyBytes;
+    if (name == "memcpy" && function->getQualifiedNameAsString() == "rstd::mem::memcpy") {
+        const auto* module = function->getOwningModuleForLinkage();
+        if (module != nullptr && module->getPrimaryModuleInterfaceName() == "rstd.core")
+            return LifetimeCall::CopyBytes;
+    }
     if (! function->isInStdNamespace()) {
         const auto* names =
             llvm::dyn_cast<clang::NamespaceDecl>(function->getNonTransparentDeclContext());
@@ -81,6 +70,37 @@ auto lifetime_call(const clang::FunctionDecl* function) -> LifetimeCall {
     if (name == "memcpy" || name == "memmove") return LifetimeCall::CopyBytes;
     return LifetimeCall::None;
 }
+
+auto constant_size(const clang::FunctionDecl& function, const clang::Expr* expression)
+    -> std::optional<std::uint64_t> {
+    if (expression == nullptr) return std::nullopt;
+    const auto& context = function.getASTContext();
+    auto        value   = expression->getIntegerConstantExpr(context);
+    if (! value) {
+        expression          = expression->IgnoreUnlessSpelledInSource();
+        const auto* wrapper = expression->getType()->getAsCXXRecordDecl();
+        if (wrapper == nullptr || wrapper->getQualifiedNameAsString() != "Usize")
+            return std::nullopt;
+        const auto* module = wrapper->getOwningModuleForLinkage();
+        if (module == nullptr || module->getPrimaryModuleInterfaceName() != "rstd.core")
+            return std::nullopt;
+        if (const auto* cast = llvm::dyn_cast<clang::CXXFunctionalCastExpr>(expression);
+            cast != nullptr && cast->getCastKind() == clang::CK_ConstructorConversion)
+            expression = cast->getSubExpr();
+        const auto* construct = llvm::dyn_cast<clang::CXXConstructExpr>(expression);
+        if (construct == nullptr || construct->getNumArgs() != 1 ||
+            ! construct->getArg(0)->getType()->isIntegerType())
+            return std::nullopt;
+        value = construct->getArg(0)->getIntegerConstantExpr(context);
+        if (! value || value->getActiveBits() > context.getTypeSize(context.getSizeType()))
+            return std::nullopt;
+    }
+    if (value->isNegative() || value->getActiveBits() > 64) return std::nullopt;
+    return value->getZExtValue();
+}
+
+namespace
+{
 
 auto placement(const clang::CXXNewExpr& expression) -> const clang::Expr* {
     const auto* function = expression.getOperatorNew();
@@ -1357,11 +1377,11 @@ auto ObjectLifetime::transfer(const clang::FunctionDecl& function,
     }
     if (operation == LifetimeCall::CopyBytes) {
         if (call.arguments.size() != 3) return;
-        const auto  size   = signed_constant(function, call.arguments[2]);
+        const auto  size   = constant_size(function, call.arguments[2]);
         const auto* source = call.arguments[1]->IgnoreParenImpCasts();
         const auto  type   = source->getType()->getPointeeType();
         if (! size || type.isNull() || ! type->isScalarType() ||
-            *size != static_size(context, type))
+            ! std::cmp_equal(*size, static_size(context, type)))
             return;
         const auto sources = address_of(function, source);
         if (sources.empty()) return;

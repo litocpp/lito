@@ -3,6 +3,7 @@ module safety;
 import std;
 import safety.ffi.clang;
 import :borrow;
+import :object_lifetime;
 import :place;
 import :type_state;
 
@@ -50,31 +51,6 @@ auto argument_record(const clang::Expr& expression) -> const clang::CXXRecordDec
 auto unsigned_value(const llvm::APSInt& integer) -> std::optional<std::uint64_t> {
     if (integer.isNegative() || integer.getActiveBits() > 64) return std::nullopt;
     return integer.getZExtValue();
-}
-
-auto constant_size(const clang::FunctionDecl& function, const clang::Expr* expression)
-    -> std::optional<std::uint64_t> {
-    expression = value_expression(expression);
-    if (expression == nullptr) return std::nullopt;
-    if (auto value = expression->getIntegerConstantExpr(function.getASTContext()))
-        return unsigned_value(*value);
-    const auto* wrapper = record(expression->getType());
-    if (wrapper == nullptr || wrapper->getQualifiedNameAsString() != "Usize") return std::nullopt;
-    const auto* owner = wrapper->getOwningModuleForLinkage();
-    if (owner == nullptr || owner->getPrimaryModuleInterfaceName() != "rstd.core")
-        return std::nullopt;
-    if (const auto* cast = llvm::dyn_cast<clang::CXXFunctionalCastExpr>(expression);
-        cast != nullptr && cast->getCastKind() == clang::CK_ConstructorConversion)
-        expression = cast->getSubExpr();
-    const auto* construct = llvm::dyn_cast<clang::CXXConstructExpr>(expression);
-    if (construct == nullptr || construct->getNumArgs() != 1 ||
-        ! construct->getArg(0)->getType()->isIntegerType())
-        return std::nullopt;
-    auto&      context = function.getASTContext();
-    const auto value   = construct->getArg(0)->getIntegerConstantExpr(context);
-    if (! value || value->getActiveBits() > context.getTypeSize(context.getSizeType()))
-        return std::nullopt;
-    return unsigned_value(*value);
 }
 
 auto find_alternative(const clang::CXXRecordDecl* variant, clang::QualType type)
@@ -741,23 +717,21 @@ auto TypeState::transfer(const clang::FunctionDecl& function,
                     diagnose,
                     sema,
                     false);
-    } else if (call.function->getIdentifier() != nullptr && call.function->isInStdNamespace() &&
-               ! call.arguments.empty()) {
-        const auto name  = call.function->getName();
-        auto       place = resolve_place(function, call.arguments.front(), PlaceKind::Storage);
+    } else if (const auto operation = lifetime_call(call.function);
+               ! call.arguments.empty() &&
+               (operation == LifetimeCall::Destroy || operation == LifetimeCall::Construct)) {
+        auto place = resolve_place(function, call.arguments.front(), PlaceKind::Storage);
         if (place && ! place.path.empty() && union_field(place.path.back())) {
-            if (name == "destroy_at") {
+            if (operation == LifetimeCall::Destroy) {
                 change_union(place, statement.getBeginLoc(), invalidate, diagnose, true);
-                return true;
-            }
-            if (name == "construct_at") {
+            } else {
                 auto       base   = place;
                 const auto member = base.path.pop_back_val();
                 invalidate(base, statement.getBeginLoc());
                 forget(base);
                 set_payload(std::move(base), { member.field }, statement.getBeginLoc());
-                return true;
             }
+            return true;
         }
     }
     return false;
@@ -842,9 +816,7 @@ auto TypeState::exceptional_transfer(const clang::FunctionDecl& function,
         if (const auto* allocation = llvm::dyn_cast<clang::CXXNewExpr>(&statement);
             allocation != nullptr && allocation->getNumPlacementArgs() == 1)
             target = allocation->getPlacementArg(0);
-        if (call.function != nullptr && call.function->getIdentifier() != nullptr &&
-            call.function->getName() == "construct_at" && call.function->isInStdNamespace() &&
-            ! call.arguments.empty())
+        if (! call.arguments.empty() && lifetime_call(call.function) == LifetimeCall::Construct)
             target = call.arguments.front();
         if (target != nullptr) {
             auto place = resolve_place(function, target, PlaceKind::Storage);

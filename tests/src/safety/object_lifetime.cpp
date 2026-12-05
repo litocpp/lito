@@ -30,8 +30,7 @@ exceptions = true
     const ProjectFile files[] = {
         { "lib.cppm"_str, "export module lifetime.probe;\n"_str },
         { "lito.toml"_str, manifest->as_str() },
-        { "probe.cpp"_str, R"cpp(#include <bit>
-#include <memory>
+        { "probe.cpp"_str, R"cpp(#include <memory>
 #include <new>
 #include <string.h>
 
@@ -78,6 +77,15 @@ int copied_bytes() {
     int source = 3;
     [[unsafe]] {
         ::memcpy(storage, &source, sizeof(source));
+        return *reinterpret_cast<int*>(storage);
+    }
+}
+
+int copied_rstd_bytes() {
+    alignas(int) rstd::byte storage[sizeof(int)];
+    int source = 3;
+    [[unsafe]] {
+        rstd::mem::memcpy(storage, &source, rstd::usize(sizeof(source)));
         return *reinterpret_cast<int*>(storage);
     }
 }
@@ -155,10 +163,20 @@ int invalid_launder() {
     return 0;
 }
 
+void copy_dead_source() {
+    alignas(int) rstd::byte storage[sizeof(int)];
+    int destination = 0;
+    [[unsafe]] {
+        auto* source = new (storage) int(42);
+        rstd::destroy_at(source);
+        rstd::mem::memcpy(&destination, source, rstd::usize(sizeof(destination))); // expect: safety: access outside the lifetime of an object
+    }
+}
+
 int read_bits_without_source() {
     alignas(int) rstd::byte storage[sizeof(int)];
     [[unsafe]] {
-        return std::bit_cast<unsigned>(*reinterpret_cast<int*>(storage)); // expect: safety: access outside the lifetime of an object
+        return rstd::bit_cast<unsigned>(*reinterpret_cast<int*>(storage)); // expect: safety: access outside the lifetime of an object
     }
 }
 

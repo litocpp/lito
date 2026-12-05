@@ -4,6 +4,7 @@ import std;
 import safety.ffi.clang;
 import :borrow;
 import :coroutine_frame;
+import :object_lifetime;
 import :place;
 
 namespace safety_plugin
@@ -112,7 +113,7 @@ auto promise_alias(const clang::Expr* expression, llvm::SmallVector<const clang:
         return promise_alias(unary->getSubExpr(), seen);
     const auto call = call_from(*expression);
     return operation(call.function) == Operation::ToPromise ||
-           (standard_function(call.function, "addressof") && call.arguments.size() == 1 &&
+           (lifetime_call(call.function) == LifetimeCall::Address && call.arguments.size() == 1 &&
             promise_alias(call.arguments.front(), seen));
 }
 
@@ -255,7 +256,7 @@ auto CoroutineFramePath::resolve(const clang::FunctionDecl& function,
         (op == Operation::ToAddress && kind == ValueKind::Address) ||
         (op == Operation::ToPromise && kind == ValueKind::Promise))
         return resolve(function, call.receiver, ValueKind::Handle);
-    if (kind == ValueKind::Promise && standard_function(call.function, "addressof") &&
+    if (kind == ValueKind::Promise && lifetime_call(call.function) == LifetimeCall::Address &&
         call.arguments.size() == 1)
         return resolve(function, call.arguments.front(), kind);
     if (kind != ValueKind::Handle) return {};

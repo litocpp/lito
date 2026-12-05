@@ -43,6 +43,7 @@ struct Right { const int discriminant; float ratio; };
 struct TrivialRight { int discriminant; float ratio; };
 union Payload { Left left; Right right; TrivialRight trivial; };
 struct Throwing { Throwing(int); };
+union ThrowingPayload { int left; Throwing right; };
 
 int common_sequence() {
     Payload payload{.left = {1, 2}};
@@ -56,6 +57,12 @@ int union_rebind(int replacement) {
     payload.trivial.discriminant = replacement;
     payload.trivial.ratio = 2.0f;
     return payload.trivial.discriminant;
+}
+
+float union_construct_active() {
+    Payload payload{.left = {1, 2}};
+    [[unsafe]] { rstd::construct_at(&payload.trivial, 3, 2.0f); }
+    return payload.trivial.ratio;
 }
 
 long fresh_variant_reference() {
@@ -135,6 +142,28 @@ float union_old_reference() {
     auto& old = payload.left.count;
     payload.trivial.discriminant = 3;
     return old; // expect: safety: use of a potentially invalidated borrow
+}
+
+int union_after_construct() {
+    Payload payload{.left = {1, 2}};
+    [[unsafe]] { rstd::construct_at(&payload.trivial, 3, 2.0f); }
+    return payload.left.count; // expect: safety: access to a possibly inactive payload
+}
+
+int union_after_destroy() {
+    Payload payload{.left = {1, 2}};
+    [[unsafe]] { rstd::destroy_at(&payload.left); }
+    return payload.trivial.discriminant; // expect: safety: access to a possibly inactive payload
+}
+
+int union_after_failed_construct() {
+    ThrowingPayload payload{.left = 1};
+    try {
+        [[unsafe]] { rstd::construct_at(&payload.right, 2); }
+    } catch (...) {
+        return payload.left; // expect: safety: access to a possibly inactive payload
+    }
+    return 0;
 }
 
 long variant_old_reference() {

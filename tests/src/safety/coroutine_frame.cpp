@@ -253,6 +253,15 @@ void resume_then_destroy() {
     erased.destroy();
 }
 
+int live_promise_pointer() {
+    auto handle = raw_task().handle;
+    const auto* promise = rstd::addressof(handle.promise());
+    int value;
+    [[unsafe]] { value = promise->value; }
+    handle.destroy();
+    return value;
+}
+
 void maybe_destroy_and_clear(bool cancel) {
     auto handle = raw_task().handle;
     if (cancel) {
@@ -363,6 +372,13 @@ int stale_promise() {
     auto erased = std::coroutine_handle<>::from_address(typed.address());
     erased.destroy();
     return promise.value; // expect: safety: use of a potentially invalidated borrow
+}
+
+int stale_promise_pointer() {
+    auto handle = raw_task().handle;
+    const auto* promise = rstd::addressof(handle.promise());
+    handle.destroy();
+    [[unsafe]] { return promise->value; } // expect: safety: use of a potentially invalidated borrow
 }
 
 int stale_promise_view() {

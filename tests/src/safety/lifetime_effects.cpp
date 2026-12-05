@@ -10,34 +10,39 @@ using lito_test::ProjectFile;
 using lito_test::SafetyBuild;
 
 TEST_F(SafetyBuild, RechecksObjectLifetimeEffectsAcrossModules) {
-    constexpr auto    implementation = R"cpp(module;
-#include <memory>
+    constexpr auto implementation = R"cpp(module;
 #include <new>
 module lifetime.effects;
+import rstd.basic;
 
 void place(void* storage, int value) { [[unsafe]] { new (storage) Payload(value); } }
-void begin(Payload* object, int value) { std::construct_at(object, value); }
+void begin(Payload* object, int value) { [[unsafe]] { rstd::construct_at(object, value); } }
 void replace(Payload* old, Payload* fresh) {
-    std::destroy_at(old);
-    std::construct_at(fresh, 3);
+    [[unsafe]] {
+        rstd::destroy_at(old);
+        rstd::construct_at(fresh, 3);
+    }
 }
-void retire(Payload* object) { std::destroy_at(object); }
+void retire(Payload* object) { [[unsafe]] { rstd::destroy_at(object); } }
 void retire_both(Payload* first, Payload* second) {
-    std::destroy_at(first);
-    std::destroy_at(second);
+    [[unsafe]] {
+        rstd::destroy_at(first);
+        rstd::destroy_at(second);
+    }
 }
 void retire_if(Payload* object, bool condition) {
-    if (condition) std::destroy_at(object);
+    if (condition) {
+        [[unsafe]] { rstd::destroy_at(object); }
+    }
 }
-void retire_left(Pair& objects) { [[unsafe]] { std::destroy_at(&objects.values[0]); } }
+void retire_left(Pair& objects) { [[unsafe]] { rstd::destroy_at(&objects.values[0]); } }
 void retire_or_throw(int* value, bool fail) {
     if (fail) throw 1;
     using Int = int;
     [[unsafe]] { value->~Int(); }
 }
 )cpp"_str;
-    const ProjectFile files[]        = {
-        { "lito.toml"_str, R"toml([package]
+    auto           manifest       = rstd_manifest(R"toml([package]
 name = "safety-lifetime-effects"
 version = "0.1.0"
 standard = "c++23"
@@ -46,11 +51,16 @@ name = "safety-lifetime-effects"
 module = "lifetime.effects"
 archive = "lifetime-effects"
 sources = ["model.cppm", "model.cpp", "ordinary.cpp", "probe.cpp"]
+[dependencies.rstd-basic]
+path = '@RSTD_SOURCE@/src/basic'
 [profile.ci]
 inherits = "debug"
 safety = true
 exceptions = true
-)toml"_str },
+)toml"_str);
+    if (manifest.is_none()) GTEST_SKIP() << "rstd sources are unavailable (LITO_TEST_RSTD_SOURCE)";
+    const ProjectFile files[] = {
+        { "lito.toml"_str, manifest->as_str() },
         { "model.cppm"_str, R"cpp(export module lifetime.effects;
 
 export struct Payload {
@@ -73,8 +83,7 @@ export void update(Payload*);
         { "ordinary.cpp"_str, R"cpp(import lifetime.effects;
 void retire_indirect(Payload* object) { retire(object); }
 )cpp"_str },
-        { "probe.cpp"_str, R"cpp(#include <memory>
-import lifetime.effects;
+        { "probe.cpp"_str, R"cpp(import lifetime.effects;
 
 void retire_indirect(Payload*);
 
