@@ -100,6 +100,74 @@ struct AliasAccess {
     unsigned                                column {};
 };
 
+using EscapePath = std::vector<std::string>;
+
+struct EscapeOrigin {
+    RelativePlace input;
+    bool          carried {};
+
+    auto operator<=>(const EscapeOrigin&) const = default;
+};
+
+struct EscapeFact {
+    EscapePath   path;
+    EscapeOrigin origin;
+
+    auto operator<=>(const EscapeFact&) const = default;
+};
+
+using EscapeFacts = std::set<EscapeFact>;
+
+struct EscapeCall;
+
+struct EscapeValueRecipe {
+    EscapeFacts             direct;
+    std::vector<EscapeCall> calls;
+    bool                    unknown {};
+
+    auto operator==(const EscapeValueRecipe&) const -> bool = default;
+};
+
+struct EscapeCall {
+    std::string                                           symbol;
+    std::map<int, std::set<RelativePlace>>                storage;
+    std::map<int, EscapeValueRecipe>                      carried;
+    std::map<int, std::set<std::optional<RelativePlace>>> outputs;
+    EscapePath                                            prefix, select;
+    std::optional<int>                                    output;
+
+    auto operator==(const EscapeCall&) const -> bool = default;
+};
+
+struct EscapeWriteRecipe {
+    std::optional<RelativePlace> output;
+    EscapeValueRecipe            value;
+
+    auto operator==(const EscapeWriteRecipe&) const -> bool = default;
+};
+
+struct EscapeRecipe {
+    EscapeValueRecipe              returned;
+    std::vector<EscapeWriteRecipe> writes;
+    std::vector<EscapeCall>        calls;
+};
+
+struct EscapeWrite {
+    // An absent output designates a write to static storage.
+    std::optional<RelativePlace> output;
+    EscapeFact                   fact;
+
+    auto operator<=>(const EscapeWrite&) const = default;
+};
+
+struct EscapeEffects {
+    EscapeFacts           returned;
+    std::set<EscapeWrite> writes;
+    bool                  unknown {};
+
+    auto operator==(const EscapeEffects&) const -> bool = default;
+};
+
 struct EffectRecipe {
     bool                          complete { true };
     bool                          coroutine_entry {};
@@ -111,6 +179,7 @@ struct EffectRecipe {
     std::optional<AliasEffects>   aliases;
     std::vector<EffectCall>       alias_calls;
     std::vector<AliasAccess>      alias_accesses;
+    std::optional<EscapeRecipe>   escapes;
 };
 
 using EffectRecipes = std::map<std::string, EffectRecipe>;
@@ -122,6 +191,7 @@ struct EffectIndex {
     std::map<std::string, PlaceEffects>  captures;
     std::map<std::string, ObjectEffects> objects;
     std::map<std::string, AliasEffects>  aliases;
+    std::map<std::string, EscapeEffects> escapes;
 };
 
 auto effect_symbol(const clang::FunctionDecl&) -> std::string;

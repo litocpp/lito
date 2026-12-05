@@ -3,56 +3,92 @@ module safety:borrow_escape;
 import std;
 import safety.ffi.clang;
 import :borrow;
+import :effects;
 import :local_pointers;
 import :place;
 
 namespace safety_plugin
 {
 
-using EscapeOrigins = llvm::function_ref<PlaceSet(const clang::Expr*)>;
+using EscapeOrigins       = llvm::function_ref<PlaceSet(const clang::Expr*)>;
+using EscapePointerOutput = llvm::function_ref<void(const Place&, PlaceSet)>;
 
-auto has_escape_operations(const clang::FunctionDecl&) -> bool;
+auto has_escape_operations(const clang::FunctionDecl&, const EffectIndex* = nullptr) -> bool;
 
 class BorrowEscapes {
+    struct BorrowedPlace {
+        Place place;
+        bool  caller_storage {};
+
+        auto operator==(const BorrowedPlace&) const -> bool = default;
+    };
+
     struct Source {
-        llvm::SmallVector<Projection, 2> path;
-        Place                            borrowed;
-        bool                             caller_storage {};
+        EscapePath                                            path;
+        std::variant<BorrowedPlace, EscapeOrigin, EscapeCall> origin;
+
+        auto operator==(const Source&) const -> bool = default;
     };
 
     struct Binding {
-        Place destination;
-        Place borrowed;
-        bool  caller_storage {};
+        Place  destination;
+        Source source;
 
         auto operator==(const Binding&) const -> bool = default;
+    };
+
+    struct Context {
+        const clang::FunctionDecl& function;
+        const LocalPointers&       pointers;
+        EscapeOrigins              origins;
+        const EffectIndex&         index;
+        bool                       extracting {};
+        EscapeRecipe*              recipe {};
+        SafetyDiagnostic           diagnose;
+        EscapePointerOutput        pointer_output;
     };
 
     using Value = std::vector<Source>;
     std::vector<Binding> bindings_;
 
+    static auto origin_for(const clang::FunctionDecl&, const Source&)
+        -> std::optional<EscapeOrigin>;
+    static auto prefix(Value&, const EscapePath&) -> void;
+    static auto select(Value, const EscapePath&) -> Value;
+    static auto recipe_for(const clang::FunctionDecl&, const Value&) -> EscapeValueRecipe;
+
     auto read(const Place&) const -> Value;
-    auto write(const clang::FunctionDecl&,
+    auto write(const Context&,
                const PlaceSet&,
+               const std::set<RelativePlace>&,
                const Value&,
                clang::SourceLocation,
-               SafetyDiagnostic) -> void;
-    auto collect(const clang::FunctionDecl&,
-                 const clang::Expr*,
-                 clang::QualType,
-                 const LocalPointers&,
-                 EscapeOrigins) const -> Value;
+               bool weak = false) -> void;
+    auto check_sink(const Context&,
+                    const std::optional<RelativePlace>&,
+                    const Value&,
+                    clang::SourceLocation) const -> void;
+    auto make_call(const Context&, const Call&) const -> EscapeCall;
+    auto instantiate(const Context&, const Call&, const EscapeFact&) const -> Value;
+    auto apply_call(const Context&, const clang::Stmt&, const Call&) -> void;
+    auto collect(const Context&, const clang::Expr*, clang::QualType = {}) const -> Value;
 
 public:
+    auto initialize(const clang::FunctionDecl&) -> void;
     auto merge(const BorrowEscapes&) -> bool;
     auto pointer_field_origins(const clang::FunctionDecl&,
                                const clang::Expr*,
-                               const LocalPointers&) const -> PlaceSet;
+                               const LocalPointers&,
+                               const EffectIndex&) const -> PlaceSet;
     auto transfer(const clang::FunctionDecl&,
                   const clang::CFGElement&,
                   const LocalPointers&,
                   EscapeOrigins,
-                  SafetyDiagnostic) -> void;
+                  SafetyDiagnostic,
+                  const EffectIndex&,
+                  bool          extracting = false,
+                  EscapeRecipe* recipe     = nullptr,
+                  EscapePointerOutput      = {}) -> void;
 };
 
 } // namespace safety_plugin

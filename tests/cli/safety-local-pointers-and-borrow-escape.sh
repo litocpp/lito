@@ -395,7 +395,12 @@ void store_in_instance_qualified_static_member() {
 }
 
 void store_caller_borrow_in_global(const int& value) {
-    saved_pointer.value = &value; // expect: safety: storing a borrow that may not outlive static storage
+    saved_pointer.value = &value;
+}
+
+void store_local_borrow_via_global_setter() {
+    int local = 1;
+    store_caller_borrow_in_global(local); // expect: safety: storing a borrow that may not outlive static storage
 }
 
 void store_local_view_in_static() {

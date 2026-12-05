@@ -86,6 +86,16 @@ auto LocalPointers::load(PlaceSet slots) const -> PlaceSet {
     return result;
 }
 
+auto LocalPointers::value_at(const Place& slot) const -> PlaceSet {
+    return load(PlaceSet { { slot } });
+}
+
+auto LocalPointers::merge_output(const clang::FunctionDecl& function,
+                                 const Place&               slot,
+                                 const PlaceSet&            value) -> void {
+    store(function, PlaceSet { .places = { slot }, .unknown = true }, value);
+}
+
 auto LocalPointers::pointer(const clang::FunctionDecl& function,
                             const clang::Expr*         expression) const -> PlaceSet {
     if (expression == nullptr) return unknown_places();

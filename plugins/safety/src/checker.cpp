@@ -31,6 +31,7 @@ enum class Operation : unsigned
     InvalidatedBorrow,
     EscapingBorrow,
     StoredBorrow,
+    OutputBorrow,
     BorrowContract,
     MovedOwner,
     PossiblyMovedOwner,
@@ -292,6 +293,11 @@ class Checker : public clang::RecursiveASTVisitor<Checker> {
                     report_with_origin(
                         Operation::StoredBorrow,
                         "safety: storing a borrow that may not outlive static storage");
+                    break;
+                case SafetyProblem::OutputBorrow:
+                    report_with_origin(
+                        Operation::OutputBorrow,
+                        "safety: storing a borrow in an output that may outlive its source");
                     break;
                 case SafetyProblem::BorrowContract:
                     if (report(location,

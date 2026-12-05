@@ -28,6 +28,8 @@ class LocalPointers {
 public:
     auto pointer(const clang::FunctionDecl&, const clang::Expr*) const -> PlaceSet;
     auto storage(const clang::FunctionDecl&, const clang::Expr*) const -> PlaceSet;
+    auto value_at(const Place&) const -> PlaceSet;
+    auto merge_output(const clang::FunctionDecl&, const Place&, const PlaceSet&) -> void;
     auto merge(const LocalPointers&) -> bool;
     auto transfer(const clang::FunctionDecl&, const clang::CFGElement&, PointerFieldOrigins = {})
         -> void;

@@ -4,6 +4,7 @@ import std;
 import safety.ffi.clang;
 import :borrow;
 import :borrow_escape;
+import :effects;
 import :local_pointers;
 import :place;
 
@@ -93,21 +94,241 @@ auto origin_site(const Place& place) -> clang::SourceLocation {
     return place.temporary != nullptr ? place.temporary->getBeginLoc() : clang::SourceLocation {};
 }
 
-auto append_projection(Place& place, llvm::ArrayRef<Projection> path) -> void {
-    constexpr auto limit = 16;
-    if (place.path.size() + path.size() > limit) {
-        place.path.clear();
-        place.indirect = true;
-    } else {
-        place.path.append(path.begin(), path.end());
+constexpr std::size_t max_path       = 16;
+constexpr std::size_t max_call_depth = 4;
+
+auto precedes(const EscapePath& prefix, const EscapePath& path) -> bool {
+    return prefix.size() <= path.size() &&
+           std::equal(prefix.begin(), prefix.end(), path.begin(), [](const auto& a, const auto& b) {
+               return a == b || (a == "i" && b.starts_with('i')) ||
+                      (b == "i" && a.starts_with('i'));
+           });
+}
+
+auto join_path(EscapePath& first, const EscapePath& second) -> void {
+    if (first.size() + second.size() > max_path)
+        first.clear();
+    else
+        first.append_range(second);
+}
+
+auto merge_value(EscapeValueRecipe& target, EscapeValueRecipe incoming) -> void {
+    target.direct.merge(incoming.direct);
+    for (auto& call : incoming.calls)
+        if (! llvm::is_contained(target.calls, call)) target.calls.push_back(std::move(call));
+    target.unknown |= incoming.unknown;
+}
+
+auto bounded_call(const EscapeCall& call, std::size_t depth) -> bool {
+    return depth != 0 && llvm::all_of(call.carried, [&](const auto& input) {
+               return llvm::all_of(input.second.calls, [&](const auto& nested) {
+                   return bounded_call(nested, depth - 1);
+               });
+           });
+}
+
+auto active_call(const Call& call) -> bool {
+    if (call.function == nullptr) return false;
+    const auto* method = llvm::dyn_cast<clang::CXXMethodDecl>(call.function);
+    return method == nullptr || ! method->isVirtual();
+}
+
+auto may_have_external_storage(const clang::FunctionDecl& function) -> bool {
+    const auto* method = llvm::dyn_cast<clang::CXXMethodDecl>(&function);
+    return (method != nullptr && method->isImplicitObjectMemberFunction()) ||
+           llvm::any_of(function.parameters(), [](const auto* parameter) {
+               const auto type = parameter->getType();
+               return type->isReferenceType() || type->isPointerType();
+           });
+}
+
+auto mentions_escape_call(const clang::Stmt* statement, const EffectIndex& index) -> bool {
+    if (statement == nullptr || llvm::isa<clang::LambdaExpr>(statement)) return false;
+    if (llvm::isa<clang::CallExpr>(statement)) {
+        const auto call = call_from(*statement);
+        if (active_call(call)) {
+            const auto effect = index.escapes.find(effect_symbol(*call.function));
+            if (effect != index.escapes.end() &&
+                (! effect->second.returned.empty() || ! effect->second.writes.empty()))
+                return true;
+        }
     }
+    return llvm::any_of(statement->children(), [&](const auto* child) {
+        return mentions_escape_call(child, index);
+    });
+}
+
+auto formal_storage(const clang::FunctionDecl& function,
+                    const clang::Expr*         expression,
+                    bool                       pointer) -> std::optional<RelativePlace> {
+    const auto* value = escape_value(expression);
+    if (value == nullptr) return std::nullopt;
+    if (llvm::isa<clang::CXXThisExpr>(value)) return RelativePlace { -1, {} };
+    if (const auto* reference = llvm::dyn_cast<clang::DeclRefExpr>(value)) {
+        const auto* parameter = llvm::dyn_cast<clang::ParmVarDecl>(reference->getDecl());
+        if (parameter == nullptr || parameter->getDeclContext() != &function ||
+            (pointer ? ! parameter->getType()->isPointerType()
+                     : ! parameter->getType()->isReferenceType()))
+            return std::nullopt;
+        return RelativePlace { static_cast<int>(parameter->getFunctionScopeIndex()), {} };
+    }
+    if (const auto* unary = llvm::dyn_cast<clang::UnaryOperator>(value)) {
+        if ((pointer && unary->getOpcode() == clang::UO_AddrOf) ||
+            (! pointer && unary->getOpcode() == clang::UO_Deref))
+            return formal_storage(function, unary->getSubExpr(), ! pointer);
+    }
+    if (pointer) return std::nullopt;
+    if (const auto* member = llvm::dyn_cast<clang::MemberExpr>(value)) {
+        const auto* field = llvm::dyn_cast<clang::FieldDecl>(member->getMemberDecl());
+        if (field == nullptr || field->getType()->isReferenceType()) return std::nullopt;
+        auto base = formal_storage(function, member->getBase(), member->isArrow());
+        auto path = effect_path({ Projection { .field = field } });
+        if (! base || ! path) return std::nullopt;
+        join_path(base->path, *path);
+        return base;
+    }
+    if (const auto* element = llvm::dyn_cast<clang::ArraySubscriptExpr>(value)) {
+        const auto* base  = element->getBase()->IgnoreParenImpCasts();
+        const auto  index = element->getIdx()->getIntegerConstantExpr(function.getASTContext());
+        if (! base->getType()->isArrayType())
+            return index && index->isZero() ? formal_storage(function, base, true) : std::nullopt;
+        auto source = formal_storage(function, base, false);
+        if (! source) return std::nullopt;
+        auto projection = Projection {};
+        if (index && ! index->isNegative() && index->getActiveBits() <= 64)
+            projection.index = index->getZExtValue();
+        if (auto path = effect_path({ projection })) join_path(source->path, *path);
+        return source;
+    }
+    return std::nullopt;
+}
+
+auto output_root(const clang::FunctionDecl& function, const Place& place)
+    -> std::optional<RelativePlace> {
+    if (place.root == &function) return relative_source(function, place);
+    const auto* parameter = llvm::dyn_cast_or_null<clang::ParmVarDecl>(place.root);
+    if (parameter == nullptr || ! parameter->getType()->isReferenceType()) return std::nullopt;
+    return relative_source(function, place);
+}
+
+auto argument_uses_pointer(const Call& call, int slot) -> bool {
+    if (slot < 0) return call.receiver != nullptr && call.receiver->getType()->isPointerType();
+    return call.function->getParamDecl(static_cast<unsigned>(slot))->getType()->isPointerType();
+}
+
+auto writable_carrier(const Call& call, int slot) -> clang::QualType {
+    if (slot < 0) {
+        const auto* method = llvm::dyn_cast<clang::CXXMethodDecl>(call.function);
+        if (method != nullptr && method->isImplicitObjectMemberFunction() && ! method->isConst())
+            return method->getThisType()->getPointeeType();
+        return {};
+    }
+    const auto type = call.function->getParamDecl(static_cast<unsigned>(slot))->getType();
+    if (type->isPointerType() || type->isReferenceType()) return type->getPointeeType();
+    return {};
+}
+
+auto root_type(const clang::FunctionDecl& function, const Place& place) -> clang::QualType {
+    if (place.root == &function) {
+        const auto* method = llvm::dyn_cast<clang::CXXMethodDecl>(&function);
+        if (method != nullptr) return method->getThisType()->getPointeeType();
+    }
+    if (place.root != nullptr) return place.root->getType().getNonReferenceType();
+    return place.temporary == nullptr ? clang::QualType {} : place.temporary->getType();
+}
+
+auto storage_type(const clang::FunctionDecl& function, const Place& place) -> clang::QualType {
+    auto type = root_type(function, place);
+    for (const auto& part : place.path) {
+        if (part.field != nullptr) {
+            type = part.field->getType();
+        } else if (! type.isNull()) {
+            const auto* array = function.getASTContext().getAsArrayType(type);
+            type              = array == nullptr ? clang::QualType {} : array->getElementType();
+        }
+    }
+    return type;
 }
 
 } // namespace
 
-auto has_escape_operations(const clang::FunctionDecl& function) -> bool {
-    return may_carry_borrow(function.getASTContext(), function.getReturnType(), 8) ||
-           mentions_static_storage(function.getBody());
+auto has_escape_operations(const clang::FunctionDecl& function, const EffectIndex* index) -> bool {
+    const auto& context = function.getASTContext();
+    if (may_carry_borrow(context, function.getReturnType(), 8) ||
+        mentions_static_storage(function.getBody()) || may_have_external_storage(function))
+        return true;
+    if (index != nullptr)
+        return ! index->escapes.empty() && mentions_escape_call(function.getBody(), *index);
+    return llvm::any_of(function.parameters(), [&](const auto* parameter) {
+        return may_carry_borrow(context, parameter->getType(), 8);
+    });
+}
+
+auto BorrowEscapes::origin_for(const clang::FunctionDecl& function, const Source& source)
+    -> std::optional<EscapeOrigin> {
+    if (const auto* symbolic = std::get_if<EscapeOrigin>(&source.origin)) return *symbolic;
+    const auto* borrowed = std::get_if<BorrowedPlace>(&source.origin);
+    if (borrowed == nullptr) return std::nullopt;
+    const auto& place = borrowed->place;
+    if (auto output = output_root(function, place)) return EscapeOrigin { std::move(*output) };
+    if (! borrowed->caller_storage) return std::nullopt;
+    auto relative = relative_source(function, place);
+    if (! relative) return std::nullopt;
+    return EscapeOrigin { std::move(*relative), is_borrowed(place.root->getType()) };
+}
+
+auto BorrowEscapes::prefix(Value& value, const EscapePath& path) -> void {
+    if (path.empty()) return;
+    for (auto& source : value) {
+        auto joined = path;
+        join_path(joined, source.path);
+        source.path = std::move(joined);
+    }
+}
+
+auto BorrowEscapes::select(Value value, const EscapePath& path) -> Value {
+    if (path.empty()) return value;
+    std::erase_if(value, [&](auto& source) {
+        if (precedes(path, source.path)) {
+            source.path.erase(source.path.begin(), source.path.begin() + path.size());
+            return false;
+        }
+        if (! precedes(source.path, path)) return true;
+        auto remainder = EscapePath(path.begin() + source.path.size(), path.end());
+        source.path.clear();
+        if (auto* symbolic = std::get_if<EscapeOrigin>(&source.origin);
+            symbolic != nullptr && symbolic->carried) {
+            join_path(symbolic->input.path, remainder);
+            return false;
+        }
+        if (auto* call = std::get_if<EscapeCall>(&source.origin)) {
+            join_path(call->select, remainder);
+            return false;
+        }
+        return true;
+    });
+    return value;
+}
+
+auto BorrowEscapes::recipe_for(const clang::FunctionDecl& function, const Value& value)
+    -> EscapeValueRecipe {
+    auto recipe = EscapeValueRecipe {};
+    for (const auto& source : value) {
+        if (auto origin = origin_for(function, source)) {
+            recipe.direct.insert({ source.path, std::move(*origin) });
+        } else if (const auto* edge = std::get_if<EscapeCall>(&source.origin)) {
+            if (! bounded_call(*edge, max_call_depth)) {
+                recipe.unknown = true;
+                continue;
+            }
+            auto call = *edge;
+            auto path = source.path;
+            join_path(path, call.prefix);
+            call.prefix = std::move(path);
+            if (! llvm::is_contained(recipe.calls, call)) recipe.calls.push_back(std::move(call));
+        }
+    }
+    return recipe;
 }
 
 auto BorrowEscapes::merge(const BorrowEscapes& incoming) -> bool {
@@ -117,70 +338,210 @@ auto BorrowEscapes::merge(const BorrowEscapes& incoming) -> bool {
     return bindings_.size() != size;
 }
 
+auto BorrowEscapes::initialize(const clang::FunctionDecl& function) -> void {
+    const auto& context = function.getASTContext();
+    const auto  seed    = [&](Place destination, int root, clang::QualType type, bool carried) {
+        auto       place     = destination;
+        auto       remaining = 32u;
+        const auto walk      = [&](auto&& self, clang::QualType shape, unsigned depth) -> void {
+            if (! may_carry_borrow(context, shape, depth)) return;
+            const auto* record = shape->getAsCXXRecordDecl();
+            if (depth > 0 && remaining > 0 && record != nullptr && ! is_borrowed(shape) &&
+                ! record->isLambda() && record->getDefinition() != nullptr &&
+                record->getDefinition()->isAggregate() &&
+                record->getDefinition()->getNumBases() == 0) {
+                for (const auto* field : record->getDefinition()->fields()) {
+                    if (field->isUnnamedBitField()) continue;
+                    place.path.push_back({ .field = field });
+                    self(self, field->getType(), depth - 1);
+                    place.path.pop_back();
+                    if (remaining == 0) break;
+                }
+                if (remaining != 0) return;
+            } else if (depth > 0 && remaining > 0) {
+                if (const auto* array = context.getAsArrayType(shape)) {
+                    const auto* fixed = context.getAsConstantArrayType(shape);
+                    if (fixed != nullptr && fixed->getSize().getLimitedValue() <= remaining) {
+                        const auto count = fixed->getSize().getLimitedValue();
+                        for (std::uint64_t i = 0; i < count; ++i) {
+                            place.path.push_back({ .index = i });
+                            self(self, array->getElementType(), depth - 1);
+                            place.path.pop_back();
+                            if (remaining == 0) break;
+                        }
+                        if (remaining != 0) return;
+                    } else {
+                        place.path.push_back({});
+                        self(self, array->getElementType(), depth - 1);
+                        place.path.pop_back();
+                        return;
+                    }
+                }
+            }
+            if (remaining > 0) --remaining;
+            if (auto path = effect_path(place.path))
+                bindings_.push_back(
+                    { place, { {}, EscapeOrigin { { root, std::move(*path) }, carried } } });
+        };
+        walk(walk, type, 8);
+    };
+    for (const auto* parameter : function.parameters())
+        seed({ parameter, {} },
+             static_cast<int>(parameter->getFunctionScopeIndex()),
+             parameter->getType().getNonReferenceType(),
+             ! parameter->getType()->isPointerType());
+    if (const auto* method = llvm::dyn_cast<clang::CXXMethodDecl>(&function);
+        method != nullptr && method->isImplicitObjectMemberFunction())
+        seed({ &function, {} }, -1, method->getThisType()->getPointeeType(), true);
+}
+
 auto BorrowEscapes::read(const Place& place) const -> Value {
     Value result;
+    auto  queried = effect_path(place.path);
+    if (! queried) return result;
     for (const auto& binding : bindings_) {
-        if (overlap(place, binding.destination) == Overlap::Disjoint) continue;
-        Source source { {}, binding.borrowed, binding.caller_storage };
-        if (covers(place, binding.destination))
-            source.path.append(binding.destination.path.begin() + place.path.size(),
-                               binding.destination.path.end());
-        result.push_back(std::move(source));
+        if (binding.destination.root != place.root ||
+            binding.destination.temporary != place.temporary)
+            continue;
+        auto selection = effect_path(binding.destination.path);
+        if (! selection) continue;
+        Value value { binding.source };
+        prefix(value, *selection);
+        result.append_range(select(std::move(value), *queried));
     }
     return result;
 }
 
-auto BorrowEscapes::collect(const clang::FunctionDecl& function,
-                            const clang::Expr*         expression,
-                            clang::QualType            value_type,
-                            const LocalPointers&       pointers,
-                            EscapeOrigins              origins) const -> Value {
+auto BorrowEscapes::make_call(const Context& context, const Call& call) const -> EscapeCall {
+    auto result = EscapeCall { .symbol = effect_symbol(*call.function) };
+    for (int slot = -1; slot < static_cast<int>(call.function->getNumParams()); ++slot) {
+        const auto* expression = argument_for(call, slot);
+        if (expression == nullptr) continue;
+        const auto pointer   = argument_uses_pointer(call, slot);
+        auto       positions = pointer ? context.pointers.pointer(context.function, expression)
+                                       : context.pointers.storage(context.function, expression);
+        // A pointer passed by value names its pointee here. A reference argument names its slot.
+        const auto external =
+            slot < 0 || pointer ||
+            call.function->getParamDecl(static_cast<unsigned>(slot))->getType()->isReferenceType();
+        if (external) {
+            if (positions.unknown)
+                if (auto formal = formal_storage(context.function, expression, pointer)) {
+                    result.storage[slot].insert(*formal);
+                    result.outputs[slot].insert(std::move(*formal));
+                }
+            for (const auto& place : positions.places) {
+                if (auto formal = output_root(context.function, place)) {
+                    result.storage[slot].insert(*formal);
+                    result.outputs[slot].insert(std::move(*formal));
+                } else if (static_storage(llvm::dyn_cast_or_null<clang::VarDecl>(place.root))) {
+                    result.outputs[slot].insert(std::nullopt);
+                }
+            }
+        }
+        const auto type = expression->getType();
+        if (! may_carry_borrow(context.function.getASTContext(), type, 8)) continue;
+        auto value = recipe_for(context.function, collect(context, expression, type));
+        if (! value.direct.empty() || ! value.calls.empty() || value.unknown)
+            result.carried.emplace(slot, std::move(value));
+    }
+    return result;
+}
+
+auto BorrowEscapes::instantiate(const Context&    context,
+                                const Call&       call,
+                                const EscapeFact& fact) const -> Value {
+    const auto  slot       = fact.origin.input.root;
+    const auto* expression = argument_for(call, slot);
+    if (expression == nullptr) return {};
+    if (fact.origin.carried) {
+        auto value =
+            select(collect(context, expression, expression->getType()), fact.origin.input.path);
+        prefix(value, fact.path);
+        return value;
+    }
+    const auto pointer = argument_uses_pointer(call, slot);
+    auto       targets = pointer ? context.pointers.pointer(context.function, expression)
+                                 : context.pointers.storage(context.function, expression);
+    auto       type    = expression->getType();
+    if (pointer && type->isPointerType()) type = type->getPointeeType();
+    Value value;
+    for (auto& place : targets.places)
+        if (auto projected =
+                project_effect(context.function, std::move(place), type, fact.origin.input, true))
+            value.push_back({ fact.path, BorrowedPlace { std::move(projected) } });
+    if (targets.unknown)
+        if (auto formal = formal_storage(context.function, expression, pointer)) {
+            join_path(formal->path, fact.origin.input.path);
+            value.push_back({ fact.path, EscapeOrigin { std::move(*formal) } });
+        }
+    return value;
+}
+
+auto BorrowEscapes::collect(const Context&     context,
+                            const clang::Expr* expression,
+                            clang::QualType    value_type) const -> Value {
     const auto* value = escape_value(expression);
     if (value == nullptr) return {};
     if (value_type.isNull()) value_type = value->getType();
     Value      result;
+    const auto append = [&](Value children, std::optional<Projection> projection = {}) {
+        if (projection)
+            if (auto path = effect_path({ *projection })) prefix(children, *path);
+        result.append_range(std::move(children));
+    };
     const auto add = [&](const PlaceSet& places) {
-        for (const auto& place : places.places) result.push_back({ {}, place });
+        for (const auto& place : places.places) result.push_back({ {}, BorrowedPlace { place } });
     };
     const auto add_borrowed = [&] {
-        if (! origins) return;
-        for (const auto& place : origins(expression).places) {
+        if (! context.origins) return;
+        for (const auto& place : context.origins(expression).places) {
             const auto* parameter = llvm::dyn_cast_or_null<clang::ParmVarDecl>(place.root);
             const auto  caller_storage =
                 parameter != nullptr &&
                 (parameter->getType()->isPointerType() || is_borrowed(parameter->getType()));
-            result.push_back({ {}, place, caller_storage });
+            result.push_back({ {}, BorrowedPlace { place, caller_storage } });
         }
     };
-    const auto append = [&](Value children, std::optional<Projection> projection = {}) {
-        for (auto& child : children) {
-            if (projection) child.path.insert(child.path.begin(), *projection);
-            result.push_back(std::move(child));
-        }
-    };
-    const auto& context = function.getASTContext();
+    const auto& function = context.function;
+    const auto& pointers = context.pointers;
+    const auto& ast      = function.getASTContext();
+
     if (const auto* choice = llvm::dyn_cast<clang::ConditionalOperator>(value)) {
         bool selected;
-        if (choice->getCond()->EvaluateAsBooleanCondition(selected, context))
-            return collect(function,
-                           selected ? choice->getTrueExpr() : choice->getFalseExpr(),
-                           value_type,
-                           pointers,
-                           origins);
-        append(collect(function, choice->getTrueExpr(), value_type, pointers, origins));
-        append(collect(function, choice->getFalseExpr(), value_type, pointers, origins));
+        if (choice->getCond()->EvaluateAsBooleanCondition(selected, ast))
+            return collect(
+                context, selected ? choice->getTrueExpr() : choice->getFalseExpr(), value_type);
+        append(collect(context, choice->getTrueExpr(), value_type));
+        append(collect(context, choice->getFalseExpr(), value_type));
         return result;
     }
+    if (const auto* construction = llvm::dyn_cast<clang::CXXConstructExpr>(value);
+        construction != nullptr && construction->getConstructor()->isCopyOrMoveConstructor() &&
+        (construction->getConstructor()->isDefaulted() ||
+         construction->getConstructor()->isTrivial()))
+        return collect(context, construction->getArg(0), value_type);
+
+    if (llvm::isa<clang::CallExpr>(value)) {
+        const auto call = call_from(*value);
+        if (active_call(call) && may_carry_borrow(ast, value_type, 8)) {
+            if (context.extracting) {
+                auto edge = make_call(context, call);
+                if (bounded_call(edge, max_call_depth)) result.push_back({ {}, std::move(edge) });
+            } else if (const auto effect =
+                           context.index.escapes.find(effect_symbol(*call.function));
+                       effect != context.index.escapes.end()) {
+                for (const auto& fact : effect->second.returned)
+                    append(instantiate(context, call, fact));
+            }
+        }
+    }
+
     if (const auto* member = llvm::dyn_cast<clang::MemberExpr>(value);
         member != nullptr && ! member->isArrow() && ! member->getBase()->isLValue()) {
-        if (const auto* field = llvm::dyn_cast<clang::FieldDecl>(member->getMemberDecl())) {
-            auto contents = collect(function, member->getBase(), {}, pointers, origins);
-            for (auto& source : contents)
-                if (! source.path.empty() && source.path.front().field == field) {
-                    source.path.erase(source.path.begin());
-                    result.push_back(std::move(source));
-                }
-        }
+        if (const auto* field = llvm::dyn_cast<clang::FieldDecl>(member->getMemberDecl()))
+            if (auto path = effect_path({ Projection { .field = field } }))
+                append(select(collect(context, member->getBase()), *path));
     }
     if (value_type->isReferenceType()) {
         if (const auto* member = llvm::dyn_cast<clang::MemberExpr>(value);
@@ -196,7 +557,11 @@ auto BorrowEscapes::collect(const clang::FunctionDecl& function,
         } else {
             auto targets = pointers.storage(function, expression);
             add(targets);
-            if (targets.unknown) add_borrowed();
+            if (targets.unknown) {
+                if (auto formal = formal_storage(function, expression, false))
+                    result.push_back({ {}, EscapeOrigin { std::move(*formal) } });
+                add_borrowed();
+            }
         }
         return result;
     }
@@ -206,6 +571,9 @@ auto BorrowEscapes::collect(const clang::FunctionDecl& function,
         if (! targets.unknown) return result;
         // Copying a pointer field does not borrow the aggregate that stores it.
         if (! llvm::isa<clang::MemberExpr>(value)) add_borrowed();
+        if (! context.extracting || ! llvm::isa<clang::DeclRefExpr>(value))
+            if (auto formal = formal_storage(function, expression, true))
+                result.push_back({ {}, EscapeOrigin { std::move(*formal) } });
         for (const auto& place : pointers.storage(function, expression).places) append(read(place));
         return result;
     }
@@ -214,38 +582,39 @@ auto BorrowEscapes::collect(const clang::FunctionDecl& function,
         for (const auto& capture : lambda->captures()) {
             const auto* init = *initializer++;
             if (capture.getCaptureKind() == clang::LCK_This) {
-                result.push_back({ {}, Place { &function, {} } });
+                result.push_back({ {}, BorrowedPlace { Place { &function, {} } } });
             } else if (capture.capturesVariable()) {
                 auto type = capture.getCapturedVar()->getType().getNonReferenceType();
                 if (capture.getCaptureKind() == clang::LCK_ByRef)
-                    type = context.getLValueReferenceType(type);
-                append(collect(function, init, type, pointers, origins));
+                    type = ast.getLValueReferenceType(type);
+                auto captures = collect(context, init, type);
+                for (auto& source : captures) source.path.clear();
+                append(std::move(captures));
             }
         }
         return result;
     }
     const auto aggregate_value = [&](llvm::ArrayRef<clang::Expr*> inits,
                                      const clang::FieldDecl*      union_field) {
-        if (const auto* array = context.getAsArrayType(value->getType())) {
+        if (const auto* array = ast.getAsArrayType(value->getType())) {
             for (unsigned i = 0; i < inits.size(); ++i)
-                append(collect(function, inits[i], array->getElementType(), pointers, origins),
+                append(collect(context, inits[i], array->getElementType()),
                        Projection { .index = i });
         } else if (const auto* record = value->getType()->getAsCXXRecordDecl()) {
             if (union_field != nullptr) {
                 if (! inits.empty())
-                    append(
-                        collect(function, inits.front(), union_field->getType(), pointers, origins),
-                        Projection { .field = union_field });
+                    append(collect(context, inits.front(), union_field->getType()),
+                           Projection { .field = union_field });
             } else {
                 unsigned index = 0;
                 for (const auto& base : record->bases()) {
                     if (index >= inits.size()) break;
-                    append(collect(function, inits[index++], base.getType(), pointers, origins));
+                    append(collect(context, inits[index++], base.getType()));
                 }
                 for (const auto* field : record->fields()) {
                     if (field->isUnnamedBitField()) continue;
                     if (index >= inits.size()) break;
-                    append(collect(function, inits[index++], field->getType(), pointers, origins),
+                    append(collect(context, inits[index++], field->getType()),
                            Projection { .field = field });
                 }
             }
@@ -261,12 +630,7 @@ auto BorrowEscapes::collect(const clang::FunctionDecl& function,
         return result;
     }
     if (const auto* init = llvm::dyn_cast<clang::CXXDefaultInitExpr>(value))
-        return collect(function, init->getExpr(), value_type, pointers, origins);
-    if (const auto* construction = llvm::dyn_cast<clang::CXXConstructExpr>(value);
-        construction != nullptr && construction->getConstructor()->isCopyOrMoveConstructor() &&
-        (construction->getConstructor()->isDefaulted() ||
-         construction->getConstructor()->isTrivial()))
-        return collect(function, construction->getArg(0), value_type, pointers, origins);
+        return collect(context, init->getExpr(), value_type);
     if (value_type->isRecordType() || value_type->isArrayType()) {
         for (const auto& place : pointers.storage(function, expression).places) append(read(place));
         if (result.empty()) add_borrowed();
@@ -276,44 +640,174 @@ auto BorrowEscapes::collect(const clang::FunctionDecl& function,
 
 auto BorrowEscapes::pointer_field_origins(const clang::FunctionDecl& function,
                                           const clang::Expr*         expression,
-                                          const LocalPointers&       pointers) const -> PlaceSet {
+                                          const LocalPointers&       pointers,
+                                          const EffectIndex&         index) const -> PlaceSet {
     auto result = PlaceSet {};
-    for (const auto& source : collect(function, expression, {}, pointers, {}))
-        if (source.path.empty() && ! source.caller_storage) result.merge({ { source.borrowed } });
+    for (const auto& source : collect(Context { function, pointers, {}, index }, expression))
+        if (const auto* place = std::get_if<BorrowedPlace>(&source.origin);
+            source.path.empty() && place != nullptr && ! place->caller_storage)
+            result.merge({ { place->place } });
     return result;
 }
 
-auto BorrowEscapes::write(const clang::FunctionDecl& function,
-                          const PlaceSet&            destinations,
-                          const Value&               value,
-                          clang::SourceLocation      location,
-                          SafetyDiagnostic           diagnose) -> void {
+auto BorrowEscapes::check_sink(const Context&                      context,
+                               const std::optional<RelativePlace>& output,
+                               const Value&                        value,
+                               clang::SourceLocation               location) const -> void {
+    if (context.recipe != nullptr) {
+        auto recipe = recipe_for(context.function, value);
+        if (! recipe.direct.empty() || ! recipe.calls.empty() || recipe.unknown) {
+            auto& writes = context.recipe->writes;
+            auto  found  = std::ranges::find(writes, output, &EscapeWriteRecipe::output);
+            if (found == writes.end())
+                writes.push_back({ output, std::move(recipe) });
+            else
+                merge_value(found->value, std::move(recipe));
+        }
+    }
+    if (! context.diagnose) return;
+    const auto static_sink = ! output.has_value();
+    const auto deferred    = [&](const Source& source) {
+        if (! static_sink) return false;
+        auto origin = origin_for(context.function, source);
+        if (! origin) return false;
+        const auto own = context.index.escapes.find(effect_symbol(context.function));
+        return own != context.index.escapes.end() &&
+               std::ranges::any_of(own->second.writes, [&](const auto& write) {
+                   return ! write.output && write.fact.origin == *origin;
+               });
+    };
+    for (const auto& source : value)
+        if (const auto* place = std::get_if<BorrowedPlace>(&source.origin);
+            place != nullptr && shorter_lifetime(context.function, place->place, static_sink) &&
+            (static_sink || ! place->caller_storage) && ! deferred(source)) {
+            context.diagnose(static_sink ? SafetyProblem::StoredBorrow
+                                         : SafetyProblem::OutputBorrow,
+                             location,
+                             origin_site(place->place));
+            break;
+        }
+}
+
+auto BorrowEscapes::write(const Context&                 context,
+                          const PlaceSet&                destinations,
+                          const std::set<RelativePlace>& outward,
+                          const Value&                   value,
+                          clang::SourceLocation          location,
+                          bool                           weak) -> void {
     const auto strong =
-        destinations.places.size() == 1 && ! destinations.unknown && ! destinations.null;
+        ! weak && destinations.places.size() == 1 && ! destinations.unknown && ! destinations.null;
+    for (const auto& output : outward) check_sink(context, output, value, location);
     for (const auto& destination : destinations.places) {
         const auto* variable = llvm::dyn_cast_or_null<clang::VarDecl>(destination.root);
-        if (static_storage(variable) && ! destination.indirect) {
-            for (const auto& source : value)
-                if (shorter_lifetime(function, source.borrowed, true)) {
-                    diagnose(SafetyProblem::StoredBorrow, location, origin_site(source.borrowed));
-                    break;
-                }
+        if (destination.indirect) continue;
+        if (static_storage(variable)) {
+            check_sink(context, std::nullopt, value, location);
             continue;
         }
-        if (variable == nullptr || ! variable->hasLocalStorage() ||
-            variable->getDeclContext() != &function || destination.indirect)
+        if (auto output = output_root(context.function, destination);
+            output && ! outward.contains(*output))
+            check_sink(context, output, value, location);
+        if (destination.root != &context.function &&
+            (variable == nullptr || ! variable->hasLocalStorage() ||
+             variable->getDeclContext() != &context.function))
             continue;
-        if (destination.path.empty() && variable->getType()->isPointerType()) continue;
         if (strong)
             std::erase_if(bindings_, [&](const Binding& previous) {
                 return covers(destination, previous.destination);
             });
-        for (const auto& source : value) {
-            auto part = destination;
-            append_projection(part, source.path);
-            auto binding = Binding { std::move(part), source.borrowed, source.caller_storage };
+        const auto pointer_slot =
+            variable != nullptr && destination.path.empty() && variable->getType()->isPointerType();
+        if (pointer_slot && weak && context.pointer_output) {
+            auto candidates = PlaceSet {};
+            for (const auto& source : value)
+                if (const auto* place = std::get_if<BorrowedPlace>(&source.origin);
+                    source.path.empty() && place != nullptr && ! place->caller_storage)
+                    candidates.merge({ { place->place } });
+            if (! candidates.places.empty())
+                context.pointer_output(destination, std::move(candidates));
+        }
+        const auto type = storage_type(context.function, destination);
+        for (auto source : value) {
+            if (pointer_slot && std::holds_alternative<BorrowedPlace>(source.origin)) continue;
+            if (type.isNull() && ! source.path.empty()) continue;
+            auto part =
+                project_effect(context.function, destination, type, { 0, source.path }, false);
+            source.path.clear();
+            auto binding = Binding { std::move(part), std::move(source) };
             if (! llvm::is_contained(bindings_, binding)) bindings_.push_back(std::move(binding));
         }
+    }
+}
+
+auto BorrowEscapes::apply_call(const Context&     context,
+                               const clang::Stmt& statement,
+                               const Call&        call) -> void {
+    if (! active_call(call)) return;
+    if (const auto* expression = llvm::dyn_cast<clang::CallExpr>(&statement);
+        expression != nullptr && value_category_cast(*expression))
+        return;
+    const auto* method = llvm::dyn_cast<clang::CXXMethodDecl>(call.function);
+    if (method != nullptr && method->isDefaulted()) return;
+
+    if (context.extracting) {
+        auto recipe = make_call(context, call);
+        if (recipe.storage.empty() && recipe.carried.empty()) return;
+        if (context.recipe != nullptr && ! llvm::is_contained(context.recipe->calls, recipe))
+            context.recipe->calls.push_back(recipe);
+        if (! bounded_call(recipe, max_call_depth)) return;
+        for (int slot = -1; slot < static_cast<int>(call.function->getNumParams()); ++slot) {
+            const auto* expression = argument_for(call, slot);
+            const auto  type       = writable_carrier(call, slot);
+            if (expression == nullptr || type.isNull() || type.isConstQualified() ||
+                ! may_carry_borrow(context.function.getASTContext(), type, 8))
+                continue;
+            auto places = argument_uses_pointer(call, slot)
+                              ? context.pointers.pointer(context.function, expression)
+                              : context.pointers.storage(context.function, expression);
+            std::erase_if(places.places, [&](const auto& place) {
+                const auto* variable = llvm::dyn_cast_or_null<clang::VarDecl>(place.root);
+                return variable == nullptr || ! variable->hasLocalStorage() ||
+                       variable->getDeclContext() != &context.function ||
+                       output_root(context.function, place).has_value();
+            });
+            if (places.places.empty()) continue;
+            auto output   = recipe;
+            output.output = slot;
+            write(
+                context, places, {}, { { {}, std::move(output) } }, statement.getBeginLoc(), true);
+        }
+        return;
+    }
+
+    const auto effect = context.index.escapes.find(effect_symbol(*call.function));
+    if (effect == context.index.escapes.end()) return;
+    for (const auto& write_effect : effect->second.writes) {
+        auto value = instantiate(context, call, write_effect.fact);
+        if (! write_effect.output) {
+            check_sink(context, std::nullopt, value, statement.getBeginLoc());
+            continue;
+        }
+        const auto  slot       = write_effect.output->root;
+        const auto* expression = argument_for(call, slot);
+        if (expression == nullptr) continue;
+        const auto pointer = argument_uses_pointer(call, slot);
+        auto       targets = pointer ? context.pointers.pointer(context.function, expression)
+                                     : context.pointers.storage(context.function, expression);
+        auto       type    = expression->getType();
+        if (pointer && type->isPointerType()) type = type->getPointeeType();
+        auto projected = PlaceSet { .unknown = targets.unknown, .null = targets.null };
+        for (auto& place : targets.places)
+            if (auto target = project_effect(
+                    context.function, std::move(place), type, *write_effect.output, true))
+                projected.places.push_back(std::move(target));
+        auto outward = std::set<RelativePlace> {};
+        if (targets.unknown)
+            if (auto formal = formal_storage(context.function, expression, pointer)) {
+                join_path(formal->path, write_effect.output->path);
+                outward.insert(std::move(*formal));
+            }
+        write(context, projected, outward, value, statement.getBeginLoc(), true);
     }
 }
 
@@ -321,7 +815,13 @@ auto BorrowEscapes::transfer(const clang::FunctionDecl& function,
                              const clang::CFGElement&   element,
                              const LocalPointers&       pointers,
                              EscapeOrigins              origins,
-                             SafetyDiagnostic           diagnose) -> void {
+                             SafetyDiagnostic           diagnose,
+                             const EffectIndex&         index,
+                             bool                       extracting,
+                             EscapeRecipe*              recipe,
+                             EscapePointerOutput        pointer_output) -> void {
+    const auto context = Context { function,   pointers, origins,  index,
+                                   extracting, recipe,   diagnose, pointer_output };
     if (const auto end = element.getAs<clang::CFGLifetimeEnds>()) {
         std::erase_if(bindings_, [&](const Binding& binding) {
             return binding.destination.root == end->getVarDecl();
@@ -332,13 +832,15 @@ auto BorrowEscapes::transfer(const clang::FunctionDecl& function,
     if (! item) return;
     const auto* statement = item->getStmt();
     if (const auto* returned = llvm::dyn_cast<clang::ReturnStmt>(statement)) {
-        auto value =
-            collect(function, returned->getRetValue(), function.getReturnType(), pointers, origins);
+        auto value = collect(context, returned->getRetValue(), function.getReturnType());
+        if (recipe != nullptr) merge_value(recipe->returned, recipe_for(function, value));
         for (const auto& source : value)
-            if (! source.caller_storage && shorter_lifetime(function, source.borrowed, false)) {
+            if (const auto* place = std::get_if<BorrowedPlace>(&source.origin);
+                place != nullptr && ! place->caller_storage &&
+                shorter_lifetime(function, place->place, false)) {
                 diagnose(SafetyProblem::EscapingBorrow,
                          returned->getReturnLoc(),
-                         origin_site(source.borrowed));
+                         origin_site(place->place));
                 break;
             }
         return;
@@ -348,23 +850,23 @@ auto BorrowEscapes::transfer(const clang::FunctionDecl& function,
             if (const auto* variable = llvm::dyn_cast<clang::VarDecl>(declaration);
                 variable != nullptr && variable->hasInit() &&
                 (static_storage(variable) || variable->getType()->isRecordType() ||
-                 variable->getType()->isArrayType()))
-                write(
-                    function,
-                    PlaceSet { { Place { variable, {} } } },
-                    collect(function, variable->getInit(), variable->getType(), pointers, origins),
-                    variable->getLocation(),
-                    diagnose);
+                 variable->getType()->isArrayType() || variable->getType()->isPointerType()))
+                write(context,
+                      { { Place { variable, {} } } },
+                      {},
+                      collect(context, variable->getInit(), variable->getType()),
+                      variable->getLocation());
         return;
     }
+    const auto call = call_from(*statement);
+    if (call.function != nullptr) apply_call(context, *statement, call);
     const clang::Expr* target = nullptr;
     const clang::Expr* value  = nullptr;
     if (const auto* assignment = llvm::dyn_cast<clang::BinaryOperator>(statement);
         assignment != nullptr && assignment->getOpcode() == clang::BO_Assign) {
         target = assignment->getLHS();
         value  = assignment->getRHS();
-    } else if (const auto call = call_from(*statement);
-               call.receiver != nullptr && call.arguments.size() == 1) {
+    } else if (call.receiver != nullptr && call.arguments.size() == 1) {
         const auto* method = llvm::dyn_cast<clang::CXXMethodDecl>(call.function);
         if (method->isDefaulted() &&
             (method->isCopyAssignmentOperator() || method->isMoveAssignmentOperator())) {
@@ -376,11 +878,15 @@ auto BorrowEscapes::transfer(const clang::FunctionDecl& function,
         (! target->getType()->isPointerType() && ! target->getType()->isRecordType()))
         return;
     const auto destinations = pointers.storage(function, target);
-    write(function,
+    auto       outward      = std::set<RelativePlace> {};
+    if (destinations.unknown)
+        if (auto formal = formal_storage(function, target, false))
+            outward.insert(std::move(*formal));
+    write(context,
           destinations,
-          collect(function, value, target->getType(), pointers, origins),
-          statement->getBeginLoc(),
-          diagnose);
+          outward,
+          collect(context, value, target->getType()),
+          statement->getBeginLoc());
 }
 
 } // namespace safety_plugin

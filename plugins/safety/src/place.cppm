@@ -62,6 +62,7 @@ auto covers(const Place&, const Place&) -> bool;
 auto call_from(const clang::Stmt&) -> Call;
 auto value_category_cast(const clang::CallExpr&) -> bool;
 auto argument_for(const Call&, int) -> const clang::Expr*;
+auto effect_path(llvm::ArrayRef<Projection>) -> std::optional<std::vector<std::string>>;
 auto relative_source(const clang::FunctionDecl&, const Place&) -> std::optional<RelativePlace>;
 auto project_effect(const clang::FunctionDecl&, Place, clang::QualType, const RelativePlace&, bool)
     -> Place;

@@ -372,6 +372,21 @@ auto field_key(const clang::FieldDecl& field) -> std::string {
     return key;
 }
 
+auto effect_path(llvm::ArrayRef<Projection> projections)
+    -> std::optional<std::vector<std::string>> {
+    auto path = std::vector<std::string> {};
+    for (const auto& projection : projections) {
+        if (projection.field != nullptr) {
+            auto key = field_key(*projection.field);
+            if (key.empty()) return std::nullopt;
+            path.push_back(std::move(key));
+        } else {
+            path.push_back(projection.index ? std::format("i{}", *projection.index) : "i");
+        }
+    }
+    return path;
+}
+
 auto relative_source(const clang::FunctionDecl& function, const Place& place)
     -> std::optional<RelativePlace> {
     if (! place || place.indirect || place.temporary != nullptr || place.root == nullptr)
@@ -386,15 +401,9 @@ auto relative_source(const clang::FunctionDecl& function, const Place& place)
             return std::nullopt;
         relative.root = static_cast<int>(parameter->getFunctionScopeIndex());
     }
-    for (const auto& projection : place.path) {
-        if (projection.field != nullptr) {
-            auto key = field_key(*projection.field);
-            if (key.empty()) return std::nullopt;
-            relative.path.push_back(std::move(key));
-        } else {
-            relative.path.push_back(projection.index ? std::format("i{}", *projection.index) : "i");
-        }
-    }
+    auto path = effect_path(place.path);
+    if (! path) return std::nullopt;
+    relative.path = std::move(*path);
     return relative;
 }
 
@@ -1167,7 +1176,7 @@ auto coroutine_captures(const clang::FunctionDecl& function) -> ReturnedPlaces {
     return result;
 }
 
-auto extract_alias_effects(const clang::FunctionDecl&, const clang::CFG&, EffectRecipe&) -> void;
+auto extract_flow_effects(const clang::FunctionDecl&, const clang::CFG&, EffectRecipe&) -> void;
 
 auto extract_effect_recipe(const clang::FunctionDecl& function) -> EffectRecipe {
     auto* body   = function.getBody();
@@ -1218,7 +1227,7 @@ auto extract_effect_recipe(const clang::FunctionDecl& function) -> EffectRecipe 
                 return borrowed;
             });
     recipe.objects = extract_object_flow(function, *cfg);
-    extract_alias_effects(function, *cfg, recipe);
+    extract_flow_effects(function, *cfg, recipe);
     return recipe;
 }
 
@@ -1304,6 +1313,7 @@ class FunctionAnalysis {
     const EffectIndex&                                                  effect_index_;
     const clang::Sema*                                                  sema_;
     EffectRecipe*                                                       alias_recipe_ {};
+    EscapeRecipe*                                                       escape_recipe_ {};
     std::unordered_map<const clang::FunctionDecl*, const AliasEffects*> alias_effects_;
     std::unordered_map<const clang::FunctionDecl*, FunctionEffects>     effects_;
     std::unordered_set<Origin>                                          stable_;
@@ -2692,24 +2702,28 @@ public:
                      const EffectIndex&         effect_index,
                      const clang::Sema*         sema,
                      SafetyDiagnostic           diagnose,
-                     EffectRecipe*              alias_recipe = nullptr)
+                     EffectRecipe*              alias_recipe  = nullptr,
+                     EscapeRecipe*              escape_recipe = nullptr)
         : function_(function),
           effect_index_(effect_index),
           sema_(sema),
           alias_recipe_(alias_recipe),
+          escape_recipe_(escape_recipe),
           diagnose_(diagnose) {}
 
     auto run(bool creates_borrow, bool uses_owner, const clang::CFG* cfg = nullptr) -> void {
         if (function_.getBody() == nullptr) return;
-        coroutine_body_ = llvm::isa<clang::CoroutineBodyStmt>(function_.getBody());
-        check_objects_  = has_object_lifetime_operations(function_, effect_index_);
-        check_types_    = sema_ != nullptr && has_type_state_operations(function_);
-        check_handles_  = alias_recipe_ == nullptr && has_coroutine_frame_operations(function_);
-        check_tasks_    = alias_recipe_ == nullptr &&
-                          (coroutine_body_ || is_rstd_coroutine_task(function_.getReturnType()) ||
-                           has_task_calls(function_.getBody()));
+        const auto extracting = alias_recipe_ != nullptr || escape_recipe_ != nullptr;
+        coroutine_body_       = llvm::isa<clang::CoroutineBodyStmt>(function_.getBody());
+        check_objects_        = has_object_lifetime_operations(function_, effect_index_);
+        check_types_          = sema_ != nullptr && has_type_state_operations(function_);
+        check_handles_        = ! extracting && has_coroutine_frame_operations(function_);
+        check_tasks_ =
+            ! extracting && (coroutine_body_ || is_rstd_coroutine_task(function_.getReturnType()) ||
+                             has_task_calls(function_.getBody()));
         check_pointers_ = has_local_pointer_bindings(function_);
-        check_escapes_  = alias_recipe_ == nullptr && has_escape_operations(function_);
+        check_escapes_  = extracting ? escape_recipe_ != nullptr
+                                     : has_escape_operations(function_, &effect_index_);
         returns_loan_   = loan_permission(function_);
         check_loans_ =
             returns_loan_ != LoanPermission::Legacy || has_loan_calls(function_.getBody());
@@ -2769,6 +2783,7 @@ public:
         std::vector<std::optional<FunctionState>> inputs(cfg->getNumBlockIDs());
         std::vector<const clang::CFGBlock*>       worklist { &cfg->getEntry() };
         auto& entry = inputs[cfg->getEntry().getBlockID()].emplace();
+        if (escape_recipe_ != nullptr) entry.escapes.initialize(function_);
         for (const auto* parameter : function_.parameters())
             if (borrows_from_caller(*parameter))
                 entry.borrows.push_back({ parameter, Place { parameter, {} }, {} });
@@ -2866,6 +2881,7 @@ public:
                     check_types_ &&
                     state.types.transfer(
                         function_, point.element, invalidates, checks_write, report, sema_);
+                auto pointer_writes = std::vector<std::pair<Place, PlaceSet>> {};
                 if (check_escapes_)
                     state.escapes.transfer(
                         function_,
@@ -2877,7 +2893,14 @@ public:
                                 if (borrow.owner) sources.merge({ { borrow.owner } });
                             return sources;
                         },
-                        report);
+                        report,
+                        effect_index_,
+                        escape_recipe_ != nullptr,
+                        reporting_ ? escape_recipe_ : nullptr,
+                        [&](const Place& slot, PlaceSet sources) {
+                            sources.merge(state.pointers.value_at(slot));
+                            pointer_writes.emplace_back(slot, std::move(sources));
+                        });
                 for (const auto& event : point.events) {
                     if (const auto found = live_at_event_.find(&event);
                         found != live_at_event_.end())
@@ -2889,10 +2912,13 @@ public:
                 if (check_pointers_ || check_escapes_)
                     state.pointers.transfer(
                         function_, point.element, [&](const clang::Expr* expression) {
-                            return check_escapes_ ? state.escapes.pointer_field_origins(
-                                                        function_, expression, state.pointers)
-                                                  : PlaceSet {};
+                            return check_escapes_
+                                       ? state.escapes.pointer_field_origins(
+                                             function_, expression, state.pointers, effect_index_)
+                                       : PlaceSet {};
                         });
+                for (const auto& [slot, sources] : pointer_writes)
+                    state.pointers.merge_output(function_, slot, sources);
             }
             return state;
         };
@@ -2916,6 +2942,10 @@ public:
                     auto unwinding = std::move(*before_throw);
                     if (check_types_) unwinding.types = state.types;
                     recover(unwinding, block->back());
+                    if (check_escapes_) {
+                        unwinding.escapes.merge(state.escapes);
+                        unwinding.pointers.merge(state.pointers);
+                    }
                     propagate(unwinding, *successor);
                 } else if ((check_types_ || check_handles_) && condition != nullptr) {
                     auto       branch    = state;
@@ -2941,8 +2971,8 @@ public:
 
 auto extract_alias_effects(const clang::FunctionDecl& function,
                            const clang::CFG&          cfg,
-                           EffectRecipe&              recipe) -> void {
-    if (! can_have_aliased_parameters(function)) return;
+                           EffectRecipe&              recipe) -> bool {
+    if (! can_have_aliased_parameters(function)) return false;
     recipe.aliases.emplace();
     auto tracks_borrow = false;
     auto visited       = llvm::SmallBitVector(cfg.getNumBlockIDs());
@@ -2975,7 +3005,15 @@ auto extract_alias_effects(const clang::FunctionDecl& function,
                 recipe.alias_calls.push_back(std::move(effect));
         }
     }
-    if (! tracks_borrow) return;
+    return tracks_borrow;
+}
+
+auto extract_flow_effects(const clang::FunctionDecl& function,
+                          const clang::CFG&          cfg,
+                          EffectRecipe&              recipe) -> void {
+    const auto aliases = extract_alias_effects(function, cfg, recipe);
+    if (has_escape_operations(function)) recipe.escapes.emplace();
+    if (! aliases && ! recipe.escapes) return;
     const auto index = EffectIndex {};
     FunctionAnalysis(
         function,
@@ -2983,8 +3021,9 @@ auto extract_alias_effects(const clang::FunctionDecl& function,
         nullptr,
         [](SafetyProblem, clang::SourceLocation, clang::SourceLocation) {
         },
-        &recipe)
-        .run(true, true, &cfg);
+        aliases ? &recipe : nullptr,
+        recipe.escapes ? &*recipe.escapes : nullptr)
+        .run(true, aliases, &cfg);
 }
 
 auto validate_owner_contract(

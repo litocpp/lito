@@ -18,6 +18,7 @@ enum class SafetyProblem
     InvalidatedBorrow,
     EscapingBorrow,
     StoredBorrow,
+    OutputBorrow,
     BorrowContract,
     MovedOwner,
     PossiblyMovedOwner,

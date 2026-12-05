@@ -10,8 +10,11 @@ namespace safety_plugin
 namespace
 {
 
-constexpr auto recipe_version = "lito-safety-recipes-v3";
-constexpr auto index_version  = "lito-safety-effects-v3";
+constexpr auto recipe_version   = "lito-safety-recipes-v4";
+constexpr auto index_version    = "lito-safety-effects-v4";
+constexpr auto max_escape_path  = std::size_t { 16 };
+constexpr auto max_escape_facts = std::size_t { 256 };
+constexpr auto max_escape_depth = 16u;
 
 auto prefix(const RelativePlace& first, const RelativePlace& second) -> bool {
     return first.root == second.root && first.path.size() <= second.path.size() &&
@@ -210,6 +213,238 @@ auto decode_returned(const llvm::json::Value& value) -> std::optional<ReturnedPl
     return ReturnedPlaces { std::move(*sources), std::move(*calls), *borrows };
 }
 
+auto encode_escape_path(const EscapePath& path) -> llvm::json::Array {
+    return encode_array(path, [](const auto& entry) {
+        return entry;
+    });
+}
+
+auto decode_escape_path(const llvm::json::Array* path) -> std::optional<EscapePath> {
+    return decode_array(path, [](const auto& entry) -> std::optional<std::string> {
+        const auto part = entry.getAsString();
+        if (! part) return std::nullopt;
+        return part->str();
+    });
+}
+
+auto encode_escape_fact(const EscapeFact& fact) -> llvm::json::Object {
+    return llvm::json::Object { { "path", encode_escape_path(fact.path) },
+                                { "input", encode_place(fact.origin.input) },
+                                { "carried", fact.origin.carried } };
+}
+
+auto decode_escape_fact(const llvm::json::Value& value) -> std::optional<EscapeFact> {
+    const auto* object = value.getAsObject();
+    const auto* input  = object == nullptr ? nullptr : object->get("input");
+    if (input == nullptr) return std::nullopt;
+    auto path    = decode_escape_path(object->getArray("path"));
+    auto place   = decode_place(*input);
+    auto carried = object->getBoolean("carried");
+    if (! path || ! place || ! carried) return std::nullopt;
+    return EscapeFact { std::move(*path), { std::move(*place), *carried } };
+}
+
+auto encode_escape_output(const std::optional<RelativePlace>& output) -> llvm::json::Value {
+    if (! output) return nullptr;
+    return encode_place(*output);
+}
+
+auto decode_escape_output(const llvm::json::Value& value)
+    -> std::optional<std::optional<RelativePlace>> {
+    if (value.getAsNull()) return std::optional<std::optional<RelativePlace>>(std::in_place);
+    auto place = decode_place(value);
+    if (! place) return std::nullopt;
+    return std::optional<std::optional<RelativePlace>>(std::in_place, std::move(*place));
+}
+
+auto encode_escape_map(const auto& map, auto encode) -> llvm::json::Array {
+    return encode_array(map, [&](const auto& entry) {
+        return llvm::json::Array { entry.first, encode(entry.second) };
+    });
+}
+
+auto decode_escape_map(const llvm::json::Array* array, auto& map, auto decode) -> bool {
+    if (array == nullptr) return false;
+    for (const auto& value : *array) {
+        const auto* entry = value.getAsArray();
+        if (entry == nullptr || entry->size() != 2) return false;
+        auto slot = entry->front().getAsInteger();
+        auto item = decode((*entry)[1]);
+        if (! slot || *slot < -1 || *slot > std::numeric_limits<int>::max() || ! item ||
+            ! map.emplace(static_cast<int>(*slot), std::move(*item)).second)
+            return false;
+    }
+    return true;
+}
+
+auto encode_escape_value(const EscapeValueRecipe&, unsigned depth) -> llvm::json::Object;
+auto decode_escape_value(const llvm::json::Value&, unsigned depth)
+    -> std::optional<EscapeValueRecipe>;
+
+auto encode_escape_call(const EscapeCall& call, unsigned depth) -> llvm::json::Object {
+    auto carried = encode_escape_map(call.carried, [&](const auto& value) {
+        return encode_escape_value(value, depth + 1);
+    });
+    auto outputs = encode_escape_map(call.outputs, [](const auto& places) {
+        return encode_array(places, encode_escape_output);
+    });
+    auto result =
+        llvm::json::Object { { "symbol", call.symbol },
+                             { "storage", encode_escape_map(call.storage, encode_places) },
+                             { "carried", std::move(carried) },
+                             { "outputs", std::move(outputs) },
+                             { "prefix", encode_escape_path(call.prefix) },
+                             { "select", encode_escape_path(call.select) } };
+    if (call.output) result["output"] = *call.output;
+    return result;
+}
+
+auto decode_escape_call(const llvm::json::Value& value, unsigned depth)
+    -> std::optional<EscapeCall> {
+    const auto* object = value.getAsObject();
+    if (object == nullptr || depth > max_escape_depth) return std::nullopt;
+    auto name   = object->getString("symbol");
+    auto prefix = decode_escape_path(object->getArray("prefix"));
+    auto select = decode_escape_path(object->getArray("select"));
+    if (! name || ! prefix || ! select) return std::nullopt;
+    auto result = EscapeCall { .symbol = name->str(),
+                               .prefix = std::move(*prefix),
+                               .select = std::move(*select) };
+    if (const auto* value = object->get("output")) {
+        const auto output = value->getAsInteger();
+        if (! output || *output < -1 || *output > std::numeric_limits<int>::max())
+            return std::nullopt;
+        result.output = static_cast<int>(*output);
+    }
+    const auto storage = [](const auto& value) -> std::optional<std::set<RelativePlace>> {
+        // These are target candidates, so prefix collapsing would lose distinct arguments.
+        auto places = decode_array(value.getAsArray(), decode_place);
+        if (! places) return std::nullopt;
+        return std::set<RelativePlace>(std::make_move_iterator(places->begin()),
+                                       std::make_move_iterator(places->end()));
+    };
+    const auto carried = [&](const auto& value) {
+        return decode_escape_value(value, depth + 1);
+    };
+    const auto outputs =
+        [](const auto& value) -> std::optional<std::set<std::optional<RelativePlace>>> {
+        auto places = decode_array(value.getAsArray(), decode_escape_output);
+        if (! places) return std::nullopt;
+        return std::set<std::optional<RelativePlace>>(std::make_move_iterator(places->begin()),
+                                                      std::make_move_iterator(places->end()));
+    };
+    if (! decode_escape_map(object->getArray("storage"), result.storage, storage) ||
+        ! decode_escape_map(object->getArray("carried"), result.carried, carried) ||
+        ! decode_escape_map(object->getArray("outputs"), result.outputs, outputs))
+        return std::nullopt;
+    return result;
+}
+
+auto encode_escape_value(const EscapeValueRecipe& value, unsigned depth) -> llvm::json::Object {
+    auto calls = llvm::json::Array {};
+    if (depth < max_escape_depth)
+        for (const auto& call : value.calls) calls.push_back(encode_escape_call(call, depth));
+    return llvm::json::Object {
+        { "direct", encode_array(value.direct, encode_escape_fact) },
+        { "calls", std::move(calls) },
+        { "unknown", value.unknown || (depth >= max_escape_depth && ! value.calls.empty()) }
+    };
+}
+
+auto decode_escape_value(const llvm::json::Value& value, unsigned depth)
+    -> std::optional<EscapeValueRecipe> {
+    const auto* object = value.getAsObject();
+    if (object == nullptr || depth > max_escape_depth) return std::nullopt;
+    auto facts   = decode_array(object->getArray("direct"), decode_escape_fact);
+    auto calls   = decode_array(object->getArray("calls"), [&](const auto& call) {
+        return decode_escape_call(call, depth);
+    });
+    auto unknown = object->getBoolean("unknown");
+    if (! facts || ! calls || ! unknown) return std::nullopt;
+    auto result = EscapeValueRecipe { .calls = std::move(*calls), .unknown = *unknown };
+    result.direct.insert(std::make_move_iterator(facts->begin()),
+                         std::make_move_iterator(facts->end()));
+    return result;
+}
+
+auto encode_escape_entries(const auto& entries, auto encode) -> llvm::json::Array {
+    return encode_array(entries, [&](const auto& entry) {
+        return llvm::json::Array { encode_escape_output(entry.output), encode(entry) };
+    });
+}
+
+template<typename Entry, typename Decode>
+auto decode_escape_entries(const llvm::json::Array* entries, Decode decode) {
+    return decode_array(entries, [&](const auto& value) -> std::optional<Entry> {
+        const auto* entry = value.getAsArray();
+        if (entry == nullptr || entry->size() != 2) return std::nullopt;
+        auto output = decode_escape_output(entry->front());
+        auto effect = decode((*entry)[1]);
+        if (! output || ! effect) return std::nullopt;
+        return Entry { std::move(*output), std::move(*effect) };
+    });
+}
+
+auto encode_escape_recipe(const EscapeRecipe& recipe) -> llvm::json::Object {
+    return llvm::json::Object {
+        { "returned", encode_escape_value(recipe.returned, 0) },
+        { "writes",
+          encode_escape_entries(recipe.writes,
+                                [](const auto& entry) {
+                                    return encode_escape_value(entry.value, 0);
+                                }) },
+        { "calls",
+          encode_array(recipe.calls,
+                       [](const auto& call) {
+                           return encode_escape_call(call, 0);
+                       }) },
+    };
+}
+
+auto decode_escape_recipe(const llvm::json::Value& value) -> std::optional<EscapeRecipe> {
+    const auto* object   = value.getAsObject();
+    const auto* returned = object == nullptr ? nullptr : object->get("returned");
+    if (returned == nullptr) return std::nullopt;
+    auto sources = decode_escape_value(*returned, 0);
+    auto writes =
+        decode_escape_entries<EscapeWriteRecipe>(object->getArray("writes"), [](const auto& value) {
+            return decode_escape_value(value, 0);
+        });
+    auto calls = decode_array(object->getArray("calls"), [](const auto& call) {
+        return decode_escape_call(call, 0);
+    });
+    if (! sources || ! writes || ! calls) return std::nullopt;
+    return EscapeRecipe { std::move(*sources), std::move(*writes), std::move(*calls) };
+}
+
+auto encode_escape_effects(const EscapeEffects& effects) -> llvm::json::Object {
+    return llvm::json::Object { { "returned", encode_array(effects.returned, encode_escape_fact) },
+                                { "writes",
+                                  encode_escape_entries(effects.writes,
+                                                        [](const auto& entry) {
+                                                            return encode_escape_fact(entry.fact);
+                                                        }) },
+                                { "unknown", effects.unknown } };
+}
+
+auto decode_escape_effects(const llvm::json::Value& value) -> std::optional<EscapeEffects> {
+    const auto* object = value.getAsObject();
+    if (object == nullptr) return std::nullopt;
+    auto returned = decode_array(object->getArray("returned"), decode_escape_fact);
+    auto writes =
+        decode_escape_entries<EscapeWrite>(object->getArray("writes"), decode_escape_fact);
+    auto unknown = object->getBoolean("unknown");
+    if (! returned || ! writes || ! unknown || returned->size() > max_escape_facts ||
+        writes->size() > max_escape_facts)
+        return std::nullopt;
+    auto result = EscapeEffects { .unknown = *unknown };
+    result.returned.insert(std::make_move_iterator(returned->begin()),
+                           std::make_move_iterator(returned->end()));
+    result.writes.insert(std::make_move_iterator(writes->begin()),
+                         std::make_move_iterator(writes->end()));
+    return result;
+}
+
 auto encode_transition(const ObjectTransition& transition) -> llvm::json::Object {
     return llvm::json::Object { { "target", encode_place(transition.target) },
                                 { "type", transition.type },
@@ -400,6 +635,14 @@ auto merge_returned(ReturnedPlaces& first, const ReturnedPlaces& second) -> void
     first.forwarded.append_range(second.forwarded);
 }
 
+auto merge_escape_recipes(EscapeRecipe& first, const EscapeRecipe& second) -> void {
+    first.returned.direct.insert(second.returned.direct.begin(), second.returned.direct.end());
+    first.returned.calls.append_range(second.returned.calls);
+    first.returned.unknown |= second.returned.unknown;
+    first.writes.append_range(second.writes);
+    first.calls.append_range(second.calls);
+}
+
 auto merge_flow(ObjectFlow& first, const ObjectFlow& second) -> void {
     first.normal.append_range(second.normal);
     first.exceptional.append_range(second.exceptional);
@@ -464,6 +707,8 @@ auto read_recipes(std::string_view path, EffectRecipes& recipes) -> bool {
         if (! merge_member(
                 *object, "borrows", recipe.returned_borrows, decode_returned, merge_returned) ||
             ! merge_member(*object, "captures", recipe.captures, decode_returned, merge_returned) ||
+            ! merge_member(
+                *object, "escapes", recipe.escapes, decode_escape_recipe, merge_escape_recipes) ||
             ! merge_member(
                 *object,
                 "objects",
@@ -569,6 +814,186 @@ auto infer_sources(const EffectRecipes& recipes,
                             borrows == nullptr ? index : *borrows);
             if (updated != sources) {
                 sources = std::move(updated);
+                changed = true;
+            }
+        }
+    } while (changed);
+    return index;
+}
+
+using EscapeIndex = std::map<std::string, EscapeEffects>;
+
+auto escape_prefix(const EscapePath& prefix, const EscapePath& path) -> bool {
+    return prefix.size() <= path.size() && std::equal(prefix.begin(), prefix.end(), path.begin());
+}
+
+auto append_escape_path(EscapePath& path, std::span<const std::string> suffix, bool& unknown)
+    -> bool {
+    if (path.size() + suffix.size() > max_escape_path) {
+        unknown = true;
+        return false;
+    }
+    path.insert(path.end(), suffix.begin(), suffix.end());
+    return true;
+}
+
+auto add_escape(auto& effects, const auto& fact, bool& unknown) -> void {
+    const auto within_bounds = [](const EscapeFact& value) {
+        return value.path.size() <= max_escape_path &&
+               value.origin.input.path.size() <= max_escape_path;
+    };
+    auto bounded = true;
+    if constexpr (std::same_as<std::remove_cvref_t<decltype(fact)>, EscapeFact>)
+        bounded = within_bounds(fact);
+    else
+        bounded = within_bounds(fact.fact) &&
+                  (! fact.output || fact.output->path.size() <= max_escape_path);
+    if (! bounded)
+        unknown = true;
+    else if (effects.size() < max_escape_facts)
+        effects.insert(fact);
+    else if (! effects.contains(fact))
+        unknown = true;
+}
+
+auto select_escape(EscapeFact fact, const EscapePath& path, bool& unknown)
+    -> std::optional<EscapeFact> {
+    if (escape_prefix(path, fact.path)) {
+        fact.path.erase(fact.path.begin(), fact.path.begin() + path.size());
+        return fact;
+    }
+    if (fact.origin.carried && escape_prefix(fact.path, path) &&
+        append_escape_path(
+            fact.origin.input.path, std::span(path).subspan(fact.path.size()), unknown)) {
+        fact.path.clear();
+        return fact;
+    }
+    return std::nullopt;
+}
+
+auto compose_escape_value(EscapeFacts&,
+                          bool&,
+                          const EscapeValueRecipe&,
+                          const EscapeIndex&,
+                          unsigned depth) -> void;
+
+auto remap_escape(EscapeFacts&       result,
+                  bool&              unknown,
+                  const EscapeFact&  fact,
+                  const EscapeCall&  call,
+                  const EscapeIndex& index,
+                  unsigned           depth) -> void {
+    const auto& [input, carried] = fact.origin;
+    if (carried) {
+        const auto argument = call.carried.find(input.root);
+        if (argument == call.carried.end()) return;
+        auto sources = EscapeFacts {};
+        compose_escape_value(sources, unknown, argument->second, index, depth + 1);
+        for (const auto& source : sources)
+            if (auto selected = select_escape(source, input.path, unknown)) {
+                auto path = fact.path;
+                if (append_escape_path(path, selected->path, unknown))
+                    add_escape(result, EscapeFact { std::move(path), selected->origin }, unknown);
+            }
+        return;
+    }
+    const auto argument = call.storage.find(input.root);
+    if (argument == call.storage.end()) return;
+    for (auto place : argument->second)
+        if (append_escape_path(place.path, input.path, unknown))
+            add_escape(result, EscapeFact { fact.path, { std::move(place) } }, unknown);
+}
+
+auto compose_escape_value(EscapeFacts&             result,
+                          bool&                    unknown,
+                          const EscapeValueRecipe& value,
+                          const EscapeIndex&       index,
+                          unsigned                 depth) -> void {
+    unknown |= value.unknown;
+    for (const auto& fact : value.direct) add_escape(result, fact, unknown);
+    if (depth >= max_escape_depth) {
+        unknown |= ! value.calls.empty();
+        return;
+    }
+    for (const auto& call : value.calls) {
+        const auto callee = index.find(call.symbol);
+        if (callee == index.end()) {
+            unknown = true;
+            continue;
+        }
+        unknown |= callee->second.unknown;
+        const auto forward = [&](const EscapeFact& fact) {
+            auto sources = EscapeFacts {};
+            remap_escape(sources, unknown, fact, call, index, depth);
+            for (const auto& source : sources)
+                if (auto selected = select_escape(source, call.select, unknown)) {
+                    auto path = call.prefix;
+                    if (append_escape_path(path, selected->path, unknown))
+                        add_escape(
+                            result, EscapeFact { std::move(path), selected->origin }, unknown);
+                }
+        };
+        if (call.output) {
+            for (const auto& write : callee->second.writes)
+                if (write.output && write.output->root == *call.output) {
+                    auto path = write.output->path;
+                    if (append_escape_path(path, write.fact.path, unknown))
+                        forward({ std::move(path), write.fact.origin });
+                }
+        } else {
+            for (const auto& fact : callee->second.returned) forward(fact);
+        }
+    }
+}
+
+auto compose_escape_writes(EscapeEffects& result, const EscapeCall& call, const EscapeIndex& index)
+    -> void {
+    const auto callee = index.find(call.symbol);
+    if (callee == index.end()) {
+        result.unknown = true;
+        return;
+    }
+    result.unknown |= callee->second.unknown;
+    for (const auto& write : callee->second.writes) {
+        auto targets = std::set<std::optional<RelativePlace>> {};
+        if (write.output) {
+            const auto argument = call.outputs.find(write.output->root);
+            if (argument == call.outputs.end()) continue;
+            for (auto target : argument->second)
+                if (! target ||
+                    append_escape_path(target->path, write.output->path, result.unknown))
+                    targets.insert(std::move(target));
+        } else {
+            targets.insert(std::nullopt);
+        }
+        auto sources = EscapeFacts {};
+        remap_escape(sources, result.unknown, write.fact, call, index, 0);
+        for (const auto& target : targets)
+            for (const auto& fact : sources)
+                add_escape(result.writes, EscapeWrite { target, fact }, result.unknown);
+    }
+}
+
+auto infer_escapes(const EffectRecipes& recipes) -> EscapeIndex {
+    auto index = EscapeIndex {};
+    for (const auto& [symbol, recipe] : recipes)
+        if (recipe.escapes) index.try_emplace(symbol);
+    bool changed;
+    do {
+        changed = false;
+        for (auto& [symbol, effects] : index) {
+            const auto& recipe = *recipes.at(symbol).escapes;
+            auto        next   = effects;
+            compose_escape_value(next.returned, next.unknown, recipe.returned, index, 0);
+            for (const auto& write : recipe.writes) {
+                auto sources = EscapeFacts {};
+                compose_escape_value(sources, next.unknown, write.value, index, 0);
+                for (const auto& fact : sources)
+                    add_escape(next.writes, EscapeWrite { write.output, fact }, next.unknown);
+            }
+            for (const auto& call : recipe.calls) compose_escape_writes(next, call, index);
+            if (next != effects) {
+                effects = std::move(next);
                 changed = true;
             }
         }
@@ -833,6 +1258,7 @@ auto infer_effects(const EffectRecipes& recipes) -> EffectIndex {
     result.objects  = infer_objects(recipes);
     result.aliases =
         infer_aliases(recipes, result.invalidations, result.objects, result.returned_borrows);
+    result.escapes = infer_escapes(recipes);
     return result;
 }
 
@@ -852,6 +1278,7 @@ auto write_effect_recipes(std::string_view path, const EffectRecipes& recipes) -
         if (recipe.captures) entry["captures"] = encode_returned(*recipe.captures);
         if (recipe.objects) entry["objects"] = encode_object_paths(*recipe.objects, encode_step);
         if (recipe.aliases) entry["aliases"] = encode_aliases(*recipe.aliases);
+        if (recipe.escapes) entry["escapes"] = encode_escape_recipe(*recipe.escapes);
         array.push_back(std::move(entry));
     }
     return write_json(
@@ -887,7 +1314,8 @@ auto merge_effect_recipes(std::string_view list, std::string_view output) -> boo
                                          [](const auto& entry) {
                                              return encode_object_paths(entry, encode_transition);
                                          }) },
-                          { "aliases", encode_index(inferred.aliases, encode_aliases) } });
+                          { "aliases", encode_index(inferred.aliases, encode_aliases) },
+                          { "escapes", encode_index(inferred.escapes, encode_escape_effects) } });
 }
 
 auto read_effect_index(std::string_view path) -> std::optional<EffectIndex> {
@@ -918,7 +1346,8 @@ auto read_effect_index(std::string_view path) -> std::optional<EffectIndex> {
                        [](const auto& value) {
                            return decode_object_paths<ObjectEffects>(value, decode_transition);
                        }) ||
-        ! decode_index(object->getArray("aliases"), index.aliases, decode_aliases))
+        ! decode_index(object->getArray("aliases"), index.aliases, decode_aliases) ||
+        ! decode_index(object->getArray("escapes"), index.escapes, decode_escape_effects))
         return std::nullopt;
     return index;
 }
