@@ -1,20 +1,50 @@
-#!/usr/bin/env bash
-set -euo pipefail
+#include <rstd/test/gtest.hpp>
 
-lito_cli=${1:?usage: safety-interprocedural-borrow-escape.sh /path/to/lito}
-case "$lito_cli" in
-  /*) ;;
-  *) lito_cli="$PWD/$lito_cli" ;;
-esac
-workspace=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)
-test_parent=${TMPDIR:-"$workspace/tmp"}
-mkdir -p "$test_parent"
-test_root=$(mktemp -d "$test_parent/lito-safety-escape-effects.XXXXXX")
-trap 'rm -rf -- "$test_root"' EXIT
-mkdir -p "$test_root/provider" "$test_root/relay"
+import rstd;
+import lito.test.support.safety;
+import lito.test.support.project;
 
-cat >"$test_root/lito.toml" <<'TOML'
-[package]
+using namespace rstd::prelude;
+using namespace rstd::literals;
+using lito_test::ProjectFile;
+using lito_test::SafetyBuild;
+
+TEST_F(SafetyBuild, TracksBorrowEscapesAcrossModules) {
+    constexpr auto    implementation = R"cpp(module escape.provider;
+
+static const int stable = 7;
+static const int* saved_pointer {};
+
+void split_ref(Box& out, const int& source) { out.pointer = &@BORROW_SOURCE@; }
+void split_ptr(Box* out, const int& source) {
+    [[unsafe]] { out->pointer = &@BORROW_SOURCE@; }
+}
+void split_slot(const int** out, const int& source) {
+    [[unsafe]] { *out = &@BORROW_SOURCE@; }
+}
+void retain(const int& source) { saved_pointer = &@BORROW_SOURCE@; }
+void retain_closure(Closure closure) {
+    static auto saved = closure;
+    (void)saved;
+}
+auto replace_pointer(Box value) -> Box {
+    value.pointer = &stable;
+    return value;
+}
+auto replace_box(Box value) -> Box {
+    value = Box{&stable};
+    return value;
+}
+auto maybe_replace_pointer(Box value, bool replace) -> Box {
+    if (replace) value.pointer = &stable;
+    return value;
+}
+auto make_nested(const int& source) -> Nested { return {{&@BORROW_SOURCE@}, {&stable}, source}; }
+auto make_closure(const int& source) -> Closure { return capture_ref(@BORROW_SOURCE@); }
+)cpp"_str;
+    const ProjectFile files[]        = {
+        { "lib.cppm"_str, "export module escape.consumer;\n"_str },
+        { "lito.toml"_str, R"toml([package]
 name = "escape-consumer"
 version = "0.1.0"
 standard = "c++23"
@@ -28,9 +58,8 @@ path = "relay"
 [profile.ci]
 inherits = "debug"
 safety = true
-TOML
-cat >"$test_root/relay/lito.toml" <<'TOML'
-[package]
+)toml"_str },
+        { "relay/lito.toml"_str, R"toml([package]
 name = "escape-relay"
 version = "0.1.0"
 standard = "c++23"
@@ -42,9 +71,8 @@ sources = ["lib.cppm", "impl.cpp"]
 [dependencies.escape-provider]
 path = "../provider"
 pub = true
-TOML
-cat >"$test_root/provider/lito.toml" <<'TOML'
-[package]
+)toml"_str },
+        { "provider/lito.toml"_str, R"toml([package]
 name = "escape-provider"
 version = "0.1.0"
 standard = "c++23"
@@ -53,10 +81,8 @@ name = "escape-provider"
 module = "escape.provider"
 archive = "escape-provider"
 sources = ["lib.cppm", "impl.cpp"]
-TOML
-
-cat >"$test_root/provider/lib.cppm" <<'CPP'
-export module escape.provider;
+)toml"_str },
+        { "provider/lib.cppm"_str, R"cpp(export module escape.provider;
 
 export struct Box { const int* pointer {}; };
 export struct Nested { Box borrowed; Box independent; int owned; };
@@ -75,46 +101,9 @@ export auto replace_box(Box value) -> Box;
 export auto maybe_replace_pointer(Box value, bool replace) -> Box;
 export auto make_nested(const int& source) -> Nested;
 export auto make_closure(const int& source) -> Closure;
-CPP
-
-write_provider() {
-  cat >"$test_root/provider/impl.cpp" <<CPP
-module escape.provider;
-
-static const int stable = 7;
-static const int* saved_pointer {};
-
-void split_ref(Box& out, const int& source) { out.pointer = &$1; }
-void split_ptr(Box* out, const int& source) {
-    [[unsafe]] { out->pointer = &$1; }
-}
-void split_slot(const int** out, const int& source) {
-    [[unsafe]] { *out = &$1; }
-}
-void retain(const int& source) { saved_pointer = &$1; }
-void retain_closure(Closure closure) {
-    static auto saved = closure;
-    (void)saved;
-}
-auto replace_pointer(Box value) -> Box {
-    value.pointer = &stable;
-    return value;
-}
-auto replace_box(Box value) -> Box {
-    value = Box{&stable};
-    return value;
-}
-auto maybe_replace_pointer(Box value, bool replace) -> Box {
-    if (replace) value.pointer = &stable;
-    return value;
-}
-auto make_nested(const int& source) -> Nested { return {{&$1}, {&stable}, source}; }
-auto make_closure(const int& source) -> Closure { return capture_ref($1); }
-CPP
-}
-
-cat >"$test_root/relay/lib.cppm" <<'CPP'
-export module escape.relay;
+)cpp"_str },
+        { "provider/impl.cpp"_str, implementation },
+        { "relay/lib.cppm"_str, R"cpp(export module escape.relay;
 export import escape.provider;
 
 export void forward_ref(Box& out, const int& source);
@@ -127,10 +116,8 @@ export auto forward_nested(const int& source) -> Nested;
 export auto preserve_nested(Nested value) -> Nested;
 export auto forward_closure(const int& source) -> Closure;
 export auto preserve_closure(Closure closure) -> Closure;
-CPP
-
-cat >"$test_root/relay/impl.cpp" <<'CPP'
-module escape.relay;
+)cpp"_str },
+        { "relay/impl.cpp"_str, R"cpp(module escape.relay;
 
 void forward_ref(Box& out, const int& source) { split_ref(out, source); }
 void forward_ptr(Box* out, const int& source) { split_ptr(out, source); }
@@ -151,11 +138,8 @@ auto forward_closure(const int& source) -> Closure {
     return preserve_closure(make_closure(source));
 }
 auto preserve_closure(Closure closure) -> Closure { return closure; }
-CPP
-
-printf '%s\n' 'export module escape.consumer;' >"$test_root/lib.cppm"
-cat >"$test_root/probe.cpp" <<'CPP'
-import escape.relay;
+)cpp"_str },
+        { "probe.cpp"_str, R"cpp(import escape.relay;
 
 static const int stable = 11;
 static Box global_output;
@@ -266,45 +250,22 @@ void keep_output_local() {
     Box out{};
     forward_ref(out, source);
 }
-CPP
-
-build() {
-  CFLAGS= CXXFLAGS=-ferror-limit=0 LDFLAGS= \
-    "$lito_cli" -C "$test_root" --no-config --use-env-flags build --offline --profile ci \
-    --build-dir "$test_root/$1" --no-timing -j 4 >"$test_root/$1.log" 2>&1
-}
-
-require_pass() {
-  if ! build "$1"; then
-    cat "$test_root/$1.log"
-    exit 1
-  fi
-}
-
-require_diagnostics() {
-  if build "$1"; then
-    cat "$test_root/$1.log"
-    exit 1
-  fi
-  sed -nE 's/^.*\/probe\.cpp:([0-9]+):[0-9]+: error: (.*)$/\1 \2/p' "$test_root/$1.log" |
-    sort -n >"$test_root/$1.diagnostics"
-  if ! diff -u "$test_root/expected" "$test_root/$1.diagnostics"; then
-    cat "$test_root/$1.log"
-    exit 1
-  fi
-}
-
-write_provider stable
-require_pass incremental
-write_provider source
-awk -F '// changed: ' 'NF > 1 { print NR, $2 }' "$test_root/probe.cpp" >"$test_root/expected"
-require_diagnostics incremental
-require_diagnostics clean
-write_provider stable
-require_pass incremental
-
-cat >>"$test_root/probe.cpp" <<'CPP'
-
+)cpp"_str },
+    };
+    ASSERT_TRUE(project(files));
+    const auto write_implementation = [&](ref<str> borrowed_source) {
+        auto source =
+            lito_test::replace_text(implementation, "@BORROW_SOURCE@"_str, borrowed_source);
+        return write_project("provider/impl.cpp"_str, source.as_str());
+    };
+    ASSERT_TRUE(write_implementation("stable"_str));
+    ASSERT_TRUE(passes());
+    ASSERT_TRUE(write_implementation("source"_str));
+    ASSERT_TRUE(diagnoses("// changed: "_str));
+    ASSERT_TRUE(diagnoses("// changed: "_str, "clean"_str));
+    ASSERT_TRUE(write_implementation("stable"_str));
+    ASSERT_TRUE(passes());
+    ASSERT_TRUE(append_probe(R"cpp(
 void directly_store_local_in_out_parameter(Box& output) {
     int local = 1;
     output.pointer = &local; // final: safety: storing a borrow in an output that may outlive its source
@@ -314,7 +275,6 @@ Box return_after_conditional_pointer_replacement(bool replace) {
     int local = 1;
     return maybe_replace_pointer({&local}, replace); // final: safety: returning a borrow of a local object
 }
-CPP
-awk -F '// final: ' 'NF > 1 { print NR, $2 }' "$test_root/probe.cpp" >"$test_root/expected"
-require_diagnostics incremental
-printf '%s\n' 'safety interprocedural borrow escape CLI checks passed'
+)cpp"_str));
+    ASSERT_TRUE(diagnoses("// final: "_str));
+}

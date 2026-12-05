@@ -143,7 +143,7 @@ link-stdlib = false
         { "2048/game.cppm"_str,
           "export module demo.game:game;\nexport int value() { return 42; }\n"_str },
         { "controls/main.cpp"_str,
-          "#include <cstdio>\n#include <cstring>\nint main(int argc, char** argv) { auto* f = std::fopen(\"marker.txt\", \"r\"); if (!f) return 9; std::fclose(f); return argc == 2 && std::strcmp(argv[1], \"two words\") == 0 ? 7 : 8; }\n"_str },
+          "#include <stdio.h>\n#include <string.h>\nint main(int argc, char** argv) { auto* f = fopen(\"marker.txt\", \"r\"); if (!f) return 9; fclose(f); return argc == 2 && strcmp(argv[1], \"two words\") == 0 ? 7 : 8; }\n"_str },
         { "marker.txt"_str, "package working directory\n"_str },
     };
     auto project = materialize("example-build"_str, files);

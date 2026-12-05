@@ -1,19 +1,17 @@
-#!/usr/bin/env bash
-set -euo pipefail
+#include <rstd/test/gtest.hpp>
 
-lito_cli=${1:?usage: safety-local-pointers-and-borrow-escape.sh /path/to/lito}
-case "$lito_cli" in
-  /*) ;;
-  *) lito_cli="$PWD/$lito_cli" ;;
-esac
-workspace=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)
-test_parent=${TMPDIR:-"$workspace/tmp"}
-mkdir -p "$test_parent"
-test_root=$(mktemp -d "$test_parent/lito-safety-pointer-escape.XXXXXX")
-trap 'rm -rf -- "$test_root"' EXIT
+import rstd;
+import lito.test.support.safety;
+import lito.test.support.project;
 
-cat >"$test_root/lito.toml" <<'TOML'
-[package]
+using namespace rstd::prelude;
+using namespace rstd::literals;
+using lito_test::ProjectFile;
+using lito_test::SafetyBuild;
+
+TEST_F(SafetyBuild, TracksLocalPointerAliasesAndBorrowEscapes) {
+    const ProjectFile files[] = {
+        { "lito.toml"_str, R"toml([package]
 name = "safety-pointer-escape"
 version = "0.1.0"
 standard = "c++23"
@@ -25,10 +23,8 @@ sources = ["lib.cppm", "model.cpp", "probe.cpp"]
 [profile.ci]
 inherits = "debug"
 safety = true
-TOML
-
-cat >"$test_root/lib.cppm" <<'CPP'
-export module safety.pointer_escape;
+)toml"_str },
+        { "lib.cppm"_str, R"cpp(export module safety.pointer_escape;
 
 export struct [[safety::borrowed]] View {
     const int* pointer {};
@@ -45,10 +41,8 @@ export struct Pair { Token left, right; };
 export int inspect(const Token& source, Token& target);
 export void inout(Token**);
 export void clear_pointer(const int** slot);
-CPP
-
-cat >"$test_root/model.cpp" <<'CPP'
-module safety.pointer_escape;
+)cpp"_str },
+        { "model.cpp"_str, R"cpp(module safety.pointer_escape;
 
 int inspect(const Token& source, Token& target) {
     auto view = source.view();
@@ -59,10 +53,8 @@ int inspect(const Token& source, Token& target) {
 void clear_pointer(const int** slot) {
     [[unsafe]] { *slot = nullptr; }
 }
-CPP
-
-cat >"$test_root/probe.cpp" <<'CPP'
-import safety.pointer_escape;
+)cpp"_str },
+        { "probe.cpp"_str, R"cpp(import safety.pointer_escape;
 
 struct RefBox { const int& value; };
 struct PointerBox { const int* value; };
@@ -212,21 +204,11 @@ void store_static_reference_in_static() {
     static RefBox saved{value};
     (void)saved;
 }
-CPP
-
-build() {
-  CFLAGS= CXXFLAGS=-ferror-limit=0 LDFLAGS= \
-    "$lito_cli" -C "$test_root" --no-config build --offline --profile ci --use-env-flags \
-    --build-dir "$test_root/build" --no-timing -j 4 >"$test_root/build.log" 2>&1
-}
-
-if ! build; then
-  cat "$test_root/build.log"
-  exit 1
-fi
-
-cat >>"$test_root/probe.cpp" <<'CPP'
-
+)cpp"_str },
+    };
+    ASSERT_TRUE(project(files));
+    ASSERT_TRUE(passes());
+    ASSERT_TRUE(append_probe(R"cpp(
 int mutable_pointer_overlaps() {
     Pair pair;
     auto* pointer = &pair.left;
@@ -414,17 +396,6 @@ void store_local_reference_in_static() {
     static const int& saved = local; // expect: safety: storing a borrow that may not outlive static storage
     (void)saved;
 }
-CPP
-
-if build; then
-  cat "$test_root/build.log"
-  exit 1
-fi
-awk -F '// expect: ' 'NF > 1 { print NR, $2 }' "$test_root/probe.cpp" >"$test_root/expected"
-sed -nE 's/^.*\/probe\.cpp:([0-9]+):[0-9]+: error: (.*)$/\1 \2/p' "$test_root/build.log" |
-  sort -n >"$test_root/actual"
-if ! diff -u "$test_root/expected" "$test_root/actual"; then
-  cat "$test_root/build.log"
-  exit 1
-fi
-printf '%s\n' 'safety local pointer and borrow escape CLI checks passed'
+)cpp"_str));
+    ASSERT_TRUE(diagnoses());
+}

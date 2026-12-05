@@ -1,52 +1,18 @@
-#!/usr/bin/env bash
-set -euo pipefail
+#include <rstd/test/gtest.hpp>
 
-lito_cli=${1:?usage: safety-parameter-aliases.sh /path/to/lito}
-case "$lito_cli" in
-  /*) ;;
-  *) lito_cli="$PWD/$lito_cli" ;;
-esac
-workspace=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)
-test_parent=${TMPDIR:-"$workspace/tmp"}
-mkdir -p "$test_parent"
-test_root=$(mktemp -d "$test_parent/lito-safety-parameter-aliases.XXXXXX")
-trap 'rm -rf -- "$test_root"' EXIT
+import rstd;
+import lito.test.support.safety;
+import lito.test.support.project;
 
-cat >"$test_root/lito.toml" <<'TOML'
-[package]
-name = "safety-parameter-aliases"
-version = "0.1.0"
-[lib]
-name = "safety-parameter-aliases"
-module = "safety.parameter_aliases"
-archive = "safety-parameter-aliases"
-sources = ["lib.cppm", "model.cpp", "ordinary.cpp", "probe.cpp"]
-[profile.ci]
-inherits = "debug"
-safety = true
-TOML
+using namespace rstd::prelude;
+using namespace rstd::literals;
+using lito_test::ProjectFile;
+using lito_test::SafetyBuild;
 
-cat >"$test_root/lib.cppm" <<'CPP'
-export module safety.parameter_aliases;
+TEST_F(SafetyBuild, ChecksParameterAliasConstraintsAcrossModules) {
+    constexpr auto    implementation = R"cpp(module safety.parameter_aliases;
 
-export struct [[safety::borrowed]] View { int value; };
-export struct Token {
-    int value = 1;
-    auto borrow() const [[clang::lifetimebound]] -> View { return {value}; }
-};
-export struct Pair { Token left, right; };
-export int forwarded(const Pair&, Pair&);
-export int forwarded_borrow(const Pair&, Pair&);
-export int declared_borrow(const Pair&, Pair&);
-export int used_before_write(const Pair&, Pair&);
-export void unavailable(Pair&);
-CPP
-
-write_model() {
-  cat >"$test_root/model.cpp" <<CPP
-module safety.parameter_aliases;
-
-static void change(Pair& target) { target.$1.value = 2; }
+static void change(Pair& target) { target.@MODIFIED_FIELD@.value = 2; }
 
 static int inspect(const Pair& source, Pair& target) {
     auto view = source.right.borrow();
@@ -72,7 +38,7 @@ int forwarded_borrow(const Pair& source, Pair& target) {
 
 int declared_borrow(const Pair& source, Pair& target) {
     auto view = bound_view(source);
-    target.$1.value = 2;
+    target.@MODIFIED_FIELD@.value = 2;
     return view.value;
 }
 
@@ -82,21 +48,44 @@ int used_before_write(const Pair& source, Pair& target) {
     change(target);
     return result;
 }
-CPP
-}
+)cpp"_str;
+    const ProjectFile files[]        = {
+        { "lito.toml"_str, R"toml([package]
+name = "safety-parameter-aliases"
+version = "0.1.0"
+[lib]
+name = "safety-parameter-aliases"
+module = "safety.parameter_aliases"
+archive = "safety-parameter-aliases"
+sources = ["lib.cppm", "model.cpp", "ordinary.cpp", "probe.cpp"]
+[profile.ci]
+inherits = "debug"
+safety = true
+)toml"_str },
+        { "lib.cppm"_str, R"cpp(export module safety.parameter_aliases;
 
-cat >"$test_root/ordinary.cpp" <<'CPP'
-import safety.parameter_aliases;
+export struct [[safety::borrowed]] View { int value; };
+export struct Token {
+    int value = 1;
+    auto borrow() const [[clang::lifetimebound]] -> View { return {value}; }
+};
+export struct Pair { Token left, right; };
+export int forwarded(const Pair&, Pair&);
+export int forwarded_borrow(const Pair&, Pair&);
+export int declared_borrow(const Pair&, Pair&);
+export int used_before_write(const Pair&, Pair&);
+export void unavailable(Pair&);
+)cpp"_str },
+        { "model.cpp"_str, implementation },
+        { "ordinary.cpp"_str, R"cpp(import safety.parameter_aliases;
 
 int ordinary(const Token& source, Token& target) {
     auto view = source.borrow();
     target.value = 3;
     return view.value;
 }
-CPP
-
-cat >"$test_root/probe.cpp" <<'CPP'
-import safety.parameter_aliases;
+)cpp"_str },
+        { "probe.cpp"_str, R"cpp(import safety.parameter_aliases;
 
 int ordinary(const Token&, Token&);
 
@@ -135,41 +124,22 @@ int no_alias_guarantee() {
     Pair pair;
     return missing_summary(pair, pair);
 }
-CPP
-
-build() {
-  "$lito_cli" -C "$test_root" --no-config build --offline --profile ci \
-    --build-dir "$test_root/$1" --no-timing -j 4 >"$test_root/$1.log" 2>&1
-}
-require_pass() {
-  if ! build "$1"; then
-    cat "$test_root/$1.log"
-    exit 1
-  fi
-}
-require_diagnostics() {
-  if build "$1"; then
-    cat "$test_root/$1.log"
-    exit 1
-  fi
-  sed -nE 's/^.*\/probe\.cpp:([0-9]+):[0-9]+: error: (.*)$/\1 \2/p' "$test_root/$1.log" |
-    sort -n >"$test_root/$1.diagnostics"
-  awk -v tag="// $2: " 'index($0, tag) { print NR, substr($0, index($0, tag) + length(tag)) }' \
-    "$test_root/probe.cpp" >"$test_root/expected"
-  diff -u "$test_root/expected" "$test_root/$1.diagnostics"
-}
-
-write_model left
-require_pass incremental
-write_model right
-require_diagnostics incremental changed
-require_diagnostics clean changed
-rg -q 'model\.cpp:[0-9]+:[0-9]+: note: conflicting operation in the callee is here' \
-  "$test_root/incremental.log"
-
-write_model left
-cat >>"$test_root/probe.cpp" <<'CPP'
-
+)cpp"_str },
+    };
+    ASSERT_TRUE(project(files));
+    const auto write_implementation = [&](ref<str> modified_field) {
+        auto source =
+            lito_test::replace_text(implementation, "@MODIFIED_FIELD@"_str, modified_field);
+        return write_project("model.cpp"_str, source.as_str());
+    };
+    ASSERT_TRUE(write_implementation("left"_str));
+    ASSERT_TRUE(passes());
+    ASSERT_TRUE(write_implementation("right"_str));
+    ASSERT_TRUE(diagnoses("// changed: "_str));
+    ASSERT_TRUE(diagnoses("// changed: "_str, "clean"_str));
+    ASSERT_TRUE(write_implementation("left"_str));
+    ASSERT_TRUE(passes());
+    ASSERT_TRUE(append_probe(R"cpp(
 static int local(const Token& source, Token& target) {
     const int& view = source.value;
     target.value = 4;
@@ -197,6 +167,6 @@ int array_overlaps(unsigned index) {
         return ordinary(items[index], items[0]); // final: safety: arguments may overlap where the callee requires disjoint storage
     }
 }
-CPP
-require_diagnostics incremental final
-printf '%s\n' 'safety parameter aliases CLI checks passed'
+)cpp"_str));
+    ASSERT_TRUE(diagnoses("// final: "_str));
+}

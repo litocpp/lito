@@ -1,20 +1,18 @@
-#!/usr/bin/env bash
-set -euo pipefail
+#include <rstd/test/gtest.hpp>
 
-lito_cli=${1:?usage: safety-local-places.sh /path/to/lito}
-case "$lito_cli" in
-  /*) ;;
-  *) lito_cli="$PWD/$lito_cli" ;;
-esac
-workspace=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)
-test_parent=${TMPDIR:-"$workspace/tmp"}
-mkdir -p "$test_parent"
-test_root=$(mktemp -d "$test_parent/lito-safety-local-places.XXXXXX")
-trap 'rm -rf -- "$test_root"' EXIT
-mkdir -p "$test_root/model"
+import rstd;
+import lito.test.support.safety;
+import lito.test.support.project;
 
-cat >"$test_root/lito.toml" <<'TOML'
-[package]
+using namespace rstd::prelude;
+using namespace rstd::literals;
+using lito_test::ProjectFile;
+using lito_test::SafetyBuild;
+
+TEST_F(SafetyBuild, TracksMovesAndBorrowsBySubobject) {
+    const ProjectFile files[] = {
+        { "lib.cppm"_str, "export module safety.consumer;\n"_str },
+        { "lito.toml"_str, R"toml([package]
 name = "safety-consumer"
 version = "0.1.0"
 [lib]
@@ -27,9 +25,8 @@ path = "model"
 [profile.ci]
 inherits = "debug"
 safety = true
-TOML
-cat >"$test_root/model/lito.toml" <<'TOML'
-[package]
+)toml"_str },
+        { "model/lito.toml"_str, R"toml([package]
 name = "safety-model"
 version = "0.1.0"
 [lib]
@@ -37,9 +34,8 @@ name = "safety-model"
 module = "safety.model"
 archive = "safety-model"
 sources = ["model.cppm", "model.cpp"]
-TOML
-cat >"$test_root/model/model.cppm" <<'CPP'
-export module safety.model;
+)toml"_str },
+        { "model/model.cppm"_str, R"cpp(export module safety.model;
 
 export struct [[safety::borrowed]] View {
     int value;
@@ -58,17 +54,14 @@ export struct [[safety::owner]] Token {
 export struct Pair { Token left; Token right; };
 export void consume(Token& source [[safety::consumes]]);
 export void inspect(const Pair&) {}
-CPP
-cat >"$test_root/model/model.cpp" <<'CPP'
-module safety.model;
+)cpp"_str },
+        { "model/model.cpp"_str, R"cpp(module safety.model;
 
 void consume(Token& source) {
     Token destination(static_cast<Token&&>(source));
 }
-CPP
-printf '%s\n' 'export module safety.consumer;' >"$test_root/lib.cppm"
-cat >"$test_root/probe.cpp" <<'CPP'
-import safety.model;
+)cpp"_str },
+        { "probe.cpp"_str, R"cpp(import safety.model;
 
 int disjoint() {
     Pair value;
@@ -97,18 +90,11 @@ int loop_restore(int count) {
     }
     return value.left.read();
 }
-CPP
-build() {
-  "$lito_cli" -C "$test_root" --no-config build --offline --profile ci \
-    --build-dir "$test_root/build" --no-timing -j 2 >"$test_root/build.log" 2>&1
-}
-if ! build; then
-  cat "$test_root/build.log"
-  exit 1
-fi
-
-cat >"$test_root/probe.cpp" <<'CPP'
-import safety.model;
+)cpp"_str },
+    };
+    ASSERT_TRUE(project(files));
+    ASSERT_TRUE(passes());
+    ASSERT_TRUE(write_project("probe.cpp"_str, R"cpp(import safety.model;
 
 void partial_move() {
     Pair value;
@@ -154,16 +140,6 @@ int aliased_members() {
     fields.right.touch();
     return view.value; // expect: safety: use of a potentially invalidated borrow
 }
-CPP
-if build; then
-  cat "$test_root/build.log"
-  exit 1
-fi
-awk -F '// expect: ' 'NF > 1 {print NR, $2}' "$test_root/probe.cpp" >"$test_root/expected"
-sed -nE 's/^.*\/probe\.cpp:([0-9]+):[0-9]+: error: (.*)$/\1 \2/p' "$test_root/build.log" |
-  sort -n >"$test_root/actual"
-if ! diff -u "$test_root/expected" "$test_root/actual"; then
-  cat "$test_root/build.log"
-  exit 1
-fi
-printf '%s\n' 'safety local places CLI checks passed'
+)cpp"_str));
+    ASSERT_TRUE(diagnoses());
+}

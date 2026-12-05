@@ -1,19 +1,17 @@
-#!/usr/bin/env bash
-set -euo pipefail
+#include <rstd/test/gtest.hpp>
 
-lito_cli=${1:?usage: safety-loans.sh /path/to/lito}
-case "$lito_cli" in
-  /*) ;;
-  *) lito_cli="$PWD/$lito_cli" ;;
-esac
-workspace=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)
-test_parent=${TMPDIR:-"$workspace/tmp"}
-mkdir -p "$test_parent"
-test_root=$(mktemp -d "$test_parent/lito-safety-loans.XXXXXX")
-trap 'rm -rf -- "$test_root"' EXIT
+import rstd;
+import lito.test.support.safety;
+import lito.test.support.project;
 
-cat >"$test_root/lito.toml" <<'TOML'
-[package]
+using namespace rstd::prelude;
+using namespace rstd::literals;
+using lito_test::ProjectFile;
+using lito_test::SafetyBuild;
+
+TEST_F(SafetyBuild, ChecksSharedAndExclusiveLoans) {
+    const ProjectFile files[] = {
+        { "lito.toml"_str, R"toml([package]
 name = "safety-loans"
 version = "0.1.0"
 
@@ -26,10 +24,8 @@ sources = ["lib.cppm", "probe.cpp"]
 [profile.ci]
 inherits = "debug"
 safety = true
-TOML
-
-cat >"$test_root/lib.cppm" <<'CPP'
-export module safety.loans;
+)toml"_str },
+        { "lib.cppm"_str, R"cpp(export module safety.loans;
 
 export struct Shared {
     int get() const;
@@ -62,10 +58,8 @@ export struct Cell {
 };
 
 export struct Pair { Cell left; Cell right; };
-CPP
-
-cat >"$test_root/probe.cpp" <<'CPP'
-import safety.loans;
+)cpp"_str },
+        { "probe.cpp"_str, R"cpp(import safety.loans;
 
 Cell* foreign_cell();
 
@@ -126,19 +120,11 @@ int aggregate_source() {
     auto borrowed = value.direct();
     return borrowed.get();
 }
-CPP
-
-build() {
-  "$lito_cli" -C "$test_root" --no-config build --offline --profile ci \
-    --build-dir "$test_root/build" --no-timing -j 2 >"$test_root/build.log" 2>&1
-}
-if ! build; then
-  cat "$test_root/build.log"
-  exit 1
-fi
-
-cat >"$test_root/probe.cpp" <<'CPP'
-import safety.loans;
+)cpp"_str },
+    };
+    ASSERT_TRUE(project(files));
+    ASSERT_TRUE(passes());
+    ASSERT_TRUE(write_project("probe.cpp"_str, R"cpp(import safety.loans;
 
 void take(Mutable);
 void observe(const Shared&);
@@ -226,17 +212,6 @@ int loan_replaced_through_reference(Cell& caller) {
 Shared wrong_source(const Cell& value [[clang::lifetimebound]], const Cell& other) {
     return other.read(); // expect: safety: borrowed result does not satisfy its permission contract
 }
-CPP
-
-if build; then
-  cat "$test_root/build.log"
-  exit 1
-fi
-awk -F '// expect: ' 'NF > 1 { print NR, $2 }' "$test_root/probe.cpp" >"$test_root/expected"
-sed -nE 's/^.*\/probe\.cpp:([0-9]+):[0-9]+: error: (.*)$/\1 \2/p' "$test_root/build.log" |
-  sort -k1,1n -k2 -u >"$test_root/actual"
-if ! diff -u "$test_root/expected" "$test_root/actual"; then
-  cat "$test_root/build.log"
-  exit 1
-fi
-printf '%s\n' 'safety loan CLI checks passed'
+)cpp"_str));
+    ASSERT_TRUE(diagnoses());
+}

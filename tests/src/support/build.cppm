@@ -189,15 +189,15 @@ sources = ["src/main.cpp"]
         },
         {
             "test-path/test/path.cpp"_str,
-            R"cpp(#include <cstdlib>
-#include <cstring>
+            R"cpp(#include <stdlib.h>
+#include <string.h>
 
 auto main() -> int {
-    const auto* path = std::getenv("PATH");
+    const auto* path = getenv("PATH");
 #if defined(_WIN32)
-    return path != nullptr && std::strstr(path, "append-path\\tools") != nullptr ? 0 : 1;
+    return path != nullptr && strstr(path, "append-path\\tools") != nullptr ? 0 : 1;
 #else
-    return path != nullptr && std::strstr(path, "append-path/tools") != nullptr ? 0 : 1;
+    return path != nullptr && strstr(path, "append-path/tools") != nullptr ? 0 : 1;
 #endif
 }
 )cpp"_str,

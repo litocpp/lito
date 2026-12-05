@@ -7,6 +7,18 @@ name = "lito-test"
 link-stdlib = false
 sources = [
   "src/main.cpp",
+  "src/support/safety.cppm",
+  "src/safety/coroutine_frame.cpp",
+  "src/safety/function_effects.cpp",
+  "src/safety/interprocedural_borrow_escape.cpp",
+  "src/safety/lifetime_effects.cpp",
+  "src/safety/loans.cpp",
+  "src/safety/local_places.cpp",
+  "src/safety/local_pointers_and_borrow_escape.cpp",
+  "src/safety/object_lifetime.cpp",
+  "src/safety/parameter_aliases.cpp",
+  "src/safety/temporary_borrows.cpp",
+  "src/safety/type_state.cpp",
   "src/support/base.cppm",
   "src/support/build.cppm",
   "src/support/dependency.cppm",

@@ -1,53 +1,16 @@
-#!/usr/bin/env bash
-set -euo pipefail
+#include <rstd/test/gtest.hpp>
 
-lito_cli=${1:?usage: safety-lifetime-effects.sh /path/to/lito}
-case "$lito_cli" in
-  /*) ;;
-  *) lito_cli="$PWD/$lito_cli" ;;
-esac
-workspace=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)
-test_parent=${TMPDIR:-"$workspace/tmp"}
-mkdir -p "$test_parent"
-test_root=$(mktemp -d "$test_parent/lito-safety-lifetime-effects.XXXXXX")
-trap 'rm -rf -- "$test_root"' EXIT
+import rstd;
+import lito.test.support.safety;
+import lito.test.support.project;
 
-cat >"$test_root/lito.toml" <<'TOML'
-[package]
-name = "safety-lifetime-effects"
-version = "0.1.0"
-standard = "c++23"
-[lib]
-name = "safety-lifetime-effects"
-module = "lifetime.effects"
-archive = "lifetime-effects"
-sources = ["model.cppm", "model.cpp", "ordinary.cpp", "probe.cpp"]
-[profile.ci]
-inherits = "debug"
-safety = true
-exceptions = true
-TOML
-cat >"$test_root/model.cppm" <<'CPP'
-export module lifetime.effects;
+using namespace rstd::prelude;
+using namespace rstd::literals;
+using lito_test::ProjectFile;
+using lito_test::SafetyBuild;
 
-export struct Payload {
-    int value;
-    explicit Payload(int n): value(n) { if (n < 0) throw n; }
-};
-
-export struct Pair { Payload values[2] { Payload(0), Payload(0) }; };
-export void place(void*, int);
-export void begin(Payload*, int);
-export void replace(Payload*, Payload*);
-export void retire(Payload*);
-export void retire_both(Payload*, Payload*);
-export void retire_if(Payload*, bool);
-export void retire_left(Pair&);
-export void retire_or_throw(int*, bool);
-export void update(Payload*);
-CPP
-cat >"$test_root/model.cpp" <<'CPP'
-module;
+TEST_F(SafetyBuild, RechecksObjectLifetimeEffectsAcrossModules) {
+    constexpr auto    implementation = R"cpp(module;
 #include <memory>
 #include <new>
 module lifetime.effects;
@@ -72,18 +35,45 @@ void retire_or_throw(int* value, bool fail) {
     using Int = int;
     [[unsafe]] { value->~Int(); }
 }
-CPP
-write_update() {
-  printf 'void update(Payload* object) { %s(object%s); }\n' "$1" "$2" >>"$test_root/model.cpp"
-}
-cp "$test_root/model.cpp" "$test_root/model-prefix.cpp"
-write_update begin ', 4'
-cat >"$test_root/ordinary.cpp" <<'CPP'
-import lifetime.effects;
+)cpp"_str;
+    const ProjectFile files[]        = {
+        { "lito.toml"_str, R"toml([package]
+name = "safety-lifetime-effects"
+version = "0.1.0"
+standard = "c++23"
+[lib]
+name = "safety-lifetime-effects"
+module = "lifetime.effects"
+archive = "lifetime-effects"
+sources = ["model.cppm", "model.cpp", "ordinary.cpp", "probe.cpp"]
+[profile.ci]
+inherits = "debug"
+safety = true
+exceptions = true
+)toml"_str },
+        { "model.cppm"_str, R"cpp(export module lifetime.effects;
+
+export struct Payload {
+    int value;
+    explicit Payload(int n): value(n) { if (n < 0) throw n; }
+};
+
+export struct Pair { Payload values[2] { Payload(0), Payload(0) }; };
+export void place(void*, int);
+export void begin(Payload*, int);
+export void replace(Payload*, Payload*);
+export void retire(Payload*);
+export void retire_both(Payload*, Payload*);
+export void retire_if(Payload*, bool);
+export void retire_left(Pair&);
+export void retire_or_throw(int*, bool);
+export void update(Payload*);
+)cpp"_str },
+        { "model.cpp"_str, implementation },
+        { "ordinary.cpp"_str, R"cpp(import lifetime.effects;
 void retire_indirect(Payload* object) { retire(object); }
-CPP
-cat >"$test_root/probe.cpp" <<'CPP'
-#include <memory>
+)cpp"_str },
+        { "probe.cpp"_str, R"cpp(#include <memory>
 import lifetime.effects;
 
 void retire_indirect(Payload*);
@@ -126,41 +116,21 @@ int changes_with_provider() {
     update(&value);
     return value.value; // incremental: safety: access outside the lifetime of an object
 }
-CPP
-
-build() {
-  "$lito_cli" -C "$test_root" --no-config build --offline --profile ci \
-    --build-dir "$test_root/$1" --no-timing -j 4 >"$test_root/$1.log" 2>&1
-}
-require_pass() {
-  if ! build "$1"; then
-    cat "$test_root/$1.log"
-    exit 1
-  fi
-}
-require_diagnostics() {
-  if build "$1"; then
-    cat "$test_root/$1.log"
-    exit 1
-  fi
-  awk -F "// $2: " 'NF > 1 { print NR, $2 }' "$test_root/probe.cpp" >"$test_root/expected"
-  sed -nE 's/^.*\/probe\.cpp:([0-9]+):[0-9]+: error: (.*)$/\1 \2/p' "$test_root/$1.log" |
-    sort -n >"$test_root/actual"
-  if ! diff -u "$test_root/expected" "$test_root/actual"; then
-    cat "$test_root/$1.log"
-    exit 1
-  fi
-}
-require_pass incremental
-cp "$test_root/model-prefix.cpp" "$test_root/model.cpp"
-write_update retire ''
-require_diagnostics incremental incremental
-require_diagnostics clean incremental
-cp "$test_root/model-prefix.cpp" "$test_root/model.cpp"
-write_update begin ', 4'
-
-cat >>"$test_root/probe.cpp" <<'CPP'
-
+)cpp"_str },
+    };
+    ASSERT_TRUE(project(files));
+    const auto write_update = [&](ref<str> body) {
+        auto source = String::make(implementation);
+        source.push_str(body);
+        return write_project("model.cpp"_str, source.as_str());
+    };
+    ASSERT_TRUE(write_update("void update(Payload* object) { begin(object, 4); }\n"_str));
+    ASSERT_TRUE(passes());
+    ASSERT_TRUE(write_update("void update(Payload* object) { retire(object); }\n"_str));
+    ASSERT_TRUE(diagnoses("// incremental: "_str));
+    ASSERT_TRUE(diagnoses("// incremental: "_str, "clean"_str));
+    ASSERT_TRUE(write_update("void update(Payload* object) { begin(object, 4); }\n"_str));
+    ASSERT_TRUE(append_probe(R"cpp(
 int use_after_retire() {
     Payload value(1);
     retire_indirect(&value);
@@ -203,6 +173,6 @@ int placement_failed() {
     }
     return 0;
 }
-CPP
-require_diagnostics incremental expected
-printf '%s\n' 'safety lifetime effects CLI checks passed'
+)cpp"_str));
+    ASSERT_TRUE(diagnoses("// expected: "_str));
+}

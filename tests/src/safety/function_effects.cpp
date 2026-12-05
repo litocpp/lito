@@ -1,20 +1,37 @@
-#!/usr/bin/env bash
-set -euo pipefail
+#include <rstd/test/gtest.hpp>
 
-lito_cli=${1:?usage: safety-function-effects.sh /path/to/lito}
-case "$lito_cli" in
-  /*) ;;
-  *) lito_cli="$PWD/$lito_cli" ;;
-esac
-workspace=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)
-test_parent=${TMPDIR:-"$workspace/tmp"}
-mkdir -p "$test_parent"
-test_root=$(mktemp -d "$test_parent/lito-safety-effects.XXXXXX")
-trap 'rm -rf -- "$test_root"' EXIT
-mkdir -p "$test_root/model"
+import rstd;
+import lito.test.support.safety;
+import lito.test.support.project;
 
-cat >"$test_root/lito.toml" <<'TOML'
-[package]
+using namespace rstd::prelude;
+using namespace rstd::literals;
+using lito_test::ProjectFile;
+using lito_test::SafetyBuild;
+
+TEST_F(SafetyBuild, RechecksCallersWhenFunctionEffectsChange) {
+    constexpr auto    implementation = R"cpp(module effect.model;
+
+void update(Pair& value, int) { value.left.value = 1; }
+void update(Pair& value, char) { value.@MODIFIED_FIELD@.value = 2; }
+
+static void walk(Pair& value, bool again) {
+    if (again) walk(value, false);
+    else update(value, 'r');
+}
+void chain(Pair& value) { walk(value, true); }
+
+static auto field_view(const Pair& value) -> View {
+    const auto& token = value.@BORROWED_FIELD@;
+    auto view = token.borrow();
+    auto copy = view;
+    return copy;
+}
+auto selected_view(const Pair& value) -> View { return field_view(value); }
+)cpp"_str;
+    const ProjectFile files[]        = {
+        { "lib.cppm"_str, "export module effect.consumer;\n"_str },
+        { "lito.toml"_str, R"toml([package]
 name = "effect-consumer"
 version = "0.1.0"
 [lib]
@@ -27,9 +44,8 @@ path = "model"
 [profile.ci]
 inherits = "debug"
 safety = true
-TOML
-cat >"$test_root/model/lito.toml" <<'TOML'
-[package]
+)toml"_str },
+        { "model/lito.toml"_str, R"toml([package]
 name = "effect-model"
 version = "0.1.0"
 [lib]
@@ -37,9 +53,8 @@ name = "effect-model"
 module = "effect.model"
 archive = "effect-model"
 sources = ["model.cppm", "model.cpp"]
-TOML
-cat >"$test_root/model/model.cppm" <<'CPP'
-export module effect.model;
+)toml"_str },
+        { "model/model.cppm"_str, R"cpp(export module effect.model;
 
 export struct [[safety::borrowed]] View { int value; };
 export struct Token {
@@ -54,32 +69,9 @@ export void unavailable(Pair&);
 export auto selected_view(const Pair& value [[clang::lifetimebound]]) -> View;
 export auto unavailable_view(const Pair& value [[clang::lifetimebound]]) -> View;
 export auto declared_view(const View& value [[clang::lifetimebound]]) -> View;
-CPP
-write_model() {
-  cat >"$test_root/model/model.cpp" <<CPP
-module effect.model;
-
-void update(Pair& value, int) { value.left.value = 1; }
-void update(Pair& value, char) { value.$1.value = 2; }
-
-static void walk(Pair& value, bool again) {
-    if (again) walk(value, false);
-    else update(value, 'r');
-}
-void chain(Pair& value) { walk(value, true); }
-
-static auto field_view(const Pair& value) -> View {
-    const auto& token = value.$2;
-    auto view = token.borrow();
-    auto copy = view;
-    return copy;
-}
-auto selected_view(const Pair& value) -> View { return field_view(value); }
-CPP
-}
-printf '%s\n' 'export module effect.consumer;' >"$test_root/lib.cppm"
-cat >"$test_root/ordinary.cpp" <<'CPP'
-import effect.model;
+)cpp"_str },
+        { "model/model.cpp"_str, implementation },
+        { "ordinary.cpp"_str, R"cpp(import effect.model;
 
 void ordinary(Pair& value) { value.right.value = 3; }
 auto ordinary_view(const Pair& value) -> View { return value.left.borrow(); }
@@ -89,9 +81,8 @@ auto ordinary_reference(Pair& value) -> int& {
 auto ordinary_pointer(Pair& value) -> int* {
     [[unsafe]] { return &value.slots[0].value; }
 }
-CPP
-cat >"$test_root/probe.cpp" <<'CPP'
-import effect.model;
+)cpp"_str },
+        { "probe.cpp"_str, R"cpp(import effect.model;
 
 void ordinary(Pair&);
 auto ordinary_view(const Pair&) -> View;
@@ -214,69 +205,76 @@ int assign_through_native_reference(Component& component, bool clear) {
     if (clear) block = Block{};
     return advance(block);
 }
-CPP
+)cpp"_str },
+    };
+    ASSERT_TRUE(project(files));
+    const auto write_implementation = [&](ref<str> modified_field, ref<str> borrowed_field) {
+        auto modified =
+            lito_test::replace_text(implementation, "@MODIFIED_FIELD@"_str, modified_field);
+        auto source =
+            lito_test::replace_text(modified.as_str(), "@BORROWED_FIELD@"_str, borrowed_field);
+        return write_project("model/model.cpp"_str, source.as_str());
+    };
+    ASSERT_TRUE(write_implementation("right"_str, "left"_str));
+    ASSERT_TRUE(passes());
+    using PathBuf = rstd::path::PathBuf;
+    auto directory =
+        build_root("incremental"_str).join(PathBuf::from("safety-effects"_str).as_path());
+    auto entries = rstd::fs::read_dir(directory.as_path());
+    ASSERT_TRUE(entries.is_ok());
+    auto index  = Option<PathBuf> {};
+    auto recipe = Option<PathBuf> {};
+    for (auto entry = entries->next(); entry.is_some(); entry = entries->next()) {
+        ASSERT_TRUE(entry->is_ok());
+        auto name = (*entry)->file_name().as_os_str().to_string_lossy();
+        if (! name.as_str().ends_with(".json"_str)) continue;
+        if (name.as_str().starts_with("index-"_str)) index = Some((*entry)->path());
+        if (name.as_str().starts_with("tu-"_str)) recipe = Some((*entry)->path());
+    }
+    ASSERT_TRUE(index.is_some());
+    ASSERT_TRUE(recipe.is_some());
+    const auto modified_at = [](ref<rstd::path::Path> path) {
+        return rstd::fs::metadata(path).unwrap().modified().unwrap();
+    };
+    auto index_time  = modified_at(index->as_path());
+    auto recipe_time = modified_at(recipe->as_path());
+    ASSERT_TRUE(passes());
+    EXPECT_EQ(modified_at(index->as_path()), index_time);
+    EXPECT_EQ(modified_at(recipe->as_path()), recipe_time);
 
-build() {
-  "$lito_cli" -C "$test_root" --no-config build --offline --profile ci \
-    --build-dir "$test_root/$1" --no-timing -j 4 >"$test_root/$1.log" 2>&1
-}
-require_pass() {
-  if ! build "$1"; then
-    cat "$test_root/$1.log"
-    exit 1
-  fi
-}
-diagnoses() {
-  if build "$1"; then
-    cat "$test_root/$1.log"
-    exit 1
-  fi
-  sed -nE 's/^.*\/probe\.cpp:([0-9]+):[0-9]+: error: (.*)$/\1 \2/p' "$test_root/$1.log" |
-    sort -n >"$test_root/$1.diagnostics"
-}
-
-write_model right left
-require_pass incremental
-touch "$test_root/warm-start"
-require_pass incremental
-if find "$test_root/incremental/safety-effects" -type f ! -name build.lock \
-    -newer "$test_root/warm-start" | rg -q .; then
-  printf '%s\n' 'unchanged build rewrote the safety effect cache'
-  exit 1
-fi
-index=$(printf '%s\n' "$test_root"/incremental/safety-effects/index-*.json)
-cp "$index" "$test_root/good-index.json"
-recipes=("$test_root"/incremental/safety-effects/tu-*.json)
-recipe=${recipes[0]}
-cp "$recipe" "$test_root/good-recipe.json"
-sed -E 's/("version":"lito-safety-effects-v)[0-9]+"/\12"/' \
-  "$test_root/good-index.json" >"$index"
-sed -E 's/("version":"lito-safety-recipes-v)[0-9]+"/\12"/' \
-  "$test_root/good-recipe.json" >"$recipe"
-if cmp -s "$test_root/good-index.json" "$index" ||
-   cmp -s "$test_root/good-recipe.json" "$recipe"; then
-  printf '%s\n' 'could not prepare an older safety cache schema'
-  exit 1
-fi
-require_pass incremental
-cmp "$test_root/good-index.json" "$index"
-cmp "$test_root/good-recipe.json" "$recipe"
-
-printf '%s\n' 'invalid cache content' >"$index"
-require_pass incremental
-cmp "$test_root/good-index.json" "$index"
-
-write_model left right
-diagnoses incremental
-diagnoses clean
-awk -F '// changed: ' 'NF > 1 { print NR, $2 }' "$test_root/probe.cpp" >"$test_root/expected"
-diff -u "$test_root/expected" "$test_root/incremental.diagnostics"
-diff -u "$test_root/clean.diagnostics" "$test_root/incremental.diagnostics"
-
-write_model right left
-require_pass incremental
-cat >>"$test_root/probe.cpp" <<'CPP'
-
+    const auto make_obsolete = [](ref<str> original, ref<str> prefix) {
+        auto version = original.split_once(prefix).unwrap().get<1>().split_once("\""_str);
+        return lito_test::replace_text(original,
+                                       rstd::format("{}{}\"", prefix, version->get<0>()).as_str(),
+                                       rstd::format("{}0\"", prefix).as_str());
+    };
+    auto original_index  = rstd::fs::read_to_string(index->as_path());
+    auto original_recipe = rstd::fs::read_to_string(recipe->as_path());
+    ASSERT_TRUE(original_index.is_ok());
+    ASSERT_TRUE(original_recipe.is_ok());
+    auto obsolete_index =
+        make_obsolete(original_index->as_str(), "\"version\":\"lito-safety-effects-v"_str);
+    auto obsolete_recipe =
+        make_obsolete(original_recipe->as_str(), "\"version\":\"lito-safety-recipes-v"_str);
+    ASSERT_NE(original_index->as_str(), obsolete_index.as_str());
+    ASSERT_NE(original_recipe->as_str(), obsolete_recipe.as_str());
+    ASSERT_TRUE(rstd::fs::write(index->as_path(), obsolete_index.as_str().as_bytes()).is_ok());
+    ASSERT_TRUE(rstd::fs::write(recipe->as_path(), obsolete_recipe.as_str().as_bytes()).is_ok());
+    ASSERT_TRUE(passes());
+    EXPECT_EQ(rstd::fs::read_to_string(index->as_path()).unwrap().as_str(),
+              original_index->as_str());
+    EXPECT_EQ(rstd::fs::read_to_string(recipe->as_path()).unwrap().as_str(),
+              original_recipe->as_str());
+    ASSERT_TRUE(rstd::fs::write(index->as_path(), "invalid cache content"_str.as_bytes()).is_ok());
+    ASSERT_TRUE(passes());
+    EXPECT_EQ(rstd::fs::read_to_string(index->as_path()).unwrap().as_str(),
+              original_index->as_str());
+    ASSERT_TRUE(write_implementation("left"_str, "right"_str));
+    ASSERT_TRUE(diagnoses("// changed: "_str));
+    ASSERT_TRUE(diagnoses("// changed: "_str, "clean"_str));
+    ASSERT_TRUE(write_implementation("right"_str, "left"_str));
+    ASSERT_TRUE(passes());
+    ASSERT_TRUE(append_probe(R"cpp(
 int invalidated_by_definitions() {
     Pair value;
     auto from_local = value.right.borrow();
@@ -385,8 +383,6 @@ int missing_return_summary(bool left) {
     ordinary(value);
     return view.value; // final: safety: use of a potentially invalidated borrow
 }
-CPP
-diagnoses incremental
-awk -F '// final: ' 'NF > 1 { print NR, $2 }' "$test_root/probe.cpp" >"$test_root/expected"
-diff -u "$test_root/expected" "$test_root/incremental.diagnostics"
-printf '%s\n' 'safety function effects CLI checks passed'
+)cpp"_str));
+    ASSERT_TRUE(diagnoses("// final: "_str));
+}

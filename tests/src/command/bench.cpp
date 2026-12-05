@@ -80,17 +80,17 @@ auto answer() -> int {
 
 } // namespace fixture::multi
 )bench"_str },
-        { "multi-target/src/main.cpp"_str, R"bench(#include <cstdio>
-#include <cstring>
+        { "multi-target/src/main.cpp"_str, R"bench(#include <stdio.h>
+#include <string.h>
 
 import fixture.multi;
 
 int main(int argc, char** argv) {
     if (fixture::multi::answer() != 42) return 1;
-    if (argc != 2 || std::strcmp(argv[1], "expected-benchmark") != 0) return 2;
-    auto* marker = std::fopen("marker.txt", "r");
+    if (argc != 2 || strcmp(argv[1], "expected-benchmark") != 0) return 2;
+    auto* marker = fopen("marker.txt", "r");
     if (marker == nullptr) return 3;
-    std::fclose(marker);
+    fclose(marker);
     return 0;
 }
 )bench"_str },

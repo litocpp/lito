@@ -153,18 +153,18 @@ path = "../test-lib"
 )test"_str },
         { "test-pass/marker.txt"_str, R"test(package working directory marker
 )test"_str },
-        { "test-pass/src/main.cpp"_str, R"test(#include <cstdio>
-#include <cstring>
+        { "test-pass/src/main.cpp"_str, R"test(#include <stdio.h>
+#include <string.h>
 
 import fixture.test.lib;
 
 int main(int argc, char** argv) {
-    std::puts("fixture pass executed");
+    puts("fixture pass executed");
     if (fixture::test::answer() != 42) return 1;
-    if (argc != 2 || std::strcmp(argv[1], "expected-argument") != 0) return 2;
-    auto* marker = std::fopen("marker.txt", "r");
+    if (argc != 2 || strcmp(argv[1], "expected-argument") != 0) return 2;
+    auto* marker = fopen("marker.txt", "r");
     if (marker == nullptr) return 3;
-    std::fclose(marker);
+    fclose(marker);
     return 0;
 }
 )test"_str },
@@ -180,12 +180,12 @@ sources = ["src/main.cpp"]
 [dependencies.fixture-test-lib]
 path = "../test-lib"
 )test"_str },
-        { "test-fail/src/main.cpp"_str, R"test(#include <cstdio>
+        { "test-fail/src/main.cpp"_str, R"test(#include <stdio.h>
 
 import fixture.test.lib;
 
 int main() {
-    std::puts("fixture fail executed");
+    puts("fixture fail executed");
     return fixture::test::answer() == 42 ? 7 : 0;
 }
 )test"_str },
@@ -198,10 +198,10 @@ link-stdlib = false
 name = "fixture-test-signal"
 sources = ["src/main.cpp"]
 )test"_str },
-        { "test-signal/src/main.cpp"_str, R"test(#include <csignal>
+        { "test-signal/src/main.cpp"_str, R"test(#include <signal.h>
 
 int main() {
-    std::raise(SIGTERM);
+    raise(SIGTERM);
     return 0;
 }
 )test"_str },

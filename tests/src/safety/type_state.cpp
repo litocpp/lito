@@ -1,22 +1,16 @@
-#!/usr/bin/env bash
-set -euo pipefail
+#include <rstd/test/gtest.hpp>
 
-lito_cli=${1:?usage: safety-type-state.sh /path/to/lito [path/to/rstd]}
-case "$lito_cli" in
-  /*) ;;
-  *) lito_cli="$PWD/$lito_cli" ;;
-esac
-workspace=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)
-rstd_dir=${2:-"$workspace/rstd"}
-scratch=${TMPDIR:-"$workspace/tmp"}
-mkdir -p "$scratch"
-test_root=$(mktemp -d "$scratch/lito-safety-type-state.XXXXXX")
-trap 'rm -rf -- "$test_root"' EXIT
-rstd_alloc=$(python3 -c 'import os, sys; print(os.path.relpath(sys.argv[1], sys.argv[2]))' \
-  "$rstd_dir/src/alloc" "$test_root")
+import rstd;
+import lito.test.support.safety;
+import lito.test.support.project;
 
-cat >"$test_root/lito.toml" <<TOML
-[package]
+using namespace rstd::prelude;
+using namespace rstd::literals;
+using lito_test::ProjectFile;
+using lito_test::SafetyBuild;
+
+TEST_F(SafetyBuild, ChecksUnionAndVariantTypeState) {
+    auto manifest = rstd_manifest(R"toml([package]
 name = "type-state-probe"
 version = "0.1.0"
 standard = "c++23"
@@ -28,17 +22,18 @@ archive = "type-state-probe"
 sources = ["lib.cppm", "probe.cpp"]
 
 [dependencies.rstd-alloc]
-path = "$rstd_alloc"
+path = '@RSTD_SOURCE@/src/alloc'
 
 [profile.ci]
 inherits = "debug"
 safety = true
 exceptions = true
-TOML
-
-printf '%s\n' 'export module type.state.probe;' >"$test_root/lib.cppm"
-cat >"$test_root/probe.cpp" <<'CPP'
-#include <variant>
+)toml"_str);
+    if (manifest.is_none()) GTEST_SKIP() << "rstd sources are unavailable (LITO_TEST_RSTD_SOURCE)";
+    const ProjectFile files[] = {
+        { "lib.cppm"_str, "export module type.state.probe;\n"_str },
+        { "lito.toml"_str, manifest->as_str() },
+        { "probe.cpp"_str, R"cpp(#include <variant>
 import rstd.alloc;
 import rstd.core;
 using namespace rstd::prelude;
@@ -125,20 +120,11 @@ int independent_effect() {
     state.bytes.push(u8(2));
     return view[usize(0)].to_primitive();
 }
-CPP
-
-build() {
-  "$lito_cli" -C "$test_root" --no-config build --offline --profile ci \
-    --build-dir "$test_root/build" --no-timing -j 8 >"$test_root/build.log" 2>&1
-}
-
-if ! build; then
-  cat "$test_root/build.log"
-  exit 1
-fi
-
-cat >>"$test_root/probe.cpp" <<'CPP'
-
+)cpp"_str },
+    };
+    ASSERT_TRUE(project(files));
+    ASSERT_TRUE(passes());
+    ASSERT_TRUE(append_probe(R"cpp(
 float inactive_union() {
     Payload payload{.left = {1, 2}};
     return payload.right.ratio; // expect: safety: access to a possibly inactive payload
@@ -200,18 +186,6 @@ int shared_growth() {
     vector.reserve(usize(4096)); // expect: safety: access conflicts with a live borrow
     return view[usize(0)].to_primitive(); // expect: safety: use of a potentially invalidated borrow
 }
-CPP
-
-if build; then
-  cat "$test_root/build.log"
-  exit 1
-fi
-
-awk -F '// expect: ' 'NF > 1 { print NR, $2 }' "$test_root/probe.cpp" >"$test_root/expected"
-sed -nE 's/^.*\/probe\.cpp:([0-9]+):[0-9]+: error: (.*)$/\1 \2/p' "$test_root/build.log" |
-  sort -n >"$test_root/diagnostics"
-if ! diff -u "$test_root/expected" "$test_root/diagnostics"; then
-  cat "$test_root/build.log"
-  exit 1
-fi
-printf '%s\n' 'safety type-state CLI checks passed'
+)cpp"_str));
+    ASSERT_TRUE(diagnoses());
+}

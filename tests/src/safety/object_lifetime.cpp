@@ -1,21 +1,16 @@
-#!/usr/bin/env bash
-set -euo pipefail
+#include <rstd/test/gtest.hpp>
 
-lito_cli=${1:?usage: safety-object-lifetime.sh /path/to/lito [rstd source]}
-case "$lito_cli" in
-  /*) ;;
-  *) lito_cli="$PWD/$lito_cli" ;;
-esac
-workspace=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)
-rstd_source=$(cd "${2:-"$workspace/rstd"}" && pwd)
-test_parent=${TMPDIR:-"$workspace/tmp"}
-mkdir -p "$test_parent"
-test_root=$(mktemp -d "$test_parent/lito-safety-object-lifetime.XXXXXX")
-trap 'rm -rf -- "$test_root"' EXIT
-ln -s "$rstd_source" "$test_root/rstd"
+import rstd;
+import lito.test.support.safety;
+import lito.test.support.project;
 
-cat >"$test_root/lito.toml" <<'TOML'
-[package]
+using namespace rstd::prelude;
+using namespace rstd::literals;
+using lito_test::ProjectFile;
+using lito_test::SafetyBuild;
+
+TEST_F(SafetyBuild, ChecksObjectLifetimeAndStorageReuse) {
+    auto manifest = rstd_manifest(R"toml([package]
 name = "safety-object-lifetime"
 version = "0.1.0"
 standard = "c++23"
@@ -25,19 +20,20 @@ module = "lifetime.probe"
 archive = "lifetime"
 sources = ["lib.cppm", "probe.cpp"]
 [dependencies.rstd-core]
-path = "rstd/src/core"
+path = '@RSTD_SOURCE@/src/core'
 [profile.ci]
 inherits = "debug"
 safety = true
 exceptions = true
-TOML
-printf '%s\n' 'export module lifetime.probe;' >"$test_root/lib.cppm"
-cat >"$test_root/probe.cpp" <<'CPP'
-#include <bit>
-#include <cstddef>
-#include <cstring>
+)toml"_str);
+    if (manifest.is_none()) GTEST_SKIP() << "rstd sources are unavailable (LITO_TEST_RSTD_SOURCE)";
+    const ProjectFile files[] = {
+        { "lib.cppm"_str, "export module lifetime.probe;\n"_str },
+        { "lito.toml"_str, manifest->as_str() },
+        { "probe.cpp"_str, R"cpp(#include <bit>
 #include <memory>
 #include <new>
+#include <string.h>
 
 import rstd.core;
 
@@ -58,21 +54,21 @@ struct Throws {
 };
 
 int rebuild() {
-    alignas(Payload) std::byte storage[sizeof(Payload)] {};
+    alignas(Payload) rstd::byte storage[sizeof(Payload)] {};
     [[unsafe]] {
         auto* old = new (storage) Payload(1);
-        std::destroy_at(old);
-        auto* fresh = std::construct_at(old, 2);
-        return std::launder(old)->value + fresh->value;
+        rstd::destroy_at(old);
+        auto* fresh = rstd::construct_at(old, 2);
+        return rstd::launder(old)->value + fresh->value;
     }
 }
 
 int disjoint_payloads() {
-    alignas(Payload) std::byte storage[2 * sizeof(Payload)] {};
+    alignas(Payload) rstd::byte storage[2 * sizeof(Payload)] {};
     [[unsafe]] {
         auto* first = new (storage) Payload(1);
         auto* second = new (storage + sizeof(Payload)) Payload(2);
-        std::destroy_at(first);
+        rstd::destroy_at(first);
         return second->value;
     }
 }
@@ -81,7 +77,7 @@ int copied_bytes() {
     alignas(int) unsigned char storage[sizeof(int)];
     int source = 3;
     [[unsafe]] {
-        std::memcpy(storage, &source, sizeof(source));
+        ::memcpy(storage, &source, sizeof(source));
         return *reinterpret_cast<int*>(storage);
     }
 }
@@ -97,7 +93,7 @@ int implicit_scalar() {
 
 #if defined(__cpp_lib_start_lifetime_as)
 unsigned start_lifetime() {
-    alignas(unsigned) std::byte storage[sizeof(unsigned)] {};
+    alignas(unsigned) rstd::byte storage[sizeof(unsigned)] {};
     [[unsafe]] {
         return *std::start_lifetime_as<unsigned>(storage);
     }
@@ -130,21 +126,13 @@ int extended_temporary() {
     const auto& value = Payload(9);
     return value.value;
 }
-CPP
-
-build() {
-  "$lito_cli" -C "$test_root" --no-config build --offline --profile ci \
-    --build-dir "$test_root/build" --no-timing -j 8 >"$test_root/build.log" 2>&1
-}
-if ! build; then
-  cat "$test_root/build.log"
-  exit 1
-fi
-
-cat >>"$test_root/probe.cpp" <<'CPP'
-
+)cpp"_str },
+    };
+    ASSERT_TRUE(project(files));
+    ASSERT_TRUE(passes());
+    ASSERT_TRUE(append_probe(R"cpp(
 int unconstructed() {
-    alignas(Payload) std::byte storage[sizeof(Payload)] {};
+    alignas(Payload) rstd::byte storage[sizeof(Payload)] {};
     [[unsafe]] {
         auto* pointer = reinterpret_cast<Payload*>(storage);
         return pointer->value; // expect: safety: access outside the lifetime of an object
@@ -152,7 +140,7 @@ int unconstructed() {
 }
 
 int bad_alignment() {
-    alignas(Payload) std::byte storage[sizeof(Payload) + 1] {};
+    alignas(Payload) rstd::byte storage[sizeof(Payload) + 1] {};
     [[unsafe]] {
         new (storage + 1) Payload(2); // expect: safety: storage does not fit the object
     }
@@ -162,13 +150,13 @@ int bad_alignment() {
 int invalid_launder() {
     int value = 0;
     [[unsafe]] {
-        std::launder(reinterpret_cast<float*>(&value)); // expect: safety: launder requires a live object of the requested type
+        static_cast<void>(rstd::launder(reinterpret_cast<float*>(&value))); // expect: safety: launder requires a live object of the requested type
     }
     return 0;
 }
 
 int read_bits_without_source() {
-    alignas(int) std::byte storage[sizeof(int)];
+    alignas(int) rstd::byte storage[sizeof(int)];
     [[unsafe]] {
         return std::bit_cast<unsigned>(*reinterpret_cast<int*>(storage)); // expect: safety: access outside the lifetime of an object
     }
@@ -213,7 +201,7 @@ int write_failed() {
 }
 
 int placement_failed() {
-    alignas(Throws) std::byte storage[sizeof(Throws)] {};
+    alignas(Throws) rstd::byte storage[sizeof(Throws)] {};
     Throws source(-1);
     try {
         [[unsafe]] { new (storage) Throws(static_cast<Throws&&>(source)); }
@@ -224,16 +212,6 @@ int placement_failed() {
     }
     return 0;
 }
-CPP
-if build; then
-  cat "$test_root/build.log"
-  exit 1
-fi
-awk -F '// expect: ' 'NF > 1 { print NR, $2 }' "$test_root/probe.cpp" >"$test_root/expected"
-sed -nE 's/^.*\/probe\.cpp:([0-9]+):[0-9]+: error: (.*)$/\1 \2/p' "$test_root/build.log" |
-  sort -n >"$test_root/actual"
-if ! diff -u "$test_root/expected" "$test_root/actual"; then
-  cat "$test_root/build.log"
-  exit 1
-fi
-printf '%s\n' 'safety object lifetime CLI checks passed'
+)cpp"_str));
+    ASSERT_TRUE(diagnoses());
+}

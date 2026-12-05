@@ -1,5 +1,4 @@
 #include <rstd/test/gtest.hpp>
-#include <atomic>
 
 import rstd;
 import rstd.test;
@@ -7,10 +6,11 @@ import lito.driver;
 
 using namespace rstd::prelude;
 using namespace rstd::literals;
+using rstd::sync::atomic::Atomic;
 
 namespace
 {
-auto wait_for_flag(const std::atomic<bool>& flag) -> bool {
+auto wait_for_flag(const Atomic<bool>& flag) -> bool {
     auto started = rstd::time::Instant::now();
     while (! flag.load()) {
         if (started.elapsed() >= rstd::time::Duration::from_secs(u64(2))) return false;
@@ -32,13 +32,13 @@ struct Decision {
 TEST(CompileCacheCheck, BoundsTasksAndReceivesOutOfOrder) {
     auto units = Vec<usize>::make();
     for (usize i {}; i < usize(4); ++i) units.emplace_back(i);
-    std::atomic<bool> first_entered { false };
-    std::atomic<bool> release { false };
-    auto              caller           = rstd::thread::current().id();
-    auto              notified         = usize {};
-    bool              coordinator_only = true;
-    bool              second_first     = false;
-    auto              result           = lito::check_compile_cache_tasks<Decision>(
+    Atomic<bool> first_entered { false };
+    Atomic<bool> release { false };
+    auto         caller           = rstd::thread::current().id();
+    auto         notified         = usize {};
+    bool         coordinator_only = true;
+    bool         second_first     = false;
+    auto         result           = lito::check_compile_cache_tasks<Decision>(
         units.as_slice(),
         units.len(),
         usize(2),
@@ -76,10 +76,10 @@ TEST(CompileCacheCheck, BoundsTasksAndReceivesOutOfOrder) {
 TEST(CompileCacheCheck, DrainsFailuresAndSelectsLowestUnit) {
     auto units = Vec<usize>::make();
     for (usize i {}; i < usize(3); ++i) units.emplace_back(i);
-    std::atomic<bool> release { false };
-    std::atomic<int>  finished { 0 };
-    auto              notifications = usize {};
-    auto              result        = lito::check_compile_cache_tasks<Decision>(
+    Atomic<bool>  release { false };
+    Atomic<usize> finished {};
+    auto          notifications = usize {};
+    auto          result        = lito::check_compile_cache_tasks<Decision>(
         units.as_slice(),
         units.len(),
         usize(2),
@@ -87,7 +87,7 @@ TEST(CompileCacheCheck, DrainsFailuresAndSelectsLowestUnit) {
         [&](usize unit) -> lito::BuildResult<Decision> {
             if (unit == usize {} && ! wait_for_flag(release))
                 return Err(lito::BuildError::Message("gate timed out"_Str));
-            finished.fetch_add(1);
+            finished.fetch_add(usize(1));
             return Err(lito::BuildError::Message(rstd::format("failure {}", unit)));
         },
         [&](usize completed, bool done, bool failed, rstd::time::Duration, Option<usize>) {
@@ -96,7 +96,7 @@ TEST(CompileCacheCheck, DrainsFailuresAndSelectsLowestUnit) {
         });
     ASSERT_TRUE(result.is_err());
     EXPECT_TRUE(rstd::format("{}", result.unwrap_err()).as_str().contains("failure 0"_str));
-    EXPECT_EQ(finished.load(), 2);
+    EXPECT_EQ(finished.load(), usize(2));
     EXPECT_EQ(notifications, usize(2));
 }
 

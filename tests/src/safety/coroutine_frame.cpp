@@ -1,21 +1,16 @@
-#!/usr/bin/env bash
-set -euo pipefail
+#include <rstd/test/gtest.hpp>
 
-lito_cli=${1:?usage: safety-coroutine-frame.sh /path/to/lito [rstd source]}
-case "$lito_cli" in
-  /*) ;;
-  *) lito_cli="$PWD/$lito_cli" ;;
-esac
-workspace=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)
-rstd_source=$(cd "${2:-"$workspace/rstd"}" && pwd)
-test_parent=${TMPDIR:-"$workspace/tmp"}
-mkdir -p "$test_parent"
-test_root=$(mktemp -d "$test_parent/lito-safety-coroutine-frame.XXXXXX")
-trap 'rm -rf -- "$test_root"' EXIT
-ln -s "$rstd_source" "$test_root/rstd"
+import rstd;
+import lito.test.support.safety;
+import lito.test.support.project;
 
-cat >"$test_root/lito.toml" <<'TOML'
-[package]
+using namespace rstd::prelude;
+using namespace rstd::literals;
+using lito_test::ProjectFile;
+using lito_test::SafetyBuild;
+
+TEST_F(SafetyBuild, TracksCoroutineFrameAndCaptureLifetimes) {
+    auto manifest = rstd_manifest(R"toml([package]
 name = "safety-coroutine-frame"
 version = "0.1.0"
 standard = "c++23"
@@ -30,34 +25,14 @@ sources = ["lib.cppm", "producer.cpp", "probe.cpp"]
 name = "safety-coroutine-runtime"
 sources = ["runtime.cpp"]
 [dependencies.rstd-std]
-path = "rstd/src/std"
+path = '@RSTD_SOURCE@/src/std'
 [profile.ci]
 inherits = "debug"
 safety = true
 exceptions = true
-TOML
-
-cat >"$test_root/lib.cppm" <<'CPP'
-export module safety.coroutines;
-import rstd;
-
-export auto read_external(const int& source) -> rstd::async::coro<int>;
-
-export struct ValueSource {
-    int value;
-    auto into_task() && -> rstd::async::coro<int>;
-};
-
-export struct CapturedReceiver {
-    int value;
-    auto into_task() && -> rstd::async::coro<int>;
-    auto forward() const -> rstd::async::coro<int>;
-    auto forward_twice() const -> rstd::async::CoroFuture<int>;
-};
-CPP
-
-cat >"$test_root/producer.cpp" <<'CPP'
-module safety.coroutines;
+)toml"_str);
+    if (manifest.is_none()) GTEST_SKIP() << "rstd sources are unavailable (LITO_TEST_RSTD_SOURCE)";
+    constexpr auto    producer = R"cpp(module safety.coroutines;
 import rstd;
 
 auto read_external(const int& source) -> rstd::async::coro<int> {
@@ -91,10 +66,28 @@ auto CapturedReceiver::forward_twice() const -> rstd::async::CoroFuture<int> {
     auto task = pass_task(forward());
     return rstd::async::into_future(rstd::move(task));
 }
-CPP
-
-cat >"$test_root/runtime.cpp" <<'CPP'
+)cpp"_str;
+    const ProjectFile files[]  = {
+        { "lito.toml"_str, manifest->as_str() },
+        { "lib.cppm"_str, R"cpp(export module safety.coroutines;
 import rstd;
+
+export auto read_external(const int& source) -> rstd::async::coro<int>;
+
+export struct ValueSource {
+    int value;
+    auto into_task() && -> rstd::async::coro<int>;
+};
+
+export struct CapturedReceiver {
+    int value;
+    auto into_task() && -> rstd::async::coro<int>;
+    auto forward() const -> rstd::async::coro<int>;
+    auto forward_twice() const -> rstd::async::CoroFuture<int>;
+};
+)cpp"_str },
+        { "producer.cpp"_str, producer },
+        { "runtime.cpp"_str, R"cpp(import rstd;
 
 using namespace rstd;
 
@@ -204,10 +197,8 @@ int main() {
     auto result = runtime.block_on(rstd::move(joined));
     if (! result.is_err() || ! result.unwrap_err().is_aborted() || local_drops != 4) return 9;
 }
-CPP
-
-cat >"$test_root/probe.cpp" <<'CPP'
-import rstd;
+)cpp"_str },
+        { "probe.cpp"_str, R"cpp(import rstd;
 import safety.coroutines;
 
 struct [[safety::borrowed]] FrameView {
@@ -329,32 +320,17 @@ int building_frame_does_not_invalidate() {
     auto pending = change_after_suspension(cell);
     return old.read();
 }
-CPP
-
-build() {
-  "$lito_cli" -C "$test_root" --no-config build --offline --profile ci \
-    --build-dir "$test_root/build" --no-timing -j 8 >"$test_root/build.log" 2>&1
-}
-if ! build; then
-  cat "$test_root/build.log"
-  exit 1
-fi
-if ! "$lito_cli" -C "$test_root" --no-config test --offline --profile ci \
-    --build-dir "$test_root/build" --no-timing -j 8 >"$test_root/runtime.log" 2>&1; then
-  cat "$test_root/runtime.log"
-  exit 1
-fi
-
-sed 's/return capture_value(value); \/\/ forward target/return read_external(value);/' \
-  "$test_root/producer.cpp" >"$test_root/producer.updated"
-mv "$test_root/producer.updated" "$test_root/producer.cpp"
-if build || ! rg -q 'error: safety: coroutine can outlive a captured local borrow' "$test_root/build.log"; then
-  cat "$test_root/build.log"
-  exit 1
-fi
-
-cat >>"$test_root/probe.cpp" <<'CPP'
-
+)cpp"_str },
+    };
+    ASSERT_TRUE(project(files));
+    ASSERT_TRUE(passes());
+    ASSERT_TRUE(runs_test());
+    auto updated = lito_test::replace_text(producer,
+                                           "return capture_value(value); // forward target"_str,
+                                           "return read_external(value);"_str);
+    ASSERT_TRUE(write_project("producer.cpp"_str, updated.as_str()));
+    ASSERT_TRUE(diagnoses());
+    ASSERT_TRUE(append_probe(R"cpp(
 void resume_destroyed() {
     auto typed = raw_task().handle;
     std::coroutine_handle<> erased = typed;
@@ -474,17 +450,6 @@ void take_frame_twice() {
     auto first = task.into_future();
     auto second = task.into_future(); // expect: safety: use of a moved owner
 }
-CPP
-
-if build; then
-  cat "$test_root/build.log"
-  exit 1
-fi
-awk -F '// expect: ' 'NF > 1 { print NR, $2 }' "$test_root/probe.cpp" >"$test_root/expected"
-sed -nE 's/^.*\/probe\.cpp:([0-9]+):[0-9]+: error: (.*)$/\1 \2/p' "$test_root/build.log" |
-  sort -n | uniq >"$test_root/actual"
-if ! diff -u "$test_root/expected" "$test_root/actual"; then
-  cat "$test_root/build.log"
-  exit 1
-fi
-printf '%s\n' 'safety coroutine frame CLI checks passed'
+)cpp"_str));
+    ASSERT_TRUE(diagnoses());
+}

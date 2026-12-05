@@ -66,9 +66,10 @@ auto lifetime_call(const clang::FunctionDecl* function) -> LifetimeCall {
          name == "memmove"))
         return LifetimeCall::CopyBytes;
     if (! function->isInStdNamespace()) {
-        const auto* names = llvm::dyn_cast<clang::NamespaceDecl>(function->getDeclContext());
+        const auto* names =
+            llvm::dyn_cast<clang::NamespaceDecl>(function->getNonTransparentDeclContext());
         if (names == nullptr || names->getName() != "rstd" ||
-            ! names->getDeclContext()->isTranslationUnit())
+            ! names->getNonTransparentDeclContext()->isTranslationUnit())
             return LifetimeCall::None;
     }
     if (name == "addressof") return LifetimeCall::Address;
