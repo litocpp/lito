@@ -6,9 +6,12 @@ import lito.core;
 import lito.cpp;
 import :build.artifact;
 import lito.toolchain.common;
+import lito.toolchain;
 import :build.layout;
 import :cache.hash;
 import :cache.common;
+import :cache.global;
+import :cache.scan;
 
 using namespace rstd::prelude;
 using namespace rstd::literals;
@@ -49,12 +52,14 @@ struct CompileCacheReceipt {
     String                           source_path;
     String                           source_origin;
     String                           target;
+    String                           package;
 
     auto retained_bytes() const noexcept -> usize {
         auto result = artifact.capacity() + command.capacity() + context.capacity() +
                       direct_modules.capacity() * usize(sizeof(CacheModuleReceipt)) +
                       environment.capacity() + scan_receipt.capacity() + source.capacity() +
-                      source_path.capacity() + source_origin.capacity() + target.capacity();
+                      source_path.capacity() + source_origin.capacity() + target.capacity() +
+                      package.capacity();
         for (const auto& module : direct_modules) {
             result += module.artifact.capacity() + module.logical_name.capacity();
         }
@@ -176,6 +181,13 @@ public:
     }
 };
 
+struct SharedCompileRequest {
+    String scan_receipt;
+    String package;
+    String source_origin;
+    String target;
+};
+
 struct CurrentCompileRecord {
     bool                           current {};
     Option<CachedArtifactIdentity> object;
@@ -185,6 +197,40 @@ class CompileCacheSession {
     String  environment_;
     PathBuf owner_root_;
     bool    force_refresh_ { false };
+
+    struct SharedState {
+        using Digest = rstd::sync::Arc<rstd::sync::OnceLock<Option<String>>>;
+
+        GlobalCompileCache                                            cache;
+        ScanCacheSession                                              scans;
+        String                                                        toolchain;
+        rstd::sync::Mutex<rstd::collections::HashMap<String, Digest>> digests;
+
+        SharedState(PathBuf directory, ScanCacheSession scans, String toolchain)
+            : cache(rstd::move(directory)),
+              scans(rstd::move(scans)),
+              toolchain(rstd::move(toolchain)),
+              digests(rstd::collections::HashMap<String, Digest>::make()) {}
+    };
+
+    Option<rstd::sync::Arc<SharedState>> shared_;
+
+    auto shared_digest(ref<rstd::path::Path> path) const -> CacheResult<String>;
+
+    auto shared_key(const SharedCompileRequest& request, const CompileInvocation& invocation) const
+        -> CacheResult<String>;
+
+    auto restore_shared(ref<str> key, const CompileInvocation& invocation) const -> bool;
+
+    static auto open_compile_depfile(const CompileInvocation& invocation) -> Option<PathBuf>;
+
+    static auto depfile_matches(const CompileScanEvidence& evidence,
+                                const CompileInvocation&   invocation,
+                                ref<rstd::path::Path>      depfile) -> bool;
+
+    auto publish_shared(ref<str>                    key,
+                        const SharedCompileRequest& request,
+                        const CompileInvocation&    invocation) const -> bool;
 
     auto record_current(const cpp::PreparedUnit&   unit,
                         const CompileCacheReceipt& receipt,
@@ -262,9 +308,36 @@ public:
         return session;
     }
 
+    void enable_shared(PathBuf                 directory,
+                       const ScanCacheSession& scans,
+                       const CompilerIdentity& compiler) {
+        shared_ = Some(rstd::sync::Arc<SharedState>::make(
+            rstd::move(directory),
+            scans.clone(),
+            rstd::format("{} [{}]", compiler.version.as_str(), compiler.target.as_str())));
+    }
+
+    auto shared_request(const CacheDecision&     decision,
+                        const CompileInvocation& invocation,
+                        bool compile_test) const -> Option<SharedCompileRequest> {
+        if (shared_.is_none() || compile_test || ! invocation.supports_shared_cache) return None();
+        return Some(SharedCompileRequest {
+            .scan_receipt  = decision.receipt_.scan_receipt.clone(),
+            .package       = decision.receipt_.package.clone(),
+            .source_origin = decision.receipt_.source_origin.clone(),
+            .target        = decision.receipt_.target.clone(),
+        });
+    }
+
+    auto execute(const ClangCompileExecutor&         compiler,
+                 CompileInvocation                   invocation,
+                 const Option<SharedCompileRequest>& request) const
+        -> ToolchainResult<CompileCommandResult>;
+
     auto output_root() const -> ref<rstd::path::Path> { return owner_root_.as_path(); }
 
     auto evaluate(ref<str>                                  target,
+                  ref<str>                                  package,
                   const cpp::PreparedUnit&                  unit,
                   ref<str>                                  scan_receipt,
                   const CompileInvocation&                  invocation,
@@ -342,6 +415,7 @@ public:
             .source_path    = rstd::move(source).unwrap(),
             .source_origin  = unit.unit.source_origin_identity.clone(),
             .target         = String::make(target),
+            .package        = String::make(package),
         };
 
         auto previous_outputs = read_receipt_output_paths(unit.unit.cache_record.as_path());

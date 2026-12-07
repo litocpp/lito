@@ -149,7 +149,8 @@ auto prepare_resolved_build_project(ResolvedProjectSession                   ses
                                     usize                                            jobs,
                                     const Option<BuildEventSink>&       observer       = None(),
                                     const Option<BuildSetupReportSink>& setup_reporter = None(),
-                                    const Option<PathBuf>& cmake_find_install_prefix   = None())
+                                    const Option<PathBuf>& cmake_find_install_prefix   = None(),
+                                    const BuildOutputLock* inherited_output_lock       = nullptr)
     -> ProjectResult<PreparedBuildProject>;
 
 auto resolve_inspection_project(const lito::package::PackageSelection&   selection,
@@ -202,7 +203,8 @@ auto prepare_build_project(
     Option<lito::workspace::WorkspaceCatalog> catalog        = None(),
     const Option<BuildSetupReportSink>&       setup_reporter = None(),
     const lito::config::LitoBootstrapConfig*  registries     = nullptr,
-    Option<ResolvedBuildProject> resolved = None()) -> ProjectResult<PreparedBuildProject>;
+    Option<ResolvedBuildProject>              resolved       = None(),
+    const BuildOutputLock* inherited_output_lock = nullptr) -> ProjectResult<PreparedBuildProject>;
 
 auto update_project_dependencies(
     ref<rstd::path::Path>                              root,

@@ -823,7 +823,8 @@ auto resolve_project_metadata(ResolvedProjectSession                           s
                               usize                                            jobs,
                               const Option<BuildEventSink>&                    observer = None(),
                               const Option<BuildSetupReportSink>& setup_reporter        = None(),
-                              const Option<PathBuf>& cmake_find_install_prefix          = None())
+                              const Option<PathBuf>& cmake_find_install_prefix          = None(),
+                              const BuildOutputLock* inherited_output_lock              = nullptr)
     -> ProjectResult<ResolvedProjectMetadata> {
     rstd_try(prepare_project_profile(session, configuration, profile));
     auto external_sources       = rstd::move(session.project.external_sources);
@@ -900,7 +901,8 @@ auto resolve_project_metadata(ResolvedProjectSession                           s
     auto layout = BuildLayout::create(project.graph.root_directory.as_path(),
                                       requested_output,
                                       resolved_profile.name.as_str(),
-                                      session.platform.output_key.as_str());
+                                      session.platform.output_key.as_str(),
+                                      inherited_output_lock);
     if (layout.is_err()) {
         return Err(rstd::into<ProjectError>(rstd::move(layout).unwrap_err()));
     }
@@ -1036,7 +1038,8 @@ auto prepare_resolved_build_project(ResolvedProjectSession                   ses
                                     usize                                            jobs,
                                     const Option<BuildEventSink>&                    observer,
                                     const Option<BuildSetupReportSink>&              setup_reporter,
-                                    const Option<PathBuf>& cmake_find_install_prefix)
+                                    const Option<PathBuf>& cmake_find_install_prefix,
+                                    const BuildOutputLock* inherited_output_lock)
     -> ProjectResult<PreparedBuildProject> {
     auto host_placements       = rstd::move(session.host_placements);
     auto documentation_targets = Vec<lito::package::PackageTargetId>::make();
@@ -1056,7 +1059,8 @@ auto prepare_resolved_build_project(ResolvedProjectSession                   ses
                                              jobs,
                                              observer,
                                              setup_reporter,
-                                             cmake_find_install_prefix);
+                                             cmake_find_install_prefix,
+                                             inherited_output_lock);
     if (metadata.is_err()) return Err(rstd::move(metadata).unwrap_err());
     auto resolved                    = rstd::move(metadata).unwrap();
     auto aggregate_requests          = rstd_try(proc_macro_aggregate_requests(resolved.metadata));
@@ -1096,7 +1100,9 @@ auto prepare_resolved_build_project(ResolvedProjectSession                   ses
                                                           environment,
                                                           jobs,
                                                           observer,
-                                                          None());
+                                                          None(),
+                                                          None(),
+                                                          resolved.layout.output_lock());
         if (prepared.is_err()) return Err(rstd::move(prepared).unwrap_err());
         prepared->proc_macro_aggregates = rstd::move(isolated_aggregate_requests);
         prepared_host = Some(Box<PreparedBuildProject>::make(rstd::move(prepared).unwrap()));
@@ -1512,7 +1518,8 @@ auto prepare_build_project(const lito::package::PackageSelection&           sele
                            Option<lito::workspace::WorkspaceCatalog>        catalog,
                            const Option<BuildSetupReportSink>&              setup_reporter,
                            const lito::config::LitoBootstrapConfig*         registries,
-                           Option<ResolvedBuildProject>                     resolved)
+                           Option<ResolvedBuildProject>                     resolved,
+                           const BuildOutputLock*                           inherited_output_lock)
     -> ProjectResult<PreparedBuildProject> {
     auto project  = resolved.is_some() ? rstd::move(resolved).unwrap()
                                        : rstd_try(resolve_build_project(selection,
@@ -1543,7 +1550,9 @@ auto prepare_build_project(const lito::package::PackageSelection&           sele
                                                    environment,
                                                    jobs,
                                                    observer,
-                                                   setup_reporter);
+                                                   setup_reporter,
+                                                   None(),
+                                                   inherited_output_lock);
     if (prepared.is_err()) return Err(rstd::move(prepared).unwrap_err());
     prepared->target_runtimes = rstd::move(project.target_runtimes);
     prepared->target_stripper = rstd::move(project.target_stripper);

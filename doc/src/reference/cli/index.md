@@ -34,6 +34,7 @@ persisted local config directly.
   package name defaults to the directory name.
 - `add PACKAGE[@REQUIREMENT] [--registry NAME]` adds a Registry dependency to `lito.toml`.
 - [`build`, `run --example`, `install`, and `pack --recipe`](build-and-install.md)
+- [`clean` and `cache prune`](build-and-install.md#build-cache)
 - [`test` and `bench`](test-and-bench.md)
 - [`doc`, `lint`, `scan`, and `format`](doc-scan-and-format.md)
 - [`update`, `lock`, and `config`](update-lock-and-config.md)

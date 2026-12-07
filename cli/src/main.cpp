@@ -853,6 +853,44 @@ extern "C++" int main() {
         }
         return 0;
     }
+    if (invocation.command.is_CachePrune()) {
+        auto options = rstd::move(invocation.command).as_CachePrune().options;
+        auto global  = lito::config::load_registry_bootstrap_config();
+        if (global.is_err()) {
+            report_error(rstd::move(global).unwrap_err());
+            return 1;
+        }
+        const auto& config  = global->build_cache();
+        auto&       request = options.request;
+        if (! options.all && request.package.is_none() && request.source_origin.is_none() &&
+            request.target.is_none() && request.toolchain.is_none() &&
+            request.older_than_seconds.is_none() && request.max_size_bytes.is_none()) {
+            if (config.max_size_bytes.is_none()) {
+                rstd::io::eprintln("lito: cache prune requires a filter, --max-size, or --all");
+                return 1;
+            }
+            request.max_size_bytes = config.max_size_bytes;
+        }
+        auto directory = config.resolve_directory();
+        if (directory.is_err()) {
+            report_error(rstd::move(directory).unwrap_err());
+            return 1;
+        }
+        auto cache   = lito::GlobalCompileCache(rstd::move(directory).unwrap());
+        auto removed = cache.prune(request);
+        if (removed.is_err()) {
+            report_error(rstd::move(removed).unwrap_err());
+            return 1;
+        }
+        rstd::io::println("{} {} build cache entries ({} bytes)",
+                          request.dry_run ? "would remove"_str : "removed"_str,
+                          removed->entries,
+                          removed->bytes);
+        if (removed->busy != u64 {}) {
+            rstd::io::println("skipped {} busy build cache entries", removed->busy);
+        }
+        return 0;
+    }
     if (invocation.command.is_Sdk()) {
         auto       sdk_command = rstd::move(invocation.command).as_Sdk().command;
         const auto android     = sdk_command.is_AndroidNdk();

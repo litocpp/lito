@@ -369,6 +369,9 @@ struct CompileExecutionStatistics {
     usize                       documentation_units {};
     usize                       documentation_retained_bytes {};
     usize                       cache_evaluations {};
+    usize                       shared_cache_checks {};
+    usize                       shared_cache_hits {};
+    usize                       shared_cache_publications {};
     usize                       cache_retained_bytes_peak {};
     rstd::time::Duration        ready_wait;
     rstd::time::Duration        completion_wait;
@@ -383,7 +386,10 @@ struct CompileExecutionStatistics {
         failed += other.failed;
         blocked += other.blocked;
         cache_evaluations = cache_check.evaluations;
-        auto peak         = [](usize& value, usize candidate) {
+        shared_cache_checks += other.shared_cache_checks;
+        shared_cache_hits += other.shared_cache_hits;
+        shared_cache_publications += other.shared_cache_publications;
+        auto peak = [](usize& value, usize candidate) {
             if (candidate > value) value = candidate;
         };
         peak(jobs, other.jobs);

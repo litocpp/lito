@@ -1185,6 +1185,7 @@ auto ClangToolchain::attach_compile_plugin(CompileInvocation&                 in
     -> ToolchainResult<empty> {
     rstd_try(append_plugin_arguments(invocation.arguments, usage));
     invocation.identity_inputs.push(usage.identity.clone());
+    invocation.shared_cache_inputs.push(usage.plugin.clone());
     return Ok(empty {});
 }
 
@@ -1328,6 +1329,9 @@ auto ClangToolchain::prepare_compile(const cpp::PreparedUnit&                  p
             .identity_working_directory = rstd::move(identity).unwrap(),
             .staged_object              = rstd::move(staged_object).unwrap(),
             .final_object               = Some(prepared.unit.object.clone()),
+            .supports_shared_cache =
+                prepared.unit.source_overlay.is_none() &&
+                prepared.unit.context->language.as_C().options.vendor.is_empty(),
         });
     }
     if (! scan_result.language.is_Cpp() || ! prepared.unit.language.is_Cpp()) {
@@ -1426,6 +1430,9 @@ auto ClangToolchain::prepare_compile(const cpp::PreparedUnit&                  p
 
     auto identity = invocation_working_directory(prepared.working_directory.as_path());
     if (identity.is_err()) return Err(rstd::move(identity).unwrap_err());
+    auto shared_cache_inputs = Vec<PathBuf>::with_capacity(module_dependencies.len());
+    for (const auto& dependency : module_dependencies)
+        shared_cache_inputs.push(dependency.path.clone());
     return Ok(CompileInvocation {
         .arguments                  = rstd::move(command),
         .working_directory          = prepared.working_directory.clone(),
@@ -1437,6 +1444,10 @@ auto ClangToolchain::prepare_compile(const cpp::PreparedUnit&                  p
         .staged_bmi                 = rstd::move(staged_bmi),
         .final_bmi =
             source_unit.bmi.is_some() ? Some(source_unit.bmi->path.clone()) : Option<PathBuf> {},
+        .shared_cache_inputs   = rstd::move(shared_cache_inputs),
+        .supports_shared_cache = prepared.unit.source_overlay.is_none() &&
+                                 cpp_context.options.vendor.is_empty() &&
+                                 cpp_context.options.codegen.instrumentation.is_empty(),
     });
 }
 

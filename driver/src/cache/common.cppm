@@ -97,15 +97,25 @@ auto write_typed_json(ref<rstd::path::Path> path, const T& document) -> CacheRes
 }
 
 struct FileFingerprint {
-    PathBuf path;
-    u64     size {};
-    String  fingerprint;
+    PathBuf                        path;
+    u64                            size {};
+    String                         fingerprint;
+    PathBuf                        physical;
+    u64                            device {};
+    u64                            inode {};
+    Option<rstd::time::SystemTime> modified;
+    bool                           volatile_macros {};
 
     auto clone() const -> FileFingerprint {
         return FileFingerprint {
-            .path        = path.clone(),
-            .size        = size,
-            .fingerprint = fingerprint.clone(),
+            .path            = path.clone(),
+            .size            = size,
+            .fingerprint     = fingerprint.clone(),
+            .physical        = physical.clone(),
+            .device          = device,
+            .inode           = inode,
+            .modified        = modified,
+            .volatile_macros = volatile_macros,
         };
     }
 };

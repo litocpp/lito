@@ -50,6 +50,55 @@ auto module_filename(ref<str> logical_name) -> String {
     return result;
 }
 
+auto canonical_build_path(ref<rstd::path::Path> path) -> BuildLayoutResult<PathBuf> {
+    auto resolved = rstd::fs::canonicalize(path);
+    if (resolved.is_ok()) return Ok(rstd::move(resolved).unwrap());
+    auto error  = rstd::move(resolved).unwrap_err();
+    auto parent = path.parent();
+    auto name   = path.file_name();
+    if (error.kind() != rstd::io::error::ErrorKind { rstd::io::error::ErrorKind::NotFound } ||
+        parent.is_none() || (*parent).is_empty() || name.is_none()) {
+        return Err(BuildLayoutError::Io(
+            "resolve build lock scope"_Str, PathBuf::from(path), rstd::move(error)));
+    }
+    auto base = rstd_try(canonical_build_path(*parent));
+    return Ok(base.join(PathBuf::from(rstd::ffi::OsString::from(*name)).as_path()));
+}
+
+auto acquire_build_scope(ref<rstd::path::Path>  scope,
+                         ref<rstd::path::Path>  anchor,
+                         rstd::fs::FileLockMode mode) -> BuildLayoutResult<rstd::fs::FileLock> {
+    auto state  = join(anchor, ".lito"_str);
+    auto locks  = join(state.as_path(), "build-locks"_str);
+    auto parent = rstd_try(canonical_build_path(locks.as_path()));
+    if (parent.as_path().strip_prefix(scope).is_some()) parent = PathBuf::from(anchor);
+    auto created = rstd::fs::create_dir_all(parent.as_path());
+    if (created.is_err()) {
+        return Err(BuildLayoutError::Io(
+            "create build lock parent"_Str, rstd::move(parent), rstd::move(created).unwrap_err()));
+    }
+    auto scope_os = scope.as_os_str();
+    auto digest   = rstd_try(licrypto::sha256_hex(scope_os.as_encoded_bytes()));
+    auto path =
+        join(parent.as_path(), rstd::format(".lito-build-{}.lock", digest.as_str()).as_str());
+    auto opened =
+        rstd::fs::OpenOptions::make().read(true).write(true).create(true).open(path.as_path());
+    if (opened.is_err()) {
+        return Err(BuildLayoutError::Io(
+            "open build lock"_Str, rstd::move(path), rstd::move(opened).unwrap_err()));
+    }
+    auto locked = rstd::fs::FileLock::try_acquire(rstd::move(opened).unwrap(), mode);
+    if (locked.is_err()) {
+        return Err(BuildLayoutError::Io(
+            "acquire build lock"_Str, rstd::move(path), rstd::move(locked).unwrap_err()));
+    }
+    if (locked->is_none()) {
+        return Err(BuildLayoutError::Message(
+            rstd::format("build directory '{}' is in use by another Lito operation", scope)));
+    }
+    return Ok(rstd::move(*locked).unwrap());
+}
+
 } // namespace lito
 
 export namespace lito
@@ -82,12 +131,78 @@ public:
     auto clone() const -> BuildDirectory { return BuildDirectory(base_.clone()); }
 };
 
-class BuildLayout {
-    PathBuf base_;
-    PathBuf output_;
+class BuildOutputLock {
+    struct State {
+        PathBuf                    scope;
+        Option<rstd::fs::FileLock> family;
+        rstd::fs::FileLock         output;
+    };
 
-    explicit BuildLayout(PathBuf base, PathBuf output)
-        : base_(rstd::move(base)), output_(rstd::move(output)) {}
+    rstd::sync::Arc<State> state_;
+
+    explicit BuildOutputLock(rstd::sync::Arc<State> state): state_(rstd::move(state)) {}
+
+public:
+    static auto acquire(ref<rstd::path::Path> owner_root, ref<rstd::path::Path> output)
+        -> BuildLayoutResult<BuildOutputLock> {
+        auto physical_root = rstd_try(canonical_build_path(owner_root));
+        auto family_path   = join(physical_root.as_path(), "build"_str);
+        auto family        = rstd_try(canonical_build_path(family_path.as_path()));
+        auto scope         = rstd_try(canonical_build_path(output));
+        if (scope.as_path().parent().is_none() ||
+            physical_root.as_path().strip_prefix(scope.as_path()).is_some()) {
+            return Err(BuildLayoutError::Message(
+                rstd::format("build directory '{}' contains the project root", scope.as_path())));
+        }
+        auto family_relative = scope.as_path().strip_prefix(family.as_path());
+        auto anchor          = PathBuf::from(*scope.as_path().parent());
+        auto family_lock     = Option<rstd::fs::FileLock> {};
+        if (family_relative.is_some()) {
+            auto family_parent = family.as_path().parent();
+            if (family_parent.is_none()) {
+                return Err(BuildLayoutError::Message(
+                    rstd::format("build directory '{}' has no lock parent", family.as_path())));
+            }
+            anchor = PathBuf::from(*family_parent);
+            if (! (*family_relative).is_empty()) {
+                auto parts   = (*family_relative).components();
+                auto profile = parts.next();
+                if (profile.is_none() || ! profile->is_normal()) {
+                    return Err(BuildLayoutError::Message(
+                        rstd::format("cannot resolve build lock for '{}'", scope.as_path())));
+                }
+                scope = family.join(
+                    PathBuf::from(rstd::ffi::OsString::from(profile->as_os_str())).as_path());
+                family_lock = Some(rstd_try(acquire_build_scope(
+                    family.as_path(), anchor.as_path(), rstd::fs::FileLockMode::Shared)));
+            }
+        }
+        auto output_lock = rstd_try(acquire_build_scope(
+            scope.as_path(), anchor.as_path(), rstd::fs::FileLockMode::Exclusive));
+        return Ok(BuildOutputLock(rstd::sync::Arc<State>::make(State {
+            .scope  = rstd::move(scope),
+            .family = rstd::move(family_lock),
+            .output = rstd::move(output_lock),
+        })));
+    }
+
+    auto covers(ref<rstd::path::Path> output) const -> BuildLayoutResult<bool> {
+        auto path = rstd_try(canonical_build_path(output));
+        return Ok(path.as_path().strip_prefix(state_->scope.as_path()).is_some());
+    }
+
+    auto clone() const -> BuildOutputLock { return BuildOutputLock(state_.clone()); }
+};
+
+class BuildLayout {
+    PathBuf                 base_;
+    PathBuf                 output_;
+    Option<BuildOutputLock> output_lock_;
+
+    explicit BuildLayout(PathBuf base, PathBuf output, Option<BuildOutputLock> output_lock = None())
+        : base_(rstd::move(base)),
+          output_(rstd::move(output)),
+          output_lock_(rstd::move(output_lock)) {}
 
     auto relative_source_path(ref<rstd::path::Path> directory,
                               ref<rstd::path::Path> relative_source,
@@ -143,10 +258,12 @@ public:
         return BuildLayout(PathBuf::from(directory.path()), rstd::move(output));
     }
 
-    static auto create(ref<rstd::path::Path> owner_root,
-                       ref<rstd::path::Path> requested_output,
-                       ref<str>              profile,
-                       ref<str> target_output_key = ""_str) -> BuildLayoutResult<BuildLayout> {
+    static auto create(ref<rstd::path::Path>  owner_root,
+                       ref<rstd::path::Path>  requested_output,
+                       ref<str>               profile,
+                       ref<str>               target_output_key     = ""_str,
+                       const BuildOutputLock* inherited_output_lock = nullptr)
+        -> BuildLayoutResult<BuildLayout> {
         if (! target_output_key.is_empty()) {
             auto component = PathBuf::from(target_output_key);
             auto parts     = component.as_path().components();
@@ -156,7 +273,12 @@ public:
                     "target output key '{}' is not a normal path component", target_output_key)));
             }
         }
-        auto layout  = resolve(owner_root, requested_output, profile, target_output_key);
+        auto layout = resolve(owner_root, requested_output, profile, target_output_key);
+        auto output_lock =
+            inherited_output_lock != nullptr &&
+                    rstd_try(inherited_output_lock->covers(layout.base_directory()))
+                ? inherited_output_lock->clone()
+                : rstd_try(BuildOutputLock::acquire(owner_root, layout.base_directory()));
         auto created = rstd::fs::create_dir_all(layout.output());
         if (created.is_err()) {
             return Err(BuildLayoutError::Io("create output directory"_Str,
@@ -188,7 +310,9 @@ public:
                                             PathBuf::from(layout.base_.as_path()),
                                             rstd::move(base).unwrap_err()));
         }
-        return Ok(BuildLayout(rstd::move(base).unwrap(), rstd::move(canonical).unwrap()));
+        return Ok(BuildLayout(rstd::move(base).unwrap(),
+                              rstd::move(canonical).unwrap(),
+                              Some(rstd::move(output_lock))));
     }
 
     auto base_directory() const -> ref<rstd::path::Path> { return base_.as_path(); }
@@ -199,7 +323,16 @@ public:
         return join(output_.as_path(), "compile_commands.json"_str);
     }
 
-    auto clone() const -> BuildLayout { return BuildLayout { base_.clone(), output_.clone() }; }
+    auto output_lock() const noexcept -> const BuildOutputLock* {
+        return output_lock_.is_some() ? rstd::addressof(*output_lock_) : nullptr;
+    }
+
+    auto clone() const -> BuildLayout {
+        return BuildLayout { base_.clone(),
+                             output_.clone(),
+                             output_lock_.is_some() ? Some(output_lock_->clone())
+                                                    : Option<BuildOutputLock> {} };
+    }
 
     auto generated_root() const -> PathBuf { return join(output_.as_path(), "generated"_str); }
 

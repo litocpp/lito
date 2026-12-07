@@ -17,6 +17,16 @@ namespace lito
 namespace
 {
 
+struct CompileStagingCleanup {
+    const CompileInvocation& invocation;
+
+    ~CompileStagingCleanup() {
+        (void)rstd::fs::remove_file(invocation.staged_object.as_path());
+        if (invocation.staged_bmi.is_some())
+            (void)rstd::fs::remove_file(invocation.staged_bmi->as_path());
+    }
+};
+
 constexpr auto WINDOWS_DIRECT_COMMAND_LIMIT = usize(24000);
 
 auto command_length(const Vec<String>& arguments) -> usize {
@@ -105,9 +115,10 @@ public:
     explicit ClangCompileExecutor(const ResolvedProcessEnvironment& environment)
         : environment_(rstd::addressof(environment)) {}
 
-    auto execute(const CompileInvocation& invocation) const
-        -> ToolchainResult<CompileCommandResult> {
-        auto cleared = clear_staged_output(invocation.staged_object.as_path());
+    auto execute(const CompileInvocation& planned) const -> ToolchainResult<CompileCommandResult> {
+        auto invocation = with_private_compile_staging(planned);
+        auto cleanup    = CompileStagingCleanup { invocation };
+        auto cleared    = clear_staged_output(invocation.staged_object.as_path());
         if (cleared.is_err()) return Err(rstd::move(cleared).unwrap_err());
         if (invocation.staged_bmi.is_some()) {
             cleared = clear_staged_output(invocation.staged_bmi->as_path());

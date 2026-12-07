@@ -11,6 +11,7 @@ export import :registry;
 export import :source;
 export import :package;
 export import :build;
+export import :cache.global;
 export import :command;
 export import :dependency;
 export import :install;

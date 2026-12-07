@@ -476,11 +476,14 @@ auto CompileActionSession::create(const cpp::PackageSpec&              package,
                     : rstd::format(
                           "standard-library::{}",
                           units[unit].unit.owner.as_StandardLibrary().module.logical_name.as_str());
-            auto decision = cache.evaluate(target_identity.as_str(),
-                                           units[unit],
-                                           units[unit].source_content_identity.as_str(),
-                                           *plan.nodes[unit].invocation,
-                                           plan.nodes[unit].dependencies);
+            auto package_name = target.is_some() ? package.targets[*target].id.package.as_str()
+                                                 : "standard-library"_str;
+            auto decision     = cache.evaluate(target_identity.as_str(),
+                                               package_name,
+                                               units[unit],
+                                               units[unit].source_content_identity.as_str(),
+                                               *plan.nodes[unit].invocation,
+                                               plan.nodes[unit].dependencies);
             if (decision.is_err()) {
                 return Err(rstd::into<BuildError>(rstd::move(decision).unwrap_err()));
             }
@@ -597,13 +600,16 @@ auto CompileActionSession::submit(cpp::UnitId unit) -> BuildResult<CompileAction
     if (begun.is_err()) {
         return Err(rstd::into<BuildError>(rstd::move(begun).unwrap_err()));
     }
-    decisions_[unit] = Some(rstd::move(cache_decision));
     auto invocation  = plan_->nodes[unit].invocation.take().unwrap_unchecked();
+    auto shared      = cache_->shared_request(cache_decision, invocation, test != nullptr);
+    decisions_[unit] = Some(rstd::move(cache_decision));
     auto submitted   = executor_.submit(
         unit,
         [compile    = compile_,
-         invocation = rstd::move(invocation)]() mutable -> ToolchainResult<CompileCommandResult> {
-            return compile.execute(invocation);
+         cache      = cache_,
+         invocation = rstd::move(invocation),
+         shared     = rstd::move(shared)]() mutable -> ToolchainResult<CompileCommandResult> {
+            return cache->execute(compile, rstd::move(invocation), shared);
         });
     if (submitted.is_err()) return Err(rstd::move(submitted).unwrap_err());
     auto progress = progress_->announce();
@@ -637,7 +643,10 @@ auto CompileActionSession::recv() -> BuildResult<CompileActionCompletion> {
     }
     auto output   = rstd::move(completed.outcome).unwrap();
     auto decision = rstd::move(decisions_[unit]).unwrap_unchecked();
-    result_.timing.record(BuildOperation::Compile, output.elapsed);
+    if (output.shared_cache_checked) ++result_.statistics.shared_cache_checks;
+    if (output.shared_cache_hit) ++result_.statistics.shared_cache_hits;
+    if (output.shared_cache_published) ++result_.statistics.shared_cache_publications;
+    if (! output.shared_cache_hit) result_.timing.record(BuildOperation::Compile, output.elapsed);
     auto        target = cpp::project_target((*units_)[unit].unit);
     const auto* test   = (*units_)[unit].unit.compile_test;
     if (test != nullptr) {
@@ -683,7 +692,13 @@ auto CompileActionSession::recv() -> BuildResult<CompileActionCompletion> {
             });
         }
         (*object_identities_)[unit] = rstd::move(committed).unwrap();
-        ++result_.compiled;
+        if (output.shared_cache_hit) {
+            ++result_.reused;
+            ++result_.statistics.reused;
+            emit_compile_event(*observer_, *package_, *units_, unit, BuildEventKind::Reuse);
+        } else {
+            ++result_.compiled;
+        }
     }
     result_.statistics.coordinator_work =
         result_.statistics.coordinator_work.saturating_add(started.elapsed());

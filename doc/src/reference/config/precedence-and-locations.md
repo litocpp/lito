@@ -3,8 +3,9 @@
 ## Global user config
 
 `$XDG_CONFIG_HOME/lito/config.toml`, or `$HOME/.config/lito/config.toml` when
-`XDG_CONFIG_HOME` is unset, owns Registry selection, endpoint overrides, mirrors, and publish
-tokens. The file must not be accessible by group or other users on Unix.
+`XDG_CONFIG_HOME` is unset on Unix, owns Registry selection, endpoint overrides, mirrors, publish
+tokens, and the shared build cache. Windows uses `%LOCALAPPDATA%/lito/config.toml` when
+`XDG_CONFIG_HOME` is unset. The file must not be accessible by group or other users on Unix.
 
 The `litocpp` Registry and its endpoints are built in and selected by default. A user who only
 publishes to it needs:
@@ -15,6 +16,23 @@ token = "..."
 ```
 
 The global file is independent of project configuration. `--no-config` does not disable it.
+
+The shared build cache is disabled by default. Enable it in the global file.
+
+```toml
+[build-cache]
+global = true
+max-size-bytes = 10737418240
+```
+
+`directory` is an optional absolute storage path. The default is the native user cache directory
+with `lito/build` appended. This is typically `~/.cache/lito/build` on Linux
+(`$XDG_CACHE_HOME/lito/build` when set), `~/Library/Caches/lito/build` on macOS, and
+`%LOCALAPPDATA%/lito/build` on Windows. `max-size-bytes` is optional and sets the target size
+for an unfiltered [`lito cache prune`](../cli/build-and-install.md#build-cache).
+The `[build-cache]` table belongs to this user file.
+
+## Project config
 
 Lito builds one typed project configuration in this order:
 

@@ -37,6 +37,7 @@ namespace lito
 struct PreparedAnalysisBuild {
     Vec<AnalysisBuildUnit>  units;
     Option<AndroidNdkLease> android_sdk;
+    BuildOutputLock         output_lock;
 };
 
 auto prepare_analysis_build(const BuildRequest& request, lito::tools::ToolResolver& tool_resolver)

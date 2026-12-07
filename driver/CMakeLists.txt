@@ -8,6 +8,8 @@ target_sources(
           src/build/frontend/mod.cpp
           src/build/mod.cpp
           src/build/product/mod.cpp
+          src/cache/compile.cpp
+          src/cache/global.cpp
           src/cache/scan.cpp
           src/command/clean.cpp
           src/command/doc.cpp
@@ -167,6 +169,7 @@ target_sources(
          src/cache/archive.cppm
          src/cache/common.cppm
          src/cache/compile.cppm
+         src/cache/global.cppm
          src/cache/hash.cppm
          src/cache/mod.cppm
          src/cache/scan.cppm

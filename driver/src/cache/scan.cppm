@@ -71,6 +71,12 @@ struct ScanCacheLookup {
     ScanCacheMissReason                reason { ScanCacheMissReason::Absent };
 };
 
+struct CompileScanEvidence {
+    Vec<FileFingerprint>                   files;
+    Vec<frontend::IncludeLookupDependency> includes;
+    Vec<frontend::EmbedLookupDependency>   embeds;
+};
+
 class ScanCacheTransaction;
 
 class ScanCacheSession {
@@ -89,16 +95,26 @@ class ScanCacheSession {
     struct State {
         String                                 environment;
         bool                                   force_refresh { false };
+        bool                                   collect_compile_evidence {};
         frontend::FrontendSourceStore          sources;
         rstd::sync::Mutex<FingerprintFields>   fingerprints;
         rstd::sync::Mutex<ScanCacheStatistics> statistics;
+        rstd::sync::Mutex<rstd::collections::HashMap<String, rstd::sync::Arc<CompileScanEvidence>>>
+            compile_evidence;
 
-        State(String environment, bool force_refresh, frontend::FrontendSourceStore sources)
+        State(String                        environment,
+              bool                          force_refresh,
+              frontend::FrontendSourceStore sources,
+              bool                          collect_compile_evidence)
             : environment(rstd::move(environment)),
               force_refresh(force_refresh),
+              collect_compile_evidence(collect_compile_evidence),
               sources(rstd::move(sources)),
               fingerprints(FingerprintFields {}),
-              statistics(ScanCacheStatistics {}) {}
+              statistics(ScanCacheStatistics {}),
+              compile_evidence(
+                  rstd::collections::HashMap<String,
+                                             rstd::sync::Arc<CompileScanEvidence>>::make()) {}
     };
 
     rstd::sync::Arc<State> state_;
@@ -116,6 +132,12 @@ class ScanCacheSession {
 
     auto file_fingerprint(ref<rstd::path::Path> path) -> CacheResult<FileFingerprint>;
 
+    void retain_compile_evidence(ref<str>                                             receipt,
+                                 FileFingerprint                                      source,
+                                 rstd::collections::BTreeMap<String, FileFingerprint> files,
+                                 Vec<frontend::IncludeLookupDependency>               includes,
+                                 Vec<frontend::EmbedLookupDependency>                 embeds);
+
     auto receipt(const ScanCacheInput&                                       input,
                  const FileFingerprint&                                      source,
                  const rstd::collections::BTreeMap<String, FileFingerprint>& files,
@@ -125,11 +147,16 @@ class ScanCacheSession {
 
 public:
     static auto create(const CacheEnvironment&              environment,
-                       const frontend::FrontendSourceStore& sources) -> ScanCacheSession;
+                       const frontend::FrontendSourceStore& sources,
+                       bool collect_compile_evidence = false) -> ScanCacheSession;
 
     auto clone() const -> ScanCacheSession { return ScanCacheSession { state_.clone() }; }
 
     auto statistics() const -> ScanCacheStatistics;
+
+    auto compile_evidence(ref<str> receipt) const -> Option<rstd::sync::Arc<CompileScanEvidence>>;
+
+    auto validates(const CompileScanEvidence& evidence) const -> bool;
 
     auto begin(ScanCacheInput input) const -> ScanCacheTransaction;
 

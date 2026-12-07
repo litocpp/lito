@@ -1,5 +1,7 @@
 module;
 #include <rstd/macro.hpp>
+#include <string_view>
+#include <cstring>
 
 module lito.driver;
 
@@ -14,6 +16,7 @@ import lito.frontend;
 import lito.toolchain;
 import :build.layout;
 import :cache.common;
+import :cache.hash;
 import :cache.scan_wire;
 
 using namespace rstd::prelude;
@@ -24,7 +27,7 @@ namespace lito
 namespace
 {
 
-constexpr auto SCAN_CACHE_VERSION = u64(10);
+constexpr auto SCAN_CACHE_VERSION = u64(11);
 
 auto parse_include_kind(ref<str> value) -> Option<frontend::IncludeLookupKind> {
     if (value == "quoted"_str) return Some(frontend::IncludeLookupKind::Quoted);
@@ -304,9 +307,16 @@ auto ScanCacheSession::file_fingerprint(ref<rstd::path::Path> path)
             return rstd::sync::Arc<CacheError>::make(
                 CacheError::Crypto(rstd::sync::Arc<licrypto::Error>::make(rstd::move(error))));
         }));
-        auto buffer = array<u8, 65536> {};
+        constexpr auto overlap         = usize(12);
+        auto           buffer          = array<u8, 65536 + 12> {};
+        auto           previous        = usize {};
+        auto           volatile_macros = false;
         while (true) {
-            auto read = file.read(buffer.as_mut_slice());
+            auto block = mut_ref<u8[]> {};
+            [[unsafe]] {
+                block = mut_ref<u8[]>::from_raw_parts(buffer.as_mut_ptr() + overlap, usize(65536));
+            }
+            auto read = file.read(block);
             if (read.is_err()) {
                 return Err(rstd::sync::Arc<CacheError>::make(CacheError::SharedIo(
                     "hash scan cache input"_Str,
@@ -314,7 +324,20 @@ auto ScanCacheSession::file_fingerprint(ref<rstd::path::Path> path)
                     rstd::sync::Arc<rstd::io::error::Error>::make(rstd::move(read).unwrap_err()))));
             }
             if (*read == usize {}) break;
-            rstd_try(digest.update(slice<u8>::from_raw_parts(buffer.as_ptr(), *read))
+            auto bytes = buffer.as_ptr() + overlap;
+            if (state_->collect_compile_evidence && ! volatile_macros) {
+                auto view = std::string_view(
+                    reinterpret_cast<const char*>(bytes.as_raw_ptr() - previous.to_primitive()),
+                    (*read + previous).to_primitive());
+                volatile_macros = view.find("__DATE__") != std::string_view::npos ||
+                                  view.find("__TIME__") != std::string_view::npos ||
+                                  view.find("__TIMESTAMP__") != std::string_view::npos;
+                previous        = *read + previous < overlap ? *read + previous : overlap;
+                std::memmove(buffer.as_mut_ptr().as_raw_ptr() + (overlap - previous).to_primitive(),
+                             bytes.as_raw_ptr() + read->to_primitive() - previous.to_primitive(),
+                             previous.to_primitive());
+            }
+            rstd_try(digest.update(slice<u8>::from_raw_parts(bytes, *read))
                          .map_err([](licrypto::Error error) {
                              return rstd::sync::Arc<CacheError>::make(CacheError::Crypto(
                                  rstd::sync::Arc<licrypto::Error>::make(rstd::move(error))));
@@ -328,6 +351,11 @@ auto ScanCacheSession::file_fingerprint(ref<rstd::path::Path> path)
                     return rstd::sync::Arc<CacheError>::make(CacheError::Crypto(
                         rstd::sync::Arc<licrypto::Error>::make(rstd::move(error))));
                 }))),
+            .physical = state_->collect_compile_evidence ? PathBuf::from(content) : PathBuf::make(),
+            .device   = metadata->dev(),
+            .inode    = metadata->ino(),
+            .modified = rstd::move(metadata->modified()).ok(),
+            .volatile_macros = volatile_macros,
         });
     });
     {
@@ -358,62 +386,67 @@ auto ScanCacheSession::receipt(const ScanCacheInput&                            
                                const Vec<frontend::EmbedLookupDependency>& embed_lookups,
                                const frontend::FrontendResult&             result) const
     -> CacheResult<String> {
-    auto hash     = lito::hash::Fnv1a64 {};
+    auto hash     = rstd_try(cache::StrongCacheIdentity::create());
     auto add_path = [&](ref<rstd::path::Path> path) -> CacheResult<empty> {
         auto text = path.to_str();
         if (text.is_none()) {
             return Err(CacheError::Record(rstd::format("path '{}' is not valid UTF-8", path)));
         }
-        hash.write_zero_terminated(*text);
+        hash.add(*text);
         return Ok(empty {});
     };
-    hash.write_zero_terminated("lito-scan-receipt-v1"_str);
-    hash.write_zero_terminated(state_->environment.as_str());
-    hash.write_zero_terminated(input.target.as_str());
-    hash.write_zero_terminated(input.context_identity.as_str());
-    hash.write_zero_terminated(input.external_macro_schema.as_str());
+    hash.add("lito-scan-receipt-v2"_str);
+    hash.add(state_->environment.as_str());
+    hash.add(input.target.as_str());
+    hash.add(input.context_identity.as_str());
+    hash.add(input.external_macro_schema.as_str());
     rstd_try(add_path(input.working_directory.as_path()));
     rstd_try(add_path(input.source.as_path()));
     rstd_try(add_path(input.relative_source.as_path()));
-    hash.write_zero_terminated(input.source_origin_identity.as_str());
-    hash.write_zero_terminated(source.fingerprint.as_str());
+    hash.add(input.source_origin_identity.as_str());
+    hash.add(source.fingerprint.as_str());
+    hash.add(rstd::format("{}", files.len()).as_str());
     auto file_iter = files.iter();
     for (auto item : file_iter) {
         const auto& file = *item.template get<1>();
         rstd_try(add_path(file.path.as_path()));
-        hash.write_zero_terminated(file.fingerprint.as_str());
+        hash.add(file.fingerprint.as_str());
     }
+    hash.add(rstd::format("{}", lookups.len()).as_str());
     for (const auto& lookup : lookups) {
-        hash.write_zero_terminated(scan_cache_wire::include_kind_name(lookup.kind));
-        hash.write_zero_terminated(lookup.name.as_str());
+        hash.add(scan_cache_wire::include_kind_name(lookup.kind));
+        hash.add(lookup.name.as_str());
         rstd_try(add_path(lookup.including_path.as_path()));
-        hash.write_zero_terminated(lookup.previous_search_index.is_some()
-                                       ? rstd::format("{}", *lookup.previous_search_index).as_str()
-                                       : "none"_str);
+        hash.add(lookup.previous_search_index.is_some()
+                     ? rstd::format("{}", *lookup.previous_search_index).as_str()
+                     : "none"_str);
+        hash.add(rstd::format("{}", lookup.missing_candidates.len()).as_str());
         for (const auto& candidate : lookup.missing_candidates) {
             rstd_try(add_path(candidate.as_path()));
         }
         if (lookup.resolved.is_some()) {
             rstd_try(add_path(lookup.resolved->requested_path.as_path()));
             rstd_try(add_path(lookup.resolved->canonical_path.as_path()));
-            hash.write_zero_terminated(rstd::format("{}", lookup.resolved->search_index).as_str());
+            hash.add(rstd::format("{}", lookup.resolved->search_index).as_str());
         } else {
-            hash.write_zero_terminated("unresolved"_str);
+            hash.add("unresolved"_str);
         }
     }
+    hash.add(rstd::format("{}", embed_lookups.len()).as_str());
     for (const auto& lookup : embed_lookups) {
-        hash.write_zero_terminated(scan_cache_wire::embed_kind_name(lookup.kind));
-        hash.write_zero_terminated(lookup.name.as_str());
+        hash.add(scan_cache_wire::embed_kind_name(lookup.kind));
+        hash.add(lookup.name.as_str());
         rstd_try(add_path(lookup.including_path.as_path()));
+        hash.add(rstd::format("{}", lookup.missing_candidates.len()).as_str());
         for (const auto& candidate : lookup.missing_candidates) {
             rstd_try(add_path(candidate.as_path()));
         }
         if (lookup.resolved.is_some()) {
             rstd_try(add_path(lookup.resolved->requested_path.as_path()));
             rstd_try(add_path(lookup.resolved->canonical_path.as_path()));
-            hash.write_zero_terminated(rstd::format("{}", lookup.resolved->search_index).as_str());
+            hash.add(rstd::format("{}", lookup.resolved->search_index).as_str());
         } else {
-            hash.write_zero_terminated("unresolved"_str);
+            hash.add("unresolved"_str);
         }
     }
     auto encoded = rstd::json::encode_direct(scan_cache_wire::WriteSnapshot {
@@ -423,14 +456,70 @@ auto ScanCacheSession::receipt(const ScanCacheInput&                            
         return Err(CacheError::Record(
             rstd::format("serialize scan cache result: {}", rstd::move(encoded).unwrap_err())));
     }
-    hash.write_zero_terminated(encoded->as_str());
-    return Ok(hash.hex64());
+    hash.add(encoded->as_str());
+    return rstd::move(hash).finish();
 }
 
 auto ScanCacheSession::create(const CacheEnvironment&              environment,
-                              const frontend::FrontendSourceStore& sources) -> ScanCacheSession {
-    return ScanCacheSession { rstd::sync::Arc<State>::make(
-        environment.scan_key_.clone(), environment.force_refresh_, sources.clone()) };
+                              const frontend::FrontendSourceStore& sources,
+                              bool collect_compile_evidence) -> ScanCacheSession {
+    return ScanCacheSession { rstd::sync::Arc<State>::make(environment.scan_key_.clone(),
+                                                           environment.force_refresh_,
+                                                           sources.clone(),
+                                                           collect_compile_evidence) };
+}
+
+void ScanCacheSession::retain_compile_evidence(
+    ref<str>                                             receipt,
+    FileFingerprint                                      source,
+    rstd::collections::BTreeMap<String, FileFingerprint> files,
+    Vec<frontend::IncludeLookupDependency>               includes,
+    Vec<frontend::EmbedLookupDependency>                 embeds) {
+    auto captured = Vec<FileFingerprint>::with_capacity(files.len() + usize(1));
+    captured.push(rstd::move(source));
+    for (auto file : rstd::move(files).into_iter())
+        captured.push(rstd::move(file).template get<1>());
+    auto evidence = CompileScanEvidence {
+        .files    = rstd::move(captured),
+        .includes = rstd::move(includes),
+        .embeds   = rstd::move(embeds),
+    };
+    auto stored = state_->compile_evidence.lock().unwrap_unchecked();
+    stored->insert(String::make(receipt),
+                   rstd::sync::Arc<CompileScanEvidence>::make(rstd::move(evidence)));
+}
+
+auto ScanCacheSession::compile_evidence(ref<str> receipt) const
+    -> Option<rstd::sync::Arc<CompileScanEvidence>> {
+    if (! state_->collect_compile_evidence) return None();
+    auto stored = state_->compile_evidence.lock().unwrap_unchecked();
+    auto value  = stored->get(receipt);
+    if (value.is_none()) return None();
+    return Some((**value).clone());
+}
+
+auto ScanCacheSession::validates(const CompileScanEvidence& evidence) const -> bool {
+    for (const auto& file : evidence.files) {
+        if (file.volatile_macros || file.modified.is_none()) return false;
+        auto resolved = state_->sources.resolve(file.path.as_path());
+        if (resolved.is_err() || resolved->physical.as_path() != file.physical.as_path())
+            return false;
+        auto metadata = rstd::fs::metadata(resolved->physical.as_path());
+        if (metadata.is_err() || ! metadata->is_file() || metadata->size() != file.size ||
+            metadata->dev() != file.device || metadata->ino() != file.inode)
+            return false;
+        auto modified = metadata->modified();
+        if (modified.is_err() || *modified != *file.modified) return false;
+    }
+    for (const auto& lookup : evidence.includes) {
+        auto valid = frontend::validate(lookup);
+        if (valid.is_err() || ! *valid) return false;
+    }
+    for (const auto& lookup : evidence.embeds) {
+        auto valid = frontend::validate(lookup);
+        if (valid.is_err() || ! *valid) return false;
+    }
+    return true;
 }
 
 auto ScanCacheSession::statistics() const -> ScanCacheStatistics {
@@ -588,6 +677,12 @@ auto ScanCacheSession::lookup(const ScanCacheInput& input) -> CacheResult<ScanCa
         auto statistics = state_->statistics.lock().unwrap_unchecked();
         ++statistics->hits;
     }
+    if (state_->collect_compile_evidence)
+        retain_compile_evidence(expected_receipt->as_str(),
+                                rstd::move(source_file).unwrap(),
+                                rstd::move(files),
+                                rstd::move(lookups),
+                                rstd::move(embed_lookups));
     return Ok(ScanCacheLookup {
         .hit    = Some(frontend::FrontendAnalysis {
             .result           = rstd::move(restored).unwrap(),
@@ -667,6 +762,12 @@ auto ScanCacheSession::publish(const ScanCacheInput&              input,
         auto statistics = state_->statistics.lock().unwrap_unchecked();
         ++statistics->uncacheable;
     }
+    if (state_->collect_compile_evidence && cacheable)
+        retain_compile_evidence(scan_receipt->as_str(),
+                                rstd::move(source_file).unwrap(),
+                                rstd::move(files),
+                                rstd::move(value.include_lookups),
+                                rstd::move(value.embed_lookups));
     return Ok(frontend::FrontendAnalysis {
         .result           = rstd::move(value.result),
         .context_identity = input.context_identity.clone(),

@@ -17,6 +17,22 @@ using Table = rstd::toml::Table;
 export namespace lito::config
 {
 
+struct UserBuildCacheConfig {
+    bool            enabled {};
+    Option<PathBuf> directory;
+    Option<u64>     max_size_bytes;
+
+    auto clone() const -> UserBuildCacheConfig {
+        return UserBuildCacheConfig {
+            .enabled        = enabled,
+            .directory      = directory.is_some() ? Some(directory->clone()) : None(),
+            .max_size_bytes = max_size_bytes,
+        };
+    }
+
+    auto resolve_directory() const -> ConfigResult<PathBuf>;
+};
+
 class RegistryBearerToken {
     String value_;
 
@@ -58,15 +74,21 @@ struct NamedRegistryConfig {
 class LitoBootstrapConfig {
     Vec<NamedRegistryConfig>                registries_;
     Option<String>                          default_registry_;
+    UserBuildCacheConfig                    build_cache_;
     lito::registry::EmbeddedPackageProvider embedded_packages_;
 
 public:
-    LitoBootstrapConfig(Vec<NamedRegistryConfig> registries, Option<String> default_registry)
-        : registries_(rstd::move(registries)), default_registry_(rstd::move(default_registry)) {}
+    LitoBootstrapConfig(Vec<NamedRegistryConfig> registries,
+                        Option<String>           default_registry,
+                        UserBuildCacheConfig     build_cache = {})
+        : registries_(rstd::move(registries)),
+          default_registry_(rstd::move(default_registry)),
+          build_cache_(rstd::move(build_cache)) {}
 
     auto registries() const noexcept -> ref<Vec<NamedRegistryConfig>> {
         return ref<Vec<NamedRegistryConfig>>::from_raw_parts(&registries_);
     }
+    auto build_cache() const noexcept -> const UserBuildCacheConfig& { return build_cache_; }
     auto default_registry_name() const noexcept -> Option<ref<str>> {
         if (default_registry_.is_none()) return None();
         return Some(default_registry_->as_str());
@@ -275,11 +297,49 @@ auto parse_named_registry(ref<str> name, const Toml& value)
     });
 }
 
+auto parse_user_build_cache(const Toml& document)
+    -> lito::config::ConfigResult<lito::config::UserBuildCacheConfig> {
+    auto config = lito::config::UserBuildCacheConfig {};
+    auto member = document.get("build-cache"_str);
+    if (member.is_none()) return Ok(rstd::move(config));
+
+    auto value = rstd_try(table(**member, "build-cache"_str));
+    rstd_try(reject_unknown(
+        *value, "build-cache"_str, { "global"_str, "directory"_str, "max-size-bytes"_str }));
+
+    if (auto shared = value->get("global"_str); shared.is_some()) {
+        auto boolean = (**shared).as_bool();
+        if (boolean.is_none()) {
+            return Err(
+                lito::config::ConfigError::Schema("build-cache.global must be a boolean"_Str));
+        }
+        config.enabled = *boolean;
+    }
+    if (value->get("directory"_str).is_some()) {
+        auto path =
+            PathBuf::from(rstd_try(required_string(**member, "directory"_str, "build-cache"_str)));
+        if (! path.as_path().is_absolute()) {
+            return Err(lito::config::ConfigError::Schema(
+                "build-cache.directory must be an absolute path"_Str));
+        }
+        config.directory = Some(rstd::move(path));
+    }
+    if (auto limit = value->get("max-size-bytes"_str); limit.is_some()) {
+        auto bytes = (**limit).as_integer();
+        if (bytes.is_none() || *bytes <= i64 {}) {
+            return Err(lito::config::ConfigError::Schema(
+                "build-cache.max-size-bytes must be a positive integer"_Str));
+        }
+        config.max_size_bytes = Some(bytes->as_cast<u64>());
+    }
+    return Ok(rstd::move(config));
+}
+
 auto parse_bootstrap_document(const Toml& document)
     -> lito::config::ConfigResult<lito::config::LitoBootstrapConfig> {
-    auto root = rstd_try(table(document, "registry bootstrap config"_str));
+    auto root = rstd_try(table(document, "global configuration"_str));
     rstd_try(reject_unknown(
-        *root, "registry bootstrap config"_str, { "default"_str, "registries"_str }));
+        *root, "global configuration"_str, { "default"_str, "registries"_str, "build-cache"_str }));
     auto registries     = Vec<lito::config::NamedRegistryConfig>::make();
     auto registry_value = document.get("registries"_str);
     if (registry_value.is_some()) {
@@ -300,8 +360,9 @@ auto parse_bootstrap_document(const Toml& document)
         }
         default_registry = Some(String::make(*text));
     }
-    return Ok(
-        lito::config::LitoBootstrapConfig(rstd::move(registries), rstd::move(default_registry)));
+    auto build_cache = rstd_try(parse_user_build_cache(document));
+    return Ok(lito::config::LitoBootstrapConfig(
+        rstd::move(registries), rstd::move(default_registry), rstd::move(build_cache)));
 }
 
 auto read_registry_toml(ref<rstd::path::Path> path, ref<str> description, bool private_file)
@@ -410,6 +471,22 @@ auto lito::config::global_config_path() -> ConfigResult<PathBuf> {
     return Ok(root->config());
 }
 
+auto lito::config::UserBuildCacheConfig::resolve_directory() const -> ConfigResult<PathBuf> {
+    if (directory.is_some()) return Ok(directory->clone());
+
+    auto user = rstd::dirs::BaseDirs::detect();
+    if (user.is_err()) {
+        return Err(ConfigError::Schema(rstd::format(
+            "cannot resolve the user build cache directory: {}", rstd::move(user).unwrap_err())));
+    }
+    auto cache = user->cache_dir();
+    if (cache.is_none()) {
+        return Err(ConfigError::Schema(
+            "cannot resolve the user build cache directory, configure build-cache.directory"_Str));
+    }
+    return Ok(PathBuf::from(*cache).join("lito"_str).join("build"_str));
+}
+
 auto lito::config::load_registry_bootstrap_config(RegistryBootstrapConfigRequest request)
     -> ConfigResult<LitoBootstrapConfig> {
     auto document = rstd_try(compiled_global_config());
@@ -433,7 +510,8 @@ auto lito::config::load_registry_bootstrap_config(RegistryBootstrapConfigRequest
         }
         default_registry = rstd::move(request.default_registry);
     }
-    result = LitoBootstrapConfig(rstd::move(registries), rstd::move(default_registry));
+    result = LitoBootstrapConfig(
+        rstd::move(registries), rstd::move(default_registry), result.build_cache().clone());
     rstd_try(validate_bootstrap_default(result));
     return Ok(rstd::move(result));
 }

@@ -386,6 +386,10 @@ auto detailed_report(const BuildSummary& summary) -> String {
     append_metric(
         output, "documentation retained bytes"_str, compile_execution.documentation_retained_bytes);
     append_metric(output, "cache evaluations"_str, compile_execution.cache_evaluations);
+    append_metric(output, "shared cache checks"_str, compile_execution.shared_cache_checks);
+    append_metric(output, "shared cache hits"_str, compile_execution.shared_cache_hits);
+    append_metric(
+        output, "shared cache publications"_str, compile_execution.shared_cache_publications);
     append_metric(
         output, "cache retained bytes peak"_str, compile_execution.cache_retained_bytes_peak);
     append_line(output,

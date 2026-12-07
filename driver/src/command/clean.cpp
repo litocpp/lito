@@ -50,6 +50,10 @@ auto clean(const CleanRequest& request) -> CommandResult<CleanSummary> {
                                               request.target.as_Directory().path.as_path());
     }
 
+    auto output_lock = BuildOutputLock::acquire(canonical_root->as_path(), target.path());
+    if (output_lock.is_err()) {
+        return Err(rstd::into<CommandError>(rstd::move(output_lock).unwrap_err()));
+    }
     auto metadata = rstd::fs::symlink_metadata(target.path());
     if (metadata.is_err()) {
         auto error = rstd::move(metadata).unwrap_err();

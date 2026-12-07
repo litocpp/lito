@@ -49,6 +49,49 @@ auto staging_path(ref<rstd::path::Path> output) -> ToolchainResult<PathBuf> {
     return Ok(PathBuf::from(rstd::move(value)));
 }
 
+auto process_compile_staging_suffix() -> ref<str> {
+    static const auto suffix = [] {
+        auto bytes = array<u8, 8> {};
+        if (rstd::random::fill_secure(bytes.as_mut_slice()).is_err()) {
+            auto time = rstd::time::SystemTime::now().as_unix_time();
+            return rstd::format(".{}-{}-{}", rstd::process::id(), time.seconds, time.nanoseconds);
+        }
+        auto        result  = "."_Str;
+        auto        digits  = "0123456789abcdef"_str;
+        const auto& entropy = bytes;
+        for (auto byte : entropy) {
+            auto value = byte.to_primitive();
+            result.push_ascii(digits[usize(value >> 4)]);
+            result.push_ascii(digits[usize(value & 0x0f)]);
+        }
+        return result;
+    }();
+    return suffix.as_str();
+}
+
+auto with_private_compile_staging(const CompileInvocation& invocation) -> CompileInvocation {
+    auto runtime = invocation.clone();
+    auto object  = invocation.staged_object.as_path().to_str();
+    auto bmi     = invocation.staged_bmi.is_some() ? invocation.staged_bmi->as_path().to_str()
+                                                   : Option<ref<str>> {};
+    for (auto index = usize(1); index < runtime.arguments.len(); ++index) {
+        auto& argument = runtime.arguments[index];
+        if (object.is_some() && argument.as_str() == *object &&
+            runtime.arguments[index - usize(1)].as_str() == toolchain::clang_options::OUTPUT) {
+            argument              = rstd::format("{}{}", *object, process_compile_staging_suffix());
+            runtime.staged_object = PathBuf::from(argument.as_str());
+        }
+        if (bmi.is_some() &&
+            argument.as_str().strip_prefix(toolchain::clang_options::MODULE_OUTPUT) == bmi) {
+            auto private_path = rstd::format("{}{}", *bmi, process_compile_staging_suffix());
+            argument          = rstd::format(
+                "{}{}", toolchain::clang_options::MODULE_OUTPUT, private_path.as_str());
+            runtime.staged_bmi = Some(PathBuf::from(private_path.as_str()));
+        }
+    }
+    return runtime;
+}
+
 auto clear_staged_output(ref<rstd::path::Path> path) -> ToolchainResult<empty> {
     auto exists = rstd::fs::exists(path);
     if (exists.is_err()) {

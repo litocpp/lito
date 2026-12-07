@@ -594,8 +594,10 @@ auto build_impl(const BuildRequest&                       request,
                 Option<lito::workspace::WorkspaceCatalog> catalog,
                 Option<PreparedBuildProject>              prepared,
                 BuildStageTimingReport                    stage_timing,
-                bool                                      prepared_defaults = false,
-                Option<ResolvedBuildProject> resolved_build = None()) -> BuildResult<BuildSummary>;
+                bool                                      prepared_defaults     = false,
+                Option<ResolvedBuildProject>              resolved_build        = None(),
+                const BuildOutputLock*                    inherited_output_lock = nullptr)
+    -> BuildResult<BuildSummary>;
 
 auto execute_build(const BuildRequest&                       request,
                    lito::tools::ToolResolver&                tool_resolver,
@@ -604,7 +606,9 @@ auto execute_build(const BuildRequest&                       request,
                    BuildStageTimingReport                    stage_timing,
                    bool                                      prepared_defaults,
                    Option<ResolvedBuildProject>              resolved_build,
-                   bool prepare_analysis) -> BuildResult<BuildOutcome> {
+                   bool                                      prepare_analysis,
+                   const BuildOutputLock*                    inherited_output_lock = nullptr)
+    -> BuildResult<BuildOutcome> {
     if (request.selection.root.is_empty()) {
         return Err(BuildError::Message("build project root is required"_Str));
     }
@@ -648,7 +652,8 @@ auto execute_build(const BuildRequest&                       request,
                     rstd::move(catalog),
                     request.setup_reporter,
                     request.registries.is_some() ? rstd::addressof(*request.registries) : nullptr,
-                    rstd::move(resolved_build));
+                    rstd::move(resolved_build),
+                    inherited_output_lock);
                 if (project.is_err()) {
                     return Err(rstd::into<BuildError>(rstd::move(project).unwrap_err()));
                 }
@@ -830,8 +835,15 @@ auto execute_build(const BuildRequest&                       request,
     if (created_environment.is_err()) {
         return Err(rstd::into<BuildError>(rstd::move(created_environment).unwrap_err()));
     }
-    auto cache_environment = rstd::move(created_environment).unwrap();
-    auto scan_cache = ScanCacheSession::create(cache_environment, frontend_service.source_store());
+    auto cache_environment    = rstd::move(created_environment).unwrap();
+    auto shared_compile_cache = Option<PathBuf> {};
+    if (request.registries.is_some() && request.registries->build_cache().enabled &&
+        ! prepare_analysis) {
+        auto directory = request.registries->build_cache().resolve_directory();
+        if (directory.is_ok()) shared_compile_cache = Some(rstd::move(directory).unwrap());
+    }
+    auto scan_cache = ScanCacheSession::create(
+        cache_environment, frontend_service.source_store(), shared_compile_cache.is_some());
     auto execution_domain = ExecutionDomainId {
         .value = rstd::format(
             "{}\n{}\n{}\n{}\n{}",
@@ -991,8 +1003,11 @@ auto execute_build(const BuildRequest&                       request,
     auto standard_modules = prepare_standard_library_modules(
         prepared_build, scans, analysis_service, layout, toolchain);
     if (standard_modules.is_err()) return Err(rstd::move(standard_modules).unwrap_err());
-    auto bmi_format        = toolchain.bmi_format(project.platform);
-    auto cache             = CompileCacheSession::create(cache_environment, layout.output());
+    auto bmi_format = toolchain.bmi_format(project.platform);
+    auto cache      = CompileCacheSession::create(cache_environment, layout.output());
+    if (shared_compile_cache.is_some())
+        cache.enable_shared(
+            rstd::move(*shared_compile_cache), scan_cache, toolchain.compiler_identity());
     auto archive_cache     = ArchiveCacheSession::create(cache_environment, layout.output());
     auto object_identities = Vec<Option<CachedArtifactIdentity>>::make();
     auto artifacts         = Vec<BuiltArtifact>::make();
@@ -1604,6 +1619,7 @@ auto execute_build(const BuildRequest&                       request,
         return Ok(BuildOutcome::Analysis(PreparedAnalysisBuild {
             .units       = rstd::move(analysis_units),
             .android_sdk = rstd::move(project.android_sdk),
+            .output_lock = layout.output_lock()->clone(),
         }));
     }
     rstd_try(sync_compilation_database(actions.compile, units, layout));
@@ -2150,7 +2166,8 @@ auto build_impl(const BuildRequest&                       request,
                 Option<PreparedBuildProject>              prepared,
                 BuildStageTimingReport                    stage_timing,
                 bool                                      prepared_defaults,
-                Option<ResolvedBuildProject> resolved_build) -> BuildResult<BuildSummary> {
+                Option<ResolvedBuildProject>              resolved_build,
+                const BuildOutputLock* inherited_output_lock) -> BuildResult<BuildSummary> {
     auto outcome = rstd_try(execute_build(request,
                                           tool_resolver,
                                           rstd::move(catalog),
@@ -2158,7 +2175,8 @@ auto build_impl(const BuildRequest&                       request,
                                           rstd::move(stage_timing),
                                           prepared_defaults,
                                           rstd::move(resolved_build),
-                                          false));
+                                          false,
+                                          inherited_output_lock));
     return Ok(rstd::move(outcome).as_Product().summary);
 }
 
@@ -2240,6 +2258,10 @@ auto build_and_publish(const BuildRequest&                       request,
                                             ? "release"_str
                                             : "debug"_str),
               };
+    auto base_directory = BuildDirectory::resolve(
+        request.selection.root.as_path(), request.build_directory.as_path(), profile.as_str());
+    auto output_lock =
+        rstd_try(BuildOutputLock::acquire(request.selection.root.as_path(), base_directory.path()));
     auto stage_timing = BuildStageTimingReport {};
     auto publication  = stage_timing.measure(BuildStage::ProductBegin, [&] {
         return begin_build_product_publication(request.selection.root.as_path(),
@@ -2269,7 +2291,8 @@ auto build_and_publish(const BuildRequest&                       request,
                               None(),
                               rstd::move(stage_timing),
                               false,
-                              rstd::move(resolved));
+                              rstd::move(resolved),
+                              rstd::addressof(output_lock));
     if (summary.is_err()) return Err(rstd::move(summary).unwrap_err());
     emit(request,
          BuildEventKind::ProductPublish,

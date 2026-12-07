@@ -14,6 +14,9 @@ struct CompileCommandResult {
     String               standard_output;
     String               standard_error;
     rstd::time::Duration elapsed;
+    bool                 shared_cache_checked {};
+    bool                 shared_cache_hit {};
+    bool                 shared_cache_published {};
 };
 
 struct CompileInvocation {
@@ -25,6 +28,8 @@ struct CompileInvocation {
     Option<PathBuf> final_object;
     Option<PathBuf> staged_bmi;
     Option<PathBuf> final_bmi;
+    Vec<PathBuf>    shared_cache_inputs;
+    bool            supports_shared_cache {};
 
     auto clone() const -> CompileInvocation {
         return CompileInvocation {
@@ -33,26 +38,42 @@ struct CompileInvocation {
             .working_directory          = working_directory.clone(),
             .identity_working_directory = identity_working_directory.clone(),
             .staged_object              = staged_object.clone(),
-            .final_object = final_object.is_some() ? Some(final_object->clone()) : None(),
-            .staged_bmi   = staged_bmi.is_some() ? Some(staged_bmi->clone()) : None(),
-            .final_bmi    = final_bmi.is_some() ? Some(final_bmi->clone()) : None(),
+            .final_object          = final_object.is_some() ? Some(final_object->clone()) : None(),
+            .staged_bmi            = staged_bmi.is_some() ? Some(staged_bmi->clone()) : None(),
+            .final_bmi             = final_bmi.is_some() ? Some(final_bmi->clone()) : None(),
+            .shared_cache_inputs   = as<Clone>(shared_cache_inputs).clone(),
+            .supports_shared_cache = supports_shared_cache,
         };
     }
 
-    auto identity() const -> String {
+private:
+    auto identity_with_output(bool include_object_destination) const -> String {
         auto result = "lito-clang-compile-invocation-v1\n"_Str;
         result.push_str(rstd::format("{}:{}\n",
                                      identity_working_directory.size(),
                                      identity_working_directory.as_str())
                             .as_str());
-        for (const auto& argument : arguments) {
-            result.push_str(rstd::format("{}:{}\n", argument.size(), argument.as_str()).as_str());
+        auto staged_path = staged_object.as_path().to_str();
+        for (usize index {}; index < arguments.len(); ++index) {
+            auto argument = arguments[index].as_str();
+            if (! include_object_destination && index != usize {} && staged_path.is_some() &&
+                arguments[index - usize(1)].as_str() == "-o"_str && argument == *staged_path) {
+                argument = "<object-output>"_str;
+            }
+            result.push_str(rstd::format("{}:{}\n", argument.len(), argument).as_str());
         }
         for (const auto& input : identity_inputs) {
             result.push_str(
                 rstd::format("identity:{}:{}\n", input.size(), input.as_str()).as_str());
         }
         return result;
+    }
+
+public:
+    auto identity() const -> String { return identity_with_output(true); }
+
+    auto shared_cache_identity() const -> String {
+        return identity_with_output(final_bmi.is_some() || ! shared_cache_inputs.is_empty());
     }
 
     auto retained_bytes() const noexcept -> usize {
@@ -65,6 +86,7 @@ struct CompileInvocation {
         if (final_object.is_some()) result += final_object->capacity();
         if (staged_bmi.is_some()) result += staged_bmi->capacity();
         if (final_bmi.is_some()) result += final_bmi->capacity();
+        for (const auto& path : shared_cache_inputs) result += path.capacity();
         return result;
     }
 };

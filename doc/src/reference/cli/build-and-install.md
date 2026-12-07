@@ -224,3 +224,36 @@ directly and reports any nonzero exit. `cwd` defaults to the package root. File 
 `link_file(source, destination)`. `list_dir` returns sorted names, and `link_file` returns `false`
 when the destination already exists. `temp_dir(parent)` allocates a temporary directory on the
 parent's filesystem and removes it after the callback.
+## Build cache
+
+`lito clean` removes project outputs. Choose `--profile PROFILE` or
+`--build-dir DIRECTORY` to clean a specific output directory.
+
+The [user build cache](../config/precedence-and-locations.md#global-user-config) is shared across
+build directories. A build checks its project cache first and can restore compatible compile
+outputs from the user cache after a project miss.
+
+Ordinary object files without module or plugin inputs can be restored into different build
+directories. The compile key retains module paths and other paths that can affect the output.
+For containers sharing a cache volume, use consistent mount paths for sources, toolchains, SDKs,
+and imported BMIs. Keep these inputs stable during a build. Lito checks header contents when
+scanning and verifies the compiler's dependencies before storing a result. Invocations with
+unsupported input tracking continue through normal compilation.
+
+Concurrent Lito processes can share the user cache. Use independent project output directories
+for simultaneous builds. Lito reports that an output directory is busy when another build or
+`clean` operation holds its lock.
+
+```sh
+lito cache prune --package example --dry-run
+lito cache prune --package example --older-than 604800
+lito cache prune --max-size 10737418240
+lito cache prune --all
+```
+
+`--package`, `--source`, `--target`, and `--toolchain` match the `package`, `source-origin`,
+`target`, and `toolchain` fields in `compile/v1/*/*/entry.json` under the user cache directory.
+`--older-than` takes an age in seconds. With `--max-size`, eligible entries are removed oldest
+first until the cache fits the requested size in bytes. Without a filter, `--max-size`, or
+`--all`, the command uses the user's configured `max-size-bytes`.
+`--dry-run` reports removal totals without deleting entries. Pruning leaves project outputs in place.

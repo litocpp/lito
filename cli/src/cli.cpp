@@ -146,6 +146,21 @@ struct CleanSchema {
     auto decode(const Matches& matches) const -> Result<CleanOptions, CliDecodeError>;
 };
 
+struct CacheSchema {
+    CommandKey     command;
+    CommandKey     prune;
+    ArgKey<String> package;
+    ArgKey<String> source_origin;
+    ArgKey<String> target;
+    ArgKey<String> toolchain;
+    ArgKey<u64>    older_than;
+    ArgKey<u64>    max_size;
+    ArgKey<bool>   all;
+    ArgKey<bool>   dry_run;
+
+    auto decode(const Matches& matches) const -> Result<CachePruneOptions, CliDecodeError>;
+};
+
 struct InstallSchema {
     CommandKey            command;
     ArgKey<String>        source;
@@ -450,6 +465,7 @@ struct CliSchema {
     BuildSchema    build;
     BuildSchema    run;
     CleanSchema    clean;
+    CacheSchema    cache;
     InstallSchema  install;
     TestSchema     test;
     BenchSchema    bench;
@@ -695,6 +711,69 @@ auto make_clean_definition() -> CommandDefinition<CleanSchema> {
             .command         = key,
             .profile         = profile,
             .build_directory = build_directory,
+        },
+        rstd::move(command),
+    };
+}
+
+auto make_cache_definition() -> CommandDefinition<CacheSchema> {
+    auto prune = Command::make("prune"_str);
+    prune.about("Remove selected entries from the user build cache"_str);
+    auto package       = prune.add_arg(Arg<String>::value("package"_str, string_parser())
+                                           .long_name("package"_str)
+                                           .short_name(u8('p'))
+                                           .value_name("NAME"_str)
+                                           .help("Select a package by name"_str));
+    auto source_origin = prune.add_arg(Arg<String>::value("source"_str, string_parser())
+                                           .long_name("source"_str)
+                                           .value_name("ORIGIN"_str)
+                                           .help("Select a package source identity"_str));
+    auto target        = prune.add_arg(Arg<String>::value("target"_str, string_parser())
+                                           .long_name("target"_str)
+                                           .value_name("TARGET"_str)
+                                           .help("Select a package target identity"_str));
+    auto toolchain     = prune.add_arg(Arg<String>::value("toolchain"_str, string_parser())
+                                           .long_name("toolchain"_str)
+                                           .value_name("IDENTITY"_str)
+                                           .help("Select a compiler and target identity"_str));
+    auto older_than    = prune.add_arg(Arg<u64>::value("older-than"_str, from_str_parser<u64>())
+                                           .long_name("older-than"_str)
+                                           .value_name("SECONDS"_str)
+                                           .help("Select entries older than this age"_str));
+    auto max_size      = prune.add_arg(Arg<u64>::value("max-size"_str, from_str_parser<u64>())
+                                           .long_name("max-size"_str)
+                                           .value_name("BYTES"_str)
+                                           .help("Remove oldest entries until the cache fits"_str));
+    auto all           = prune.add_arg(
+        Arg<bool>::flag("all"_str).long_name("all"_str).help("Remove all entries"_str));
+    auto dry_run = prune.add_arg(Arg<bool>::flag("dry-run"_str)
+                                     .long_name("dry-run"_str)
+                                     .help("Show the proposed removal totals"_str));
+    prune.conflicts(all, package);
+    prune.conflicts(all, source_origin);
+    prune.conflicts(all, target);
+    prune.conflicts(all, toolchain);
+    prune.conflicts(all, older_than);
+    prune.conflicts(all, max_size);
+
+    auto command = Command::make("cache"_str);
+    command.about("Manage the user build cache"_str);
+    command.require_subcommand();
+    auto key       = command.key();
+    auto prune_key = prune.key();
+    command.add_subcommand(rstd::move(prune));
+    return {
+        CacheSchema {
+            .command       = key,
+            .prune         = prune_key,
+            .package       = package,
+            .source_origin = source_origin,
+            .target        = target,
+            .toolchain     = toolchain,
+            .older_than    = older_than,
+            .max_size      = max_size,
+            .all           = all,
+            .dry_run       = dry_run,
         },
         rstd::move(command),
     };
@@ -1430,6 +1509,7 @@ auto make_schema() -> Result<CliSchema, DefinitionError> {
     auto build    = make_build_definition();
     auto run      = make_build_definition(true);
     auto clean    = make_clean_definition();
+    auto cache    = make_cache_definition();
     auto install  = make_install_definition();
     auto test     = make_test_definition();
     auto bench    = make_bench_definition();
@@ -1466,6 +1546,7 @@ auto make_schema() -> Result<CliSchema, DefinitionError> {
     root.add_subcommand(rstd::move(build.command));
     root.add_subcommand(rstd::move(run.command));
     root.add_subcommand(rstd::move(clean.command));
+    root.add_subcommand(rstd::move(cache.command));
     root.add_subcommand(rstd::move(install.command));
     root.add_subcommand(rstd::move(test.command));
     root.add_subcommand(rstd::move(bench.command));
@@ -1492,6 +1573,7 @@ auto make_schema() -> Result<CliSchema, DefinitionError> {
         .build    = rstd::move(build.schema),
         .run      = rstd::move(run.schema),
         .clean    = rstd::move(clean.schema),
+        .cache    = rstd::move(cache.schema),
         .install  = rstd::move(install.schema),
         .test     = rstd::move(test.schema),
         .bench    = rstd::move(bench.schema),
@@ -1689,6 +1771,29 @@ auto CleanSchema::decode(const Matches& matches) const -> Result<CleanOptions, C
     return Ok(CleanOptions {
         .profile         = rstd_try(optional_profile(matches, profile)),
         .build_directory = rstd_try(optional_path(matches, build_directory)),
+    });
+}
+
+auto CacheSchema::decode(const Matches& matches) const
+    -> Result<CachePruneOptions, CliDecodeError> {
+    auto child = matches.subcommand_matches(prune);
+    if (child.is_none()) return Err(CliDecodeError::CommandMismatch("cache"_Str));
+
+    const auto& args = **child;
+    auto        age  = rstd_try(optional_value(args, older_than));
+    auto        size = rstd_try(optional_value(args, max_size));
+    return Ok(CachePruneOptions {
+        .request =
+            lito::BuildCachePruneRequest {
+                .package            = rstd_try(optional_string(args, package)),
+                .source_origin      = rstd_try(optional_string(args, source_origin)),
+                .target             = rstd_try(optional_string(args, target)),
+                .toolchain          = rstd_try(optional_string(args, toolchain)),
+                .older_than_seconds = age.is_some() ? Some<u64>(**age) : None(),
+                .max_size_bytes     = size.is_some() ? Some<u64>(**size) : None(),
+                .dry_run            = rstd_try(flag_value(args, dry_run)),
+            },
+        .all = rstd_try(flag_value(args, all)),
     });
 }
 
@@ -2160,6 +2265,9 @@ auto decode_command(const CliSchema& schema, const Matches& matches)
         auto options = rstd_try(schema.clean.decode(**child));
         return Ok(CliCommand::Clean(rstd::move(options)));
     }
+    if (auto child = matches.subcommand_matches(schema.cache.command); child.is_some()) {
+        return Ok(CliCommand::CachePrune(rstd_try(schema.cache.decode(**child))));
+    }
     if (auto child = matches.subcommand_matches(schema.install.command); child.is_some()) {
         auto options = rstd_try(schema.install.decode(**child));
         return Ok(CliCommand::Install(rstd::move(options)));
@@ -2267,6 +2375,10 @@ auto decode_invocation(const CliSchema& schema, const Matches& matches)
     if (command.is_Config() && (no_config || ! overrides.is_empty())) {
         return Err(CliDecodeError::InvalidUsage(
             "the config command cannot be combined with --no-config or --config"_Str));
+    }
+    if (command.is_CachePrune() && ! overrides.is_empty()) {
+        return Err(CliDecodeError::InvalidUsage(
+            "cache prune uses the user config and does not accept project --config overrides"_Str));
     }
     if (command.is_Registry() && (no_config || ! overrides.is_empty())) {
         return Err(CliDecodeError::InvalidUsage(

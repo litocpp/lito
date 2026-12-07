@@ -36,6 +36,11 @@ struct CleanOptions {
     Option<PathBuf>                          build_directory;
 };
 
+struct CachePruneOptions {
+    lito::BuildCachePruneRequest request;
+    bool                         all {};
+};
+
 struct ScanOptions {
     PathBuf                                  source;
     Vec<String>                              packages;
@@ -304,6 +309,7 @@ class CliCommand {
               (Build, (BuildOptions options;)),
               (Run, (BuildOptions options;)),
               (Clean, (CleanOptions options;)),
+              (CachePrune, (CachePruneOptions options;)),
               (Install, (InstallOptions options;)),
               (Test, (TestOptions options;)),
               (Bench, (BenchOptions options;)),

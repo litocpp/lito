@@ -197,6 +197,15 @@ auto install(InstallRequest request) -> InstallResult<InstallSummary> {
     const auto profile = request.build.profile->as_str();
 
     if (request.build_mode == InstallBuildMode::ReuseCompleted) {
+        auto base = BuildDirectory::resolve(request.build.selection.root.as_path(),
+                                            request.build.build_directory.as_path(),
+                                            profile);
+        auto output_lock =
+            BuildOutputLock::acquire(request.build.selection.root.as_path(), base.path());
+        if (output_lock.is_err()) {
+            return Err(
+                InstallError::Build(BuildError::Layout(rstd::move(output_lock).unwrap_err())));
+        }
         auto product =
             rstd_try(load_completed_build_product(request.build.selection.root.as_path(),
                                                   request.build.build_directory.as_path(),
@@ -326,6 +335,7 @@ auto install(InstallRequest request) -> InstallResult<InstallSummary> {
     for (const auto& variant : requirements.artifact_link_variants) {
         request.build.artifact_link_variants.push(variant.clone());
     }
+    auto output_lock = prepared.layout.output_lock()->clone();
     auto summary = rstd_try(build_prepared_project(request.build, resolver, rstd::move(prepared)));
     auto plan    = rstd_try(materialize_install_plan(rstd::move(recipes),
                                                      requirements,
