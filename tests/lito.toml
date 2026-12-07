@@ -8,6 +8,7 @@ link-stdlib = false
 sources = [
   "src/main.cpp",
   "src/support/safety.cppm",
+  "src/safety/borrow_projections.cpp",
   "src/safety/coroutine_frame.cpp",
   "src/safety/function_effects.cpp",
   "src/safety/interprocedural_borrow_escape.cpp",

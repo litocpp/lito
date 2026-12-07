@@ -14,6 +14,14 @@ using EscapeOrigins       = llvm::function_ref<PlaceSet(const clang::Expr*)>;
 using EscapePointerOutput = llvm::function_ref<void(const Place&, PlaceSet)>;
 
 auto has_escape_operations(const clang::FunctionDecl&, const EffectIndex* = nullptr) -> bool;
+auto borrow_path_prefix(const EscapePath& prefix, const EscapePath& path) -> bool;
+auto declared_borrow_transfers(const clang::FunctionDecl&) -> EscapeFacts;
+auto borrow_transfers(const clang::FunctionDecl&, const EffectIndex&) -> EscapeFacts;
+
+using BorrowInitializer =
+    llvm::function_ref<void(const clang::Expr*, clang::QualType, std::optional<Projection>)>;
+auto visit_borrow_initializers(const clang::ASTContext&, const clang::Expr&, BorrowInitializer)
+    -> bool;
 
 class BorrowEscapes {
     struct BorrowedPlace {

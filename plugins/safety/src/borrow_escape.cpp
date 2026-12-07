@@ -10,6 +10,15 @@ import :place;
 
 namespace safety_plugin
 {
+
+auto borrow_path_prefix(const EscapePath& prefix, const EscapePath& path) -> bool {
+    return prefix.size() <= path.size() &&
+           std::equal(prefix.begin(), prefix.end(), path.begin(), [](const auto& a, const auto& b) {
+               return a == b || (a == "i" && b.starts_with('i')) ||
+                      (b == "i" && a.starts_with('i'));
+           });
+}
+
 namespace
 {
 
@@ -39,6 +48,22 @@ auto may_carry_borrow(const clang::ASTContext& context, clang::QualType type, un
     if (type.isNull() || type->isDependentType()) return false;
     if (type->isPointerType() || type->isReferenceType() || is_borrowed(type)) return true;
     if (depth == 0) return true;
+    if (const auto* annotation = type_annotation(type, "safety::borrow_carrier")) {
+        if (annotation->args_size() == 0) return true;
+        const auto* specialization = llvm::dyn_cast_or_null<clang::ClassTemplateSpecializationDecl>(
+            type->getAsCXXRecordDecl());
+        if (specialization == nullptr) return true;
+        const auto& arguments = specialization->getTemplateArgs();
+        for (const auto* argument : annotation->args()) {
+            const auto index = argument->getIntegerConstantExpr(context);
+            if (! index || index->isNegative() || index->uge(arguments.size())) return true;
+            const auto& payload = arguments.get(index->getZExtValue());
+            if (payload.getKind() != clang::TemplateArgument::Type ||
+                may_carry_borrow(context, payload.getAsType(), depth - 1))
+                return true;
+        }
+        return false;
+    }
     if (const auto* array = context.getAsArrayType(type))
         return may_carry_borrow(context, array->getElementType(), depth - 1);
     const auto* record = type->getAsCXXRecordDecl();
@@ -97,12 +122,25 @@ auto origin_site(const Place& place) -> clang::SourceLocation {
 constexpr std::size_t max_path       = 16;
 constexpr std::size_t max_call_depth = 4;
 
-auto precedes(const EscapePath& prefix, const EscapePath& path) -> bool {
-    return prefix.size() <= path.size() &&
-           std::equal(prefix.begin(), prefix.end(), path.begin(), [](const auto& a, const auto& b) {
-               return a == b || (a == "i" && b.starts_with('i')) ||
-                      (b == "i" && a.starts_with('i'));
-           });
+auto declared_path(const clang::Expr& expression) -> std::optional<EscapePath> {
+    const auto* value = &expression;
+    if (const auto* constant = llvm::dyn_cast<clang::ConstantExpr>(value))
+        value = constant->getSubExpr();
+    const auto* literal = llvm::dyn_cast<clang::StringLiteral>(value->IgnoreParenImpCasts());
+    if (literal == nullptr || ! literal->isOrdinary()) return std::nullopt;
+    auto path      = EscapePath {};
+    auto remaining = literal->getString();
+    while (! remaining.empty()) {
+        const auto [part, rest] = remaining.split('.');
+        if (part.empty() || path.size() == max_path || ! llvm::all_of(part, [](char ch) {
+                return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+                       (ch >= '0' && ch <= '9') || ch == '_';
+            }))
+            return std::nullopt;
+        path.push_back("v:" + part.str());
+        remaining = rest;
+    }
+    return path;
 }
 
 auto join_path(EscapePath& first, const EscapePath& second) -> void {
@@ -252,6 +290,88 @@ auto storage_type(const clang::FunctionDecl& function, const Place& place) -> cl
 
 } // namespace
 
+auto declared_borrow_transfers(const clang::FunctionDecl& function) -> EscapeFacts {
+    auto        facts    = EscapeFacts {};
+    const auto* method   = llvm::dyn_cast<clang::CXXMethodDecl>(&function);
+    const auto  receiver = method != nullptr && method->isImplicitObjectMemberFunction();
+    const auto  read     = [&](const clang::FunctionDecl& source) {
+        for (const auto* annotation : source.specific_attrs<clang::AnnotateAttr>()) {
+            if (annotation->getAnnotation() != "safety::borrow_transfer" ||
+                annotation->args_size() != 3)
+                continue;
+            const auto args = annotation->args_begin();
+            const auto slot = (*args)->getIntegerConstantExpr(function.getASTContext());
+            if (! slot || ! slot->isSignedIntN(32)) continue;
+            const auto root = static_cast<int>(slot->getSExtValue());
+            if (root < (receiver ? -1 : 0) || root >= static_cast<int>(function.getNumParams()))
+                continue;
+            auto from = declared_path(**(args + 1));
+            auto to   = declared_path(**(args + 2));
+            if (from && to) facts.insert({ std::move(*to), { { root, std::move(*from) }, true } });
+        }
+    };
+    for (const auto* declaration : function.redecls()) read(*declaration);
+    if (const auto* pattern = function.getTemplateInstantiationPattern();
+        facts.empty() && pattern != nullptr && pattern != &function &&
+        pattern->getNumParams() == function.getNumParams())
+        for (const auto* declaration : pattern->redecls()) read(*declaration);
+    if (! facts.empty() &&
+        ! may_carry_borrow(function.getASTContext(), function.getReturnType(), 8))
+        return {};
+    return facts;
+}
+
+auto borrow_transfers(const clang::FunctionDecl& function, const EffectIndex& index)
+    -> EscapeFacts {
+    auto facts = declared_borrow_transfers(function);
+    if (! facts.empty() || index.escapes.empty() || ! active_call({ &function }) ||
+        ! may_carry_borrow(function.getASTContext(), function.getReturnType(), 8))
+        return facts;
+    if (const auto summary = index.escapes.find(effect_symbol(function));
+        summary != index.escapes.end())
+        for (const auto& fact : summary->second.returned)
+            if (fact.origin.carried) facts.insert(fact);
+    return facts;
+}
+
+auto visit_borrow_initializers(const clang::ASTContext& ast,
+                               const clang::Expr&       value,
+                               BorrowInitializer        visit) -> bool {
+    auto        inits       = llvm::ArrayRef<clang::Expr*> {};
+    const auto* union_field = static_cast<const clang::FieldDecl*>(nullptr);
+    if (const auto* list = llvm::dyn_cast<clang::InitListExpr>(&value)) {
+        if (const auto* semantic = list->getSemanticForm()) list = semantic;
+        inits       = list->inits();
+        union_field = list->getInitializedFieldInUnion();
+    } else if (const auto* list = llvm::dyn_cast<clang::CXXParenListInitExpr>(&value)) {
+        inits       = list->getInitExprs();
+        union_field = list->getInitializedFieldInUnion();
+    } else {
+        return false;
+    }
+    if (const auto* array = ast.getAsArrayType(value.getType())) {
+        for (unsigned i = 0; i < inits.size(); ++i)
+            visit(inits[i], array->getElementType(), Projection { .index = i });
+    } else if (const auto* record = value.getType()->getAsCXXRecordDecl()) {
+        if (union_field != nullptr) {
+            if (! inits.empty())
+                visit(inits.front(), union_field->getType(), Projection { .field = union_field });
+        } else {
+            unsigned index = 0;
+            for (const auto& base : record->bases()) {
+                if (index >= inits.size()) break;
+                visit(inits[index++], base.getType(), {});
+            }
+            for (const auto* field : record->fields()) {
+                if (field->isUnnamedBitField()) continue;
+                if (index >= inits.size()) break;
+                visit(inits[index++], field->getType(), Projection { .field = field });
+            }
+        }
+    }
+    return true;
+}
+
 auto has_escape_operations(const clang::FunctionDecl& function, const EffectIndex* index) -> bool {
     const auto& context = function.getASTContext();
     if (may_carry_borrow(context, function.getReturnType(), 8) ||
@@ -289,11 +409,11 @@ auto BorrowEscapes::prefix(Value& value, const EscapePath& path) -> void {
 auto BorrowEscapes::select(Value value, const EscapePath& path) -> Value {
     if (path.empty()) return value;
     std::erase_if(value, [&](auto& source) {
-        if (precedes(path, source.path)) {
+        if (borrow_path_prefix(path, source.path)) {
             source.path.erase(source.path.begin(), source.path.begin() + path.size());
             return false;
         }
-        if (! precedes(source.path, path)) return true;
+        if (! borrow_path_prefix(source.path, path)) return true;
         auto remainder = EscapePath(path.begin() + source.path.size(), path.end());
         source.path.clear();
         if (auto* symbolic = std::get_if<EscapeOrigin>(&source.origin);
@@ -525,6 +645,11 @@ auto BorrowEscapes::collect(const Context&     context,
     if (llvm::isa<clang::CallExpr>(value)) {
         const auto call = call_from(*value);
         if (active_call(call) && may_carry_borrow(ast, value_type, 8)) {
+            const auto declared = declared_borrow_transfers(*call.function);
+            if (! declared.empty()) {
+                for (const auto& fact : declared) append(instantiate(context, call, fact));
+                return result;
+            }
             if (context.extracting) {
                 auto edge = make_call(context, call);
                 if (bounded_call(edge, max_call_depth)) result.push_back({ {}, std::move(edge) });
@@ -594,41 +719,10 @@ auto BorrowEscapes::collect(const Context&     context,
         }
         return result;
     }
-    const auto aggregate_value = [&](llvm::ArrayRef<clang::Expr*> inits,
-                                     const clang::FieldDecl*      union_field) {
-        if (const auto* array = ast.getAsArrayType(value->getType())) {
-            for (unsigned i = 0; i < inits.size(); ++i)
-                append(collect(context, inits[i], array->getElementType()),
-                       Projection { .index = i });
-        } else if (const auto* record = value->getType()->getAsCXXRecordDecl()) {
-            if (union_field != nullptr) {
-                if (! inits.empty())
-                    append(collect(context, inits.front(), union_field->getType()),
-                           Projection { .field = union_field });
-            } else {
-                unsigned index = 0;
-                for (const auto& base : record->bases()) {
-                    if (index >= inits.size()) break;
-                    append(collect(context, inits[index++], base.getType()));
-                }
-                for (const auto* field : record->fields()) {
-                    if (field->isUnnamedBitField()) continue;
-                    if (index >= inits.size()) break;
-                    append(collect(context, inits[index++], field->getType()),
-                           Projection { .field = field });
-                }
-            }
-        }
-    };
-    if (const auto* list = llvm::dyn_cast<clang::InitListExpr>(value)) {
-        if (const auto* semantic = list->getSemanticForm()) list = semantic;
-        aggregate_value(list->inits(), list->getInitializedFieldInUnion());
+    if (visit_borrow_initializers(ast, *value, [&](const auto* init, auto type, auto projection) {
+            append(collect(context, init, type), projection);
+        }))
         return result;
-    }
-    if (const auto* list = llvm::dyn_cast<clang::CXXParenListInitExpr>(value)) {
-        aggregate_value(list->getInitExprs(), list->getInitializedFieldInUnion());
-        return result;
-    }
     if (const auto* init = llvm::dyn_cast<clang::CXXDefaultInitExpr>(value))
         return collect(context, init->getExpr(), value_type);
     if (value_type->isRecordType() || value_type->isArrayType()) {
@@ -733,7 +827,9 @@ auto BorrowEscapes::write(const Context&                 context,
             if (type.isNull() && ! source.path.empty()) continue;
             auto part =
                 project_effect(context.function, destination, type, { 0, source.path }, false);
-            source.path.clear();
+            // Logical variant paths survive even when the carrier's storage has no matching field.
+            const auto resolved = part.path.size() - destination.path.size();
+            source.path.erase(source.path.begin(), source.path.begin() + resolved);
             auto binding = Binding { std::move(part), std::move(source) };
             if (! llvm::is_contained(bindings_, binding)) bindings_.push_back(std::move(binding));
         }

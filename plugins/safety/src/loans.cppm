@@ -3,6 +3,7 @@ module safety:loans;
 import std;
 import safety.ffi.clang;
 import :borrow;
+import :effects;
 import :place;
 
 namespace safety_plugin
@@ -30,10 +31,11 @@ struct Borrow {
     bool                                     escaped {};
     bool                                     unproven {};
     bool                                     lifetime_only {};
+    EscapePath                               value_path;
 };
 
 using BorrowState = std::vector<Borrow>;
-using LiveViews   = std::unordered_set<const clang::VarDecl*>;
+using LiveViews   = std::unordered_map<const clang::VarDecl*, std::set<EscapePath>>;
 
 auto loan_permission(const clang::FunctionDecl& function) -> LoanPermission;
 auto aggregate_loan_origin(const clang::FunctionDecl& function, const clang::Expr& expression)
@@ -44,10 +46,12 @@ auto validate_loan_contract(
         diagnose) -> void;
 auto extend_loan(Borrow& borrow, LoanPermission permission, const clang::Expr& site, bool reborrow)
     -> void;
+auto live_view(const LiveViews&, const Borrow&) -> bool;
 auto check_loan_access(const BorrowState&    state,
                        const LiveViews&      live,
                        const Place&          storage,
                        const clang::VarDecl* view,
+                       const EscapePath&     path,
                        bool                  writes,
                        clang::SourceLocation location,
                        SafetyDiagnostic      diagnose) -> void;

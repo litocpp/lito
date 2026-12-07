@@ -3,6 +3,7 @@ module safety;
 import std;
 import safety.ffi.clang;
 import :borrow;
+import :borrow_escape;
 import :loans;
 import :place;
 
@@ -33,7 +34,7 @@ auto loan_location(const Borrow& borrow) -> clang::SourceLocation {
 
 auto live_loan(const Borrow& borrow, const LiveViews& live) -> bool {
     return borrow.invalidation.isInvalid() &&
-           (borrow.escaped || (borrow.moved.isInvalid() && live.contains(borrow.view)));
+           (borrow.escaped || (borrow.moved.isInvalid() && live_view(live, borrow)));
 }
 
 auto check_access(const BorrowState&    state,
@@ -173,16 +174,28 @@ auto extend_loan(Borrow& borrow, LoanPermission permission, const clang::Expr& s
     borrow.escaped    = false;
 }
 
+auto live_view(const LiveViews& live, const Borrow& borrow) -> bool {
+    const auto entry = live.find(borrow.view);
+    return entry != live.end() && llvm::any_of(entry->second, [&](const auto& path) {
+               return borrow_path_prefix(path, borrow.value_path) ||
+                      borrow_path_prefix(borrow.value_path, path);
+           });
+}
+
 auto check_loan_access(const BorrowState&    state,
                        const LiveViews&      live,
                        const Place&          storage,
                        const clang::VarDecl* view,
+                       const EscapePath&     path,
                        bool                  writes,
                        clang::SourceLocation location,
                        SafetyDiagnostic      diagnose) -> void {
     bool through_view = false;
     for (const auto& borrow : state) {
-        if (view == nullptr || borrow.view != view) continue;
+        if (view == nullptr || borrow.view != view ||
+            (! borrow_path_prefix(path, borrow.value_path) &&
+             ! borrow_path_prefix(borrow.value_path, path)))
+            continue;
         through_view = true;
         if (borrow.moved.isValid())
             diagnose(SafetyProblem::MovedBorrow, location, borrow.moved);

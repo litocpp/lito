@@ -22,21 +22,23 @@ auto annotated(const clang::Decl& declaration, llvm::StringRef name) -> bool {
     });
 }
 
-auto annotated_type(clang::QualType type, llvm::StringRef name) -> bool {
-    if (type.isNull() || type->isDependentType()) return false;
+auto type_annotation(clang::QualType type, llvm::StringRef name) -> const clang::AnnotateAttr* {
+    if (type.isNull() || type->isDependentType()) return nullptr;
     const auto* record = type->getAsCXXRecordDecl();
-    if (record == nullptr) return false;
-    for (const auto* declaration : record->redecls())
-        if (annotated(*declaration, name)) return true;
+    if (record == nullptr) return nullptr;
+    const auto find = [name](const clang::CXXRecordDecl& definition) -> const clang::AnnotateAttr* {
+        for (const auto* declaration : definition.redecls())
+            for (const auto* attribute : declaration->specific_attrs<clang::AnnotateAttr>())
+                if (attribute->getAnnotation() == name) return attribute;
+        return nullptr;
+    };
+    if (const auto* direct = find(*record)) return direct;
     const auto* pattern = record->getTemplateInstantiationPattern();
-    if (pattern == nullptr || pattern == record) return false;
-    for (const auto* declaration : pattern->redecls())
-        if (annotated(*declaration, name)) return true;
-    return false;
+    return pattern == nullptr || pattern == record ? nullptr : find(*pattern);
 }
 
 auto is_borrowed(clang::QualType type) -> bool {
-    return annotated_type(type, borrowed_annotation);
+    return type_annotation(type, borrowed_annotation) != nullptr;
 }
 
 auto borrows_from_caller(const clang::VarDecl& variable) -> bool {
@@ -44,7 +46,7 @@ auto borrows_from_caller(const clang::VarDecl& variable) -> bool {
 }
 
 auto is_owner(clang::QualType type) -> bool {
-    return annotated_type(type, owner_annotation) ||
+    return type_annotation(type, owner_annotation) != nullptr ||
            (! type.isNull() && type->isRecordType() && is_rstd_coroutine_task(type));
 }
 
@@ -648,7 +650,13 @@ struct Access {
     Place                 storage {};
     bool                  writes {};
     const clang::Expr*    expression {};
+    EscapePath            value_path;
 };
+
+auto borrow_access_path(const Place& storage, const clang::VarDecl* view) -> EscapePath {
+    if (view == nullptr || storage.root != view || storage.indirect) return {};
+    return effect_path(storage.path).value_or(EscapePath {});
+}
 
 struct Bind {
     const clang::VarDecl*       variable;
@@ -697,11 +705,31 @@ auto merge_borrows(BorrowState& state, const BorrowState& incoming) -> bool {
                        existing.invalidation.isValid() == borrow.invalidation.isValid() &&
                        existing.diagnosed_at_move == borrow.diagnosed_at_move &&
                        existing.lifetime_only == borrow.lifetime_only &&
-                       same_loan(existing, borrow);
+                       existing.value_path == borrow.value_path && same_loan(existing, borrow);
             }))
             state.push_back(borrow);
     }
     return state.size() != size;
+}
+
+auto project_borrow_values(BorrowState values, const EscapePath& select, const EscapePath& prefix)
+    -> BorrowState {
+    std::erase_if(values, [&](auto& borrow) {
+        if (borrow_path_prefix(select, borrow.value_path)) {
+            borrow.value_path.erase(borrow.value_path.begin(),
+                                    borrow.value_path.begin() + select.size());
+        } else if (borrow_path_prefix(borrow.value_path, select)) {
+            borrow.value_path.clear();
+        } else {
+            return true;
+        }
+        if (prefix.size() + borrow.value_path.size() <= 16)
+            borrow.value_path.insert(borrow.value_path.begin(), prefix.begin(), prefix.end());
+        else
+            borrow.value_path.clear();
+        return false;
+    });
+    return values;
 }
 
 auto merge_captures(FrameCaptures& state, const FrameCaptures& incoming) -> bool {
@@ -1061,13 +1089,19 @@ auto borrow_binding(const clang::Expr* expression) -> const clang::VarDecl* {
     return local_variable(expression);
 }
 
-auto has_loan_calls(const clang::Stmt* statement) -> bool {
+auto has_loan_calls(const clang::Stmt* statement, const EffectIndex& index) -> bool {
     if (statement == nullptr || llvm::isa<clang::LambdaExpr>(statement)) return false;
     if (const auto* call = llvm::dyn_cast<clang::CallExpr>(statement))
         if (const auto* callee = call->getDirectCallee();
-            callee != nullptr && loan_permission(*callee) != LoanPermission::Legacy)
+            callee != nullptr &&
+            (loan_permission(*callee) != LoanPermission::Legacy ||
+             llvm::any_of(borrow_transfers(*callee, index), [](const auto& transfer) {
+                 return ! transfer.path.empty() || ! transfer.origin.input.path.empty();
+             })))
             return true;
-    return llvm::any_of(statement->children(), has_loan_calls);
+    return llvm::any_of(statement->children(), [&](const auto* child) {
+        return has_loan_calls(child, index);
+    });
 }
 
 auto has_task_calls(const clang::Stmt* statement) -> bool {
@@ -1425,7 +1459,30 @@ class FunctionAnalysis {
             merge_borrows(result, origins(state, choice->getFalseExpr(), binding, trace_loan));
             return result;
         }
-        const auto  call            = call_from(*value);
+        if (check_loans_ &&
+            visit_borrow_initializers(
+                function_.getASTContext(), *value, [&](const auto* init, auto, auto part) {
+                    auto path =
+                        part ? effect_path({ *part }) : std::optional<EscapePath>(std::in_place);
+                    if (! path) return;
+                    auto values = origins(state, init, binding, trace_loan);
+                    merge_borrows(result, project_borrow_values(std::move(values), {}, *path));
+                }))
+            return result;
+        const auto call = call_from(*value);
+        if (call.function != nullptr && llvm::isa<clang::CallExpr>(value)) {
+            const auto transfers = borrow_transfers(*call.function, effect_index_);
+            for (const auto& transfer : transfers) {
+                const auto* source = argument_for(call, transfer.origin.input.root);
+                auto        values = origins(state, source, binding, trace_loan);
+                merge_borrows(result,
+                              project_borrow_values(
+                                  std::move(values), transfer.origin.input.path, transfer.path));
+            }
+            if (! result.empty() ||
+                (! transfers.empty() && ! declared_borrow_transfers(*call.function).empty()))
+                return result;
+        }
         const auto  permission      = check_loans_ && call.function != nullptr
                                           ? loan_permission(*call.function)
                                           : LoanPermission::Legacy;
@@ -1469,6 +1526,16 @@ class FunctionAnalysis {
                     record(std::move(*place));
             return result;
         }
+        if (check_loans_)
+            if (const auto* part = projection_base(*value)) {
+                const auto place = resolve_place(function_, value, PlaceKind::Storage);
+                if (! place.indirect && ! place.path.empty())
+                    if (auto path = effect_path({ place.path.back() })) {
+                        auto values = origins(state, part, binding, trace_loan);
+                        if (! values.empty())
+                            return project_borrow_values(std::move(values), *path, {});
+                    }
+            }
         if (expression->isPRValue() && value->getType()->isPointerType() &&
             llvm::isa<clang::MemberExpr>(value))
             return result;
@@ -1802,7 +1869,8 @@ class FunctionAnalysis {
         const auto valid  = [](const Borrow& borrow) {
             return borrow.invalidation.isInvalid() && borrow.moved.isInvalid();
         };
-        auto views = std::vector<const clang::VarDecl*>(live_->begin(), live_->end());
+        auto views = std::vector<const clang::VarDecl*> {};
+        for (const auto& [view, _] : *live_) views.push_back(view);
         std::ranges::sort(views, {}, [](const auto* view) {
             return view->getLocation().getRawEncoding();
         });
@@ -1812,14 +1880,14 @@ class FunctionAnalysis {
             bool has_valid   = false;
             bool has_expired = false;
             for (const auto& borrow : state.borrows)
-                if (borrow.view == view) {
+                if (borrow.view == view && live_view(*live_, borrow)) {
                     has_valid |= valid(borrow);
                     has_expired |= ! valid(borrow);
                 }
             if (has_valid || ! has_expired) merge_returned_places(result, source->second);
         }
         for (const auto& borrow : state.borrows)
-            if (valid(borrow) && (borrow.escaped || (live_->contains(borrow.view) &&
+            if (valid(borrow) && (borrow.escaped || (live_view(*live_, borrow) &&
                                                      ! state.alias_views.contains(borrow.view))))
                 if (auto source = alias_source(function_, borrow.owner))
                     result.direct.places.insert(std::move(*source));
@@ -1976,12 +2044,14 @@ class FunctionAnalysis {
                            Place                 place,
                            const clang::VarDecl* view,
                            bool                  writes,
-                           clang::SourceLocation location) -> void {
+                           clang::SourceLocation location,
+                           const EscapePath&     path = {}) -> void {
         if (! check_loans_ || ! reporting_) return;
         check_loan_access(state,
                           *live_,
                           place,
                           view,
+                          path,
                           writes,
                           location,
                           [&](SafetyProblem problem, auto at, auto related) {
@@ -2018,15 +2088,21 @@ class FunctionAnalysis {
         if (method != nullptr && method->getOverloadedOperator() == clang::OO_Equal &&
             method->isDefaulted())
             return;
+        const auto transfers =
+            call.function == nullptr ? EscapeFacts {} : declared_borrow_transfers(*call.function);
         auto write = [&](const clang::Expr*   target,
+                         int                  root,
                          clang::QualType      type   = {},
                          const RelativePlace* effect = nullptr) {
             auto targets = target_places(state, target, type, effect);
             if (targets.places.empty()) targets.places.emplace_back();
+            const auto carrier_storage = llvm::any_of(transfers, [&](const auto& fact) {
+                return fact.origin.input.root == root && ! fact.origin.input.path.empty();
+            });
             for (auto& storage : targets.places)
                 permission_access(state.borrows,
                                   std::move(storage),
-                                  borrow_binding(target),
+                                  carrier_storage ? nullptr : borrow_binding(target),
                                   true,
                                   expression->getExprLoc());
         };
@@ -2034,18 +2110,21 @@ class FunctionAnalysis {
             for (const auto& effect : *summary->inferred) {
                 if (effect.root == -1 && ! modeled_target && call.receiver != nullptr &&
                     (permission == LoanPermission::Legacy || ! summary->borrows_receiver))
-                    write(call.receiver, {}, &effect);
+                    write(call.receiver, -1, {}, &effect);
                 if (effect.root >= 0 && static_cast<unsigned>(effect.root) >= first_argument &&
                     static_cast<std::size_t>(effect.root) < call.arguments.size() &&
                     static_cast<unsigned>(effect.root) < call.function->getNumParams() &&
                     (permission == LoanPermission::Legacy ||
                      ! summary->borrows_parameters[effect.root]))
-                    write(call.arguments[effect.root], parameter_type(call, effect.root), &effect);
+                    write(call.arguments[effect.root],
+                          effect.root,
+                          parameter_type(call, effect.root),
+                          &effect);
             }
         } else if (! modeled_target && method != nullptr && ! method->isConst() &&
                    call.receiver != nullptr &&
                    (permission == LoanPermission::Legacy || ! summary->borrows_receiver)) {
-            write(call.receiver);
+            write(call.receiver, -1);
         }
         const auto* signature =
             call.function == nullptr ? indirect_signature(*expression) : nullptr;
@@ -2062,7 +2141,7 @@ class FunctionAnalysis {
             if (permission != LoanPermission::Legacy && summary->borrows_parameters[index])
                 continue;
             if ((summary == nullptr || summary->inferred == nullptr) && writable_pointee(type))
-                write(argument, type);
+                write(argument, static_cast<int>(index), type);
             const auto* operand = owner_operand(borrow_value(argument));
             const auto* address = llvm::dyn_cast_or_null<clang::UnaryOperator>(operand);
             if (address != nullptr && address->getOpcode() == clang::UO_AddrOf)
@@ -2107,7 +2186,7 @@ class FunctionAnalysis {
             if (borrow.invalidation.isInvalid() &&
                 overlap(borrow.owner, origin) != Overlap::Disjoint) {
                 borrow.invalidation = location;
-                if (live != nullptr && live->contains(borrow.view)) {
+                if (live != nullptr && live_view(*live, borrow)) {
                     borrow.diagnosed_at_move = true;
                     diagnose(SafetyProblem::MoveWithBorrow, location, borrow.view->getLocation());
                 }
@@ -2354,7 +2433,8 @@ class FunctionAnalysis {
     }
 
     auto build_events(const clang::CFG& cfg, bool uses_owner) -> BlockEvents {
-        std::unordered_set<const clang::Expr*> non_reads;
+        std::unordered_set<const clang::Expr*>                      non_reads;
+        std::unordered_map<const clang::Stmt*, std::vector<Access>> projected_reads;
         for (const auto* block : cfg)
             for (const auto& element : *block) {
                 const auto item = element.getAs<clang::CFGStmt>();
@@ -2366,6 +2446,35 @@ class FunctionAnalysis {
                 if (const auto* target = summarized_assignment(statement).first;
                     target != nullptr && write_only_assignment(statement, *target))
                     non_reads.insert(target->IgnoreParenImpCasts());
+                if (check_loans_ && llvm::isa<clang::CallExpr>(statement)) {
+                    const auto call = call_from(statement);
+                    if (call.function != nullptr)
+                        for (const auto& fact : borrow_transfers(*call.function, effect_index_)) {
+                            const auto& input = fact.origin.input;
+                            const auto* value =
+                                owner_operand(borrow_value(argument_for(call, input.root)));
+                            const auto* view = borrow_binding(value);
+                            if (view == nullptr || input.path.empty()) continue;
+                            auto storage = resolve_place(function_, value, PlaceKind::Storage);
+                            auto path    = borrow_access_path(storage, view);
+                            path.append_range(input.path);
+                            non_reads.insert(value);
+                            if (input.root == -1)
+                                non_reads.insert(llvm::cast<clang::CallExpr>(statement)
+                                                     .getCallee()
+                                                     ->IgnoreParenImpCasts());
+                            auto owner = uses_owner
+                                             ? resolve_place(function_, value, PlaceKind::Owner)
+                                             : Place {};
+                            projected_reads[&statement].push_back({ std::move(owner),
+                                                                    view,
+                                                                    value->getExprLoc(),
+                                                                    std::move(storage),
+                                                                    false,
+                                                                    value,
+                                                                    std::move(path) });
+                        }
+                }
                 if (uses_owner) record_preserved_moves(call_from(statement));
             }
 
@@ -2396,6 +2505,9 @@ class FunctionAnalysis {
                 const auto item = element.getAs<clang::CFGStmt>();
                 if (! item) continue;
                 const auto* statement = item->getStmt();
+                if (const auto reads = projected_reads.find(statement);
+                    reads != projected_reads.end())
+                    for (auto& read : reads->second) events.emplace_back(std::move(read));
                 if (llvm::isa<clang::CallExpr, clang::CXXConstructExpr>(statement))
                     events.emplace_back(Invocation { statement, call_from(*statement) });
                 if (check_loans_ || alias_recipe_ != nullptr) {
@@ -2472,13 +2584,15 @@ class FunctionAnalysis {
                         view = nullptr;
                     auto storage =
                         check_loans_ ? resolve_place(function_, use, PlaceKind::Storage) : Place {};
+                    auto path = borrow_access_path(storage, view);
                     if (owner || view != nullptr || storage || (check_pointers_ && check_loans_))
                         events.emplace_back(Access { std::move(owner),
                                                      view,
                                                      use->getExprLoc(),
                                                      std::move(storage),
                                                      false,
-                                                     use });
+                                                     use,
+                                                     std::move(path) });
                 }
             }
         }
@@ -2571,12 +2685,15 @@ class FunctionAnalysis {
             if (places.places.empty()) places.places.push_back(use->storage);
             for (const auto& place : places.places) {
                 if (use->writes) record_alias_write(state, place, use->location);
-                permission_access(state.borrows, place, use->view, use->writes, use->location);
+                permission_access(
+                    state.borrows, place, use->view, use->writes, use->location, use->value_path);
             }
             check_use(state.owners, use->owner, use->location);
             if (use->view != nullptr)
                 for (const auto& borrow : state.borrows)
                     if (borrow.view == use->view && borrow.invalidation.isValid() &&
+                        (borrow_path_prefix(use->value_path, borrow.value_path) ||
+                         borrow_path_prefix(borrow.value_path, use->value_path)) &&
                         ! borrow.diagnosed_at_move) {
                         diagnose(
                             SafetyProblem::InvalidatedBorrow, use->location, borrow.invalidation);
@@ -2636,7 +2753,7 @@ class FunctionAnalysis {
                 live.erase(binding->variable);
             } else if (const auto* use = std::get_if<Access>(&event);
                        use != nullptr && use->view != nullptr) {
-                live.insert(use->view);
+                live[use->view].insert(use->value_path);
             }
         };
         std::vector<LiveViews> inputs(cfg.getNumBlockIDs());
@@ -2645,7 +2762,8 @@ class FunctionAnalysis {
             for (const auto& edge : block.succs()) {
                 if (const auto* successor = edge.getReachableBlock()) {
                     const auto& source = inputs[successor->getBlockID()];
-                    live.insert(source.begin(), source.end());
+                    for (const auto& [view, paths] : source)
+                        live[view].insert(paths.begin(), paths.end());
                 }
             }
             return live;
@@ -2721,12 +2839,12 @@ public:
         check_tasks_ =
             ! extracting && (coroutine_body_ || is_rstd_coroutine_task(function_.getReturnType()) ||
                              has_task_calls(function_.getBody()));
-        check_pointers_ = has_local_pointer_bindings(function_);
-        check_escapes_  = extracting ? escape_recipe_ != nullptr
-                                     : has_escape_operations(function_, &effect_index_);
-        returns_loan_   = loan_permission(function_);
-        check_loans_ =
-            returns_loan_ != LoanPermission::Legacy || has_loan_calls(function_.getBody());
+        check_pointers_       = has_local_pointer_bindings(function_);
+        check_escapes_        = extracting ? escape_recipe_ != nullptr
+                                           : has_escape_operations(function_, &effect_index_);
+        returns_loan_         = loan_permission(function_);
+        check_loans_          = returns_loan_ != LoanPermission::Legacy ||
+                                has_loan_calls(function_.getBody(), effect_index_);
         check_native_borrows_ = ! effect_index_.returned_borrows.empty() &&
                                 has_native_borrow_calls(function_.getBody());
         const auto& summary   = effects(function_);
@@ -2786,7 +2904,8 @@ public:
         if (escape_recipe_ != nullptr) entry.escapes.initialize(function_);
         for (const auto* parameter : function_.parameters())
             if (borrows_from_caller(*parameter))
-                entry.borrows.push_back({ parameter, Place { parameter, {} }, {} });
+                entry.borrows.push_back(
+                    { .view = parameter, .owner = { parameter, {} }, .lifetime_only = true });
         const auto recover = [&](FunctionState& state, const clang::CFGElement& element) {
             const auto invalidates = [&](const Place& place, auto location) {
                 invalidate(state.borrows, place, location);
