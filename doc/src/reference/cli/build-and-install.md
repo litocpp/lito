@@ -233,6 +233,12 @@ The [user build cache](../config/precedence-and-locations.md#global-user-config)
 build directories. A build checks its project cache first and can restore compatible compile
 outputs from the user cache after a project miss.
 
+Lito verifies the selected C and C++ compiler drivers independently. Compiler wrappers whose
+underlying driver cannot be verified still run normally. Lito recompiles their units on each
+build and bypasses both compile caches. On macOS this includes the standard
+`/usr/bin/clang` and `/usr/bin/clang++` launchers. A direct LLVM or Command Line Tools compiler
+can be used for cache reuse.
+
 Ordinary object files without module or plugin inputs can be restored into different build
 directories. Different projects can reuse an ordinary dependency object when its source and
 effective compiler inputs match. Native x86-64 Linux builds with Clang 22 or 23 can also reuse
@@ -242,8 +248,10 @@ participate in the cache key. Other toolchains and plugin invocations retain the
 in the compile key.
 
 For containers sharing a cache volume, use consistent mount paths for sources, toolchains, and
-SDKs. Lito rechecks scan inputs around shared-cache restoration and compilation. A detected input
-change stops the affected action. If the inputs cannot be verified, Lito skips the shared cache.
+SDKs. On a cold scan, Lito checks the exact source and header bytes read by the frontend before
+writing the scan record. It also rechecks scan inputs around shared-cache restoration and
+compilation. A detected input change stops the affected action. If the inputs cannot be verified,
+Lito skips the shared cache.
 Before publishing a result, Lito checks the compiler's dependency file against its tracked inputs.
 
 The timing file includes shared-cache hits, misses, skips, restore errors, publications, restored

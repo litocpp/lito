@@ -30,7 +30,12 @@ namespace lito
 namespace
 {
 
-constexpr auto SCAN_CACHE_VERSION = u64(12);
+constexpr auto SCAN_CACHE_VERSION = u64(13);
+
+auto scan_input_changed(ref<rstd::path::Path> path) -> CacheError {
+    return CacheError::Record(
+        rstd::format("scan input '{}' changed while being read; retry the build", path));
+}
 
 auto compile_stamp(const rstd::fs::Metadata& metadata) -> CompileFileStamp {
     return CompileFileStamp {
@@ -111,15 +116,17 @@ auto missing_compile_file(const rstd::io::error::Error& error) -> CompileInputSt
                : CompileInputStatus::Unavailable;
 }
 
-auto validate_compile_file(const FileFingerprint& input) -> CompileInputStatus {
+auto validate_compile_file(const FileFingerprint& input,
+                           ref<rstd::path::Path>  path,
+                           bool                   freshly_hashed = false) -> CompileInputStatus {
     using Status = CompileInputStatus;
-    auto path    = input.physical.as_path();
     auto current = inspect_compile_file(path);
     if (current.is_err()) return missing_compile_file(current.unwrap_err());
     if (! current->regular || current->size != input.size) return Status::Changed;
     if (input.stamp.is_some() && compile_stamp_differs(*input.stamp, *current))
         return Status::Changed;
-    if (! input.recheck_content && current->changed.is_some()) return Status::Stable;
+    if (freshly_hashed || (! input.recheck_content && current->changed.is_some()))
+        return Status::Stable;
 
     auto file = rstd::fs::File::open(path);
     if (file.is_err()) return missing_compile_file(file.unwrap_err());
@@ -365,7 +372,7 @@ auto ScanCacheSession::miss(ScanCacheMissReason reason) -> CacheResult<ScanCache
     return Ok(ScanCacheLookup { .reason = reason });
 }
 
-auto ScanCacheSession::file_fingerprint(ref<rstd::path::Path> path)
+auto ScanCacheSession::file_fingerprint(ref<rstd::path::Path> path, bool verify_current)
     -> CacheResult<FileFingerprint> {
     auto text = path_string(path);
     if (text.is_err()) return Err(rstd::move(text).unwrap_err());
@@ -392,14 +399,14 @@ auto ScanCacheSession::file_fingerprint(ref<rstd::path::Path> path)
     auto initialized = false;
     auto stored      = entry.cell->get_or_init([&]() -> FingerprintResult {
         initialized   = true;
-        auto metadata = rstd::fs::metadata(content);
+        auto metadata = inspect_compile_file(content);
         if (metadata.is_err()) {
             return Err(rstd::sync::Arc<CacheError>::make(CacheError::SharedIo(
                 "inspect scan cache input"_Str,
                 PathBuf::from(path),
                 rstd::sync::Arc<rstd::io::error::Error>::make(rstd::move(metadata).unwrap_err()))));
         }
-        if (! metadata->is_file()) {
+        if (! metadata->regular) {
             return Err(rstd::sync::Arc<CacheError>::make(
                 CacheError::Record(rstd::format("scan cache input '{}' is not a file", path))));
         }
@@ -411,16 +418,17 @@ auto ScanCacheSession::file_fingerprint(ref<rstd::path::Path> path)
                 rstd::sync::Arc<rstd::io::error::Error>::make(rstd::move(opened).unwrap_err()))));
         }
         auto file    = rstd::move(opened).unwrap_unchecked();
-        auto stamp   = Option<CompileFileStamp> {};
+        auto stamp   = inspect_compile_file(file);
         auto changed = [&]() -> FingerprintResult {
-            return Err(rstd::sync::Arc<CacheError>::make(CacheError::Record(
-                rstd::format("scan input '{}' changed while being read; retry the build", path))));
+            return Err(rstd::sync::Arc<CacheError>::make(scan_input_changed(path)));
         };
-        if (state_->collect_compile_evidence) {
-            stamp = inspect_compile_file(file).ok();
-            if (stamp.is_some() && compile_stamp_differs(compile_stamp(*metadata), *stamp))
-                return changed();
+        if (stamp.is_err()) {
+            return Err(rstd::sync::Arc<CacheError>::make(CacheError::SharedIo(
+                "inspect open scan cache input"_Str,
+                PathBuf::from(path),
+                rstd::sync::Arc<rstd::io::error::Error>::make(rstd::move(stamp).unwrap_err()))));
         }
+        if (compile_stamp_differs(*metadata, *stamp)) return changed();
         auto digest = rstd_try(licrypto::Sha256::make().map_err([](licrypto::Error error) {
             return rstd::sync::Arc<CacheError>::make(
                 CacheError::Crypto(rstd::sync::Arc<licrypto::Error>::make(rstd::move(error))));
@@ -461,25 +469,25 @@ auto ScanCacheSession::file_fingerprint(ref<rstd::path::Path> path)
                                  rstd::sync::Arc<licrypto::Error>::make(rstd::move(error))));
                          }));
         }
-        auto recheck_content = true;
-        if (stamp.is_some()) {
-            auto after = inspect_compile_file(file);
-            if (after.is_ok()) {
-                if (compile_stamp_differs(*stamp, *after)) return changed();
-                recheck_content = compile_stamp_is_fresh(*stamp) || after->changed.is_none();
-            }
+        auto after = inspect_compile_file(file);
+        if (after.is_err()) {
+            return Err(rstd::sync::Arc<CacheError>::make(CacheError::SharedIo(
+                "reinspect scan cache input"_Str,
+                PathBuf::from(path),
+                rstd::sync::Arc<rstd::io::error::Error>::make(rstd::move(after).unwrap_err()))));
         }
+        if (compile_stamp_differs(*stamp, *after)) return changed();
         return Ok(FileFingerprint {
             .path        = PathBuf::from(path),
-            .size        = metadata->size(),
+            .size        = stamp->size,
             .fingerprint = licrypto::sha256_hex(
                 rstd_try(rstd::move(digest).finalize().map_err([](licrypto::Error error) {
                     return rstd::sync::Arc<CacheError>::make(CacheError::Crypto(
                         rstd::sync::Arc<licrypto::Error>::make(rstd::move(error))));
                 }))),
             .physical = state_->collect_compile_evidence ? PathBuf::from(content) : PathBuf::make(),
-            .stamp    = stamp,
-            .recheck_content = recheck_content,
+            .stamp    = Some(*stamp),
+            .recheck_content = compile_stamp_is_fresh(*stamp) || after->changed.is_none(),
             .volatile_macros = volatile_macros,
         });
     });
@@ -501,7 +509,70 @@ auto ScanCacheSession::file_fingerprint(ref<rstd::path::Path> path)
             (void)fields->entries.remove(key.as_str());
         }
     }
+    if (verify_current && stored->is_ok()) {
+        auto status = validate_compile_file(**stored, content, initialized);
+        if (status == CompileInputStatus::Changed) return Err(scan_input_changed(path));
+        if (status == CompileInputStatus::Unavailable) {
+            return Err(
+                CacheError::Record(rstd::format("cannot verify current scan input '{}'", path)));
+        }
+    }
     return clone_fingerprint_result(*stored);
+}
+
+auto ScanCacheSession::snapshot_matches(const frontend::lexical::SharedSourceSnapshot& snapshot,
+                                        ref<str> fingerprint) -> CacheResult<bool> {
+    auto path = rstd_try(path_string(snapshot->path.as_path()));
+    auto cell = [&] {
+        auto fields = state_->fingerprints.lock().unwrap_unchecked();
+        auto found  = fields->snapshots.get(path.as_str());
+        if (found.is_some() && (*found)->source.as_ptr() == snapshot.as_ptr())
+            return (*found)->cell.clone();
+        auto created = SharedSnapshotCell::make();
+        fields->snapshots.insert(rstd::move(path),
+                                 SnapshotDigest { snapshot.downgrade(), created.clone() });
+        return created;
+    }();
+    auto digest   = cell->get_or_init([&]() -> SnapshotDigestResult {
+        return licrypto::sha256_hex(snapshot->contents.as_bytes())
+            .map_err([](licrypto::Error error) {
+                return rstd::sync::Arc<CacheError>::make(
+                    CacheError::Crypto(rstd::sync::Arc<licrypto::Error>::make(rstd::move(error))));
+            });
+    });
+    auto borrowed = digest->as_ref();
+    if (borrowed.is_err()) return Err(clone_error(borrowed.unwrap_err_unchecked()));
+    return Ok(borrowed.unwrap_unchecked() == fingerprint);
+}
+
+auto ScanCacheSession::validate_source_snapshots(
+    const FileFingerprint&                                      source,
+    const rstd::collections::BTreeMap<String, FileFingerprint>& files,
+    const Vec<frontend::SourceSnapshotObservation>&             snapshots) -> CacheResult<empty> {
+    if (snapshots.is_empty() || snapshots[usize {}].path() != source.path.as_path()) {
+        return Err(CacheError::Record(
+            rstd::format("missing frontend snapshot for scan input '{}'", source.path.as_path())));
+    }
+    for (const auto& observed : snapshots) {
+        auto        path = observed.path();
+        const auto* file = rstd::addressof(source);
+        if (path != source.path.as_path()) {
+            auto text  = rstd_try(path_string(path));
+            auto found = files.get(text.as_str());
+            if (found.is_none()) {
+                return Err(CacheError::Record(
+                    rstd::format("missing fingerprint for frontend scan input '{}'", path)));
+            }
+            file = rstd::addressof(**found);
+        }
+        if (file->size != observed.snapshot->contents.len().as_cast<u64>()) {
+            return Err(scan_input_changed(path));
+        }
+        if (! rstd_try(snapshot_matches(observed.snapshot, file->fingerprint.as_str()))) {
+            return Err(scan_input_changed(path));
+        }
+    }
+    return Ok(empty {});
 }
 
 auto ScanCacheSession::receipt(const ScanCacheInput&                                       input,
@@ -520,7 +591,7 @@ auto ScanCacheSession::receipt(const ScanCacheInput&                            
         return Ok(empty {});
     };
     // The project environment scopes the stored record, while this receipt identifies its inputs.
-    hash.add("lito-scan-receipt-v3"_str);
+    hash.add("lito-scan-receipt-v4"_str);
     hash.add(SCAN_RECIPE);
     hash.add(input.target.as_str());
     hash.add(input.context_identity.as_str());
@@ -631,7 +702,7 @@ auto ScanCacheSession::validate_compile_inputs(const CompileScanEvidence& eviden
         auto resolved = state_->sources.resolve(file.path.as_path());
         if (resolved.is_ok() && resolved->physical.as_path() != file.physical.as_path())
             return Status::Changed;
-        auto checked = validate_compile_file(file);
+        auto checked = validate_compile_file(file, file.physical.as_path());
         if (checked == Status::Changed) return Status::Changed;
         if (checked == Status::Unavailable || resolved.is_err() || file.volatile_macros)
             status = Status::Unavailable;
@@ -828,25 +899,44 @@ auto ScanCacheSession::lookup(const ScanCacheInput& input) -> CacheResult<ScanCa
 auto ScanCacheSession::publish(const ScanCacheInput&              input,
                                frontend::UncachedFrontendAnalysis value)
     -> CacheResult<frontend::FrontendAnalysis> {
-    auto source_file = file_fingerprint(input.source.as_path());
+    auto source_file = file_fingerprint(input.source.as_path(), true);
     if (source_file.is_err()) return Err(rstd::move(source_file).unwrap_err());
     auto files = rstd::collections::BTreeMap<String, FileFingerprint>::make();
     for (const auto& header : value.result.header_inputs) {
         auto path = path_string(header.as_path());
         if (path.is_err()) return Err(rstd::move(path).unwrap_err());
         if (files.contains_key(path->as_str())) continue;
-        auto file = file_fingerprint(header.as_path());
+        auto file = file_fingerprint(header.as_path(), true);
         if (file.is_err()) return Err(rstd::move(file).unwrap_err());
         files.insert(rstd::move(path).unwrap(), rstd::move(file).unwrap());
     }
     for (const auto& embedded : value.result.embedded_inputs) {
-        auto path = path_string(embedded.path.as_path());
-        if (path.is_err()) return Err(rstd::move(path).unwrap_err());
-        if (files.contains_key(path->as_str())) continue;
-        auto file = file_fingerprint(embedded.path.as_path());
-        if (file.is_err()) return Err(rstd::move(file).unwrap_err());
-        files.insert(rstd::move(path).unwrap(), rstd::move(file).unwrap());
+        auto path = rstd_try(path_string(embedded.path.as_path()));
+        if (! files.contains_key(path.as_str())) {
+            auto file = rstd_try(file_fingerprint(embedded.path.as_path(), true));
+            files.insert(path.clone(), rstd::move(file));
+        }
+        const auto& file = **files.get(path.as_str());
+        if (file.size != embedded.size || file.fingerprint.as_str() != embedded.digest.as_str()) {
+            return Err(scan_input_changed(embedded.path.as_path()));
+        }
     }
+    rstd_try(validate_source_snapshots(*source_file, files, value.source_snapshots));
+    auto validate_lookups = [](const auto& lookups) -> CacheResult<empty> {
+        for (const auto& lookup : lookups) {
+            auto valid = frontend::validate(lookup);
+            if (valid.is_err()) return Err(CacheError::Record(rstd::move(valid).unwrap_err()));
+            if (! *valid) {
+                return Err(CacheError::Record(
+                    rstd::format("lookup for '{}' changed while scanning '{}'; retry the build",
+                                 lookup.name.as_str(),
+                                 lookup.including_path.as_path())));
+            }
+        }
+        return Ok(empty {});
+    };
+    rstd_try(validate_lookups(value.include_lookups));
+    rstd_try(validate_lookups(value.embed_lookups));
     auto scan_receipt = receipt(
         input, *source_file, files, value.include_lookups, value.embed_lookups, value.result);
     if (scan_receipt.is_err()) return Err(rstd::move(scan_receipt).unwrap_err());

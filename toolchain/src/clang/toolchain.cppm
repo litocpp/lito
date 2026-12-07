@@ -133,7 +133,8 @@ public:
     auto preprocess_with_environment(ref<rstd::path::Path>               source,
                                      const toolchain::PreparedScanInput& input,
                                      frontend::FrontendService&          frontend_service,
-                                     Observer&                           observer) const
+                                     Observer&                           observer,
+                                     bool collect_source_snapshots = false) const
         -> ToolchainResult<frontend::UncachedFrontendAnalysis> {
         frontend_service.record_analysis_build();
         auto includes = toolchain::ClangIncludeResolver(*input.environment);
@@ -147,9 +148,10 @@ public:
             auto consumer    = frontend::parser::HeaderDependencyConsumer::make();
             auto translation = preprocessor::preprocess_with_embeds_to(
                 preprocessor::PreprocessRequest {
-                    .source                 = PathBuf::from(source),
-                    .environment_identity   = input.environment->identity.clone(),
-                    .retain_active_comments = false,
+                    .source                   = PathBuf::from(source),
+                    .environment_identity     = input.environment->identity.clone(),
+                    .retain_active_comments   = false,
+                    .collect_source_snapshots = collect_source_snapshots,
                 },
                 frontend_service,
                 includes,
@@ -170,18 +172,20 @@ public:
                 return Err(rstd::into<ToolchainError>(rstd::move(parsed).unwrap_err()));
             }
             return Ok(frontend::UncachedFrontendAnalysis {
-                .result          = rstd::move(parsed).unwrap(),
-                .include_lookups = includes.take_dependencies(),
-                .embed_lookups   = embeds.take_dependencies(),
+                .result           = rstd::move(parsed).unwrap(),
+                .include_lookups  = includes.take_dependencies(),
+                .embed_lookups    = embeds.take_dependencies(),
+                .source_snapshots = rstd::move(translation->source_snapshots),
             });
         }
         auto identifiers = cpp::CppIdentifierTokenMatcher {};
         auto consumer    = frontend::parser::ModuleDependencyConsumer::make();
         auto translation = preprocessor::preprocess_with_embeds_to(
             preprocessor::PreprocessRequest {
-                .source                 = PathBuf::from(source),
-                .environment_identity   = input.environment->identity.clone(),
-                .retain_active_comments = false,
+                .source                   = PathBuf::from(source),
+                .environment_identity     = input.environment->identity.clone(),
+                .retain_active_comments   = false,
+                .collect_source_snapshots = collect_source_snapshots,
             },
             frontend_service,
             includes,
@@ -202,9 +206,10 @@ public:
             return Err(rstd::into<ToolchainError>(rstd::move(parsed).unwrap_err()));
         }
         return Ok(frontend::UncachedFrontendAnalysis {
-            .result          = rstd::move(parsed).unwrap(),
-            .include_lookups = includes.take_dependencies(),
-            .embed_lookups   = embeds.take_dependencies(),
+            .result           = rstd::move(parsed).unwrap(),
+            .include_lookups  = includes.take_dependencies(),
+            .embed_lookups    = embeds.take_dependencies(),
+            .source_snapshots = rstd::move(translation->source_snapshots),
         });
     }
 

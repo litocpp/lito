@@ -52,7 +52,7 @@ auto FrontendAnalysisTask::run() && -> BuildResult<FrontendAnalysisTaskOutcome> 
         auto preprocessor_span     = profiler.span(ScanProbe::Preprocessor);
         auto preprocessor_observer = PreprocessorTaskProfileObserver(profiler);
         auto analyzed              = toolchain_->preprocess_with_environment(
-            source_.as_path(), input_, frontend_service, preprocessor_observer);
+            source_.as_path(), input_, frontend_service, preprocessor_observer, true);
         auto observer_finished     = preprocessor_observer.finish();
         auto preprocessor_finished = profiler.complete(preprocessor_span);
         auto frontend_finished     = profiler.complete(frontend_span);

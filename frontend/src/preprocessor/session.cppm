@@ -3,6 +3,7 @@ export module lito.frontend.preprocessor:session;
 import rstd;
 import lito.frontend.lexical;
 import lito.frontend.memory;
+import lito.frontend.result;
 import :builtin;
 import :traits;
 import :macro;
@@ -45,6 +46,7 @@ struct PreprocessRequest {
     String              environment_identity;
     usize               maximum_include_depth { usize(200) };
     bool                retain_active_comments { true };
+    bool                collect_source_snapshots {};
 };
 
 struct PreprocessedTranslationUnit {
@@ -60,6 +62,7 @@ struct PreprocessedTranslationUnit {
     frontend::AttributeScopeUsage               attribute_scopes;
     usize                                       input_bytes {};
     PreprocessorStatistics                      statistics;
+    Vec<frontend::SourceSnapshotObservation>    source_snapshots;
 };
 
 template<typename Sources,
@@ -344,6 +347,7 @@ public:
             .attribute_scopes     = rstd::move(attribute_scopes_),
             .input_bytes          = input_bytes_,
             .statistics           = statistics,
+            .source_snapshots     = rstd::move(source_snapshots_),
         });
     }
 
@@ -1971,7 +1975,16 @@ private:
         ++raw_statistics_.files;
         raw_statistics_.source_tokens += (*loaded)->tokens.len().to_primitive();
         raw_statistics_.source_comments += (*loaded)->comments.len().to_primitive();
-        auto source = sources_.add((*loaded)->snapshot.clone());
+        auto snapshot = (*loaded)->snapshot.clone();
+        if (request_.collect_source_snapshots) {
+            source_snapshots_.push(frontend::SourceSnapshotObservation {
+                .snapshot       = snapshot.clone(),
+                .requested_path = path != snapshot->path.as_path()
+                                      ? Some(rstd::path::PathBuf::from(path))
+                                      : None<rstd::path::PathBuf>(),
+            });
+        }
+        auto source = sources_.add(rstd::move(snapshot));
         if (main_file) main_source_ = source;
         if (system) system_sources_.push(SourceId(source));
         if (path_value.is_some()) {
@@ -2193,6 +2206,7 @@ private:
     rstd::collections::BTreeMap<String, empty>  resolved_external_macros_;
     Vec<frontend::ExternalMacroMaterialization> external_macros_;
     Vec<frontend::EmbeddedInput>                embedded_inputs_;
+    Vec<frontend::SourceSnapshotObservation>    source_snapshots_;
     frontend::AttributeScopeUsage               attribute_scopes_ { .complete = true };
     Vec<SourceId>                               system_sources_;
     Vec<IncludeFrame>                           include_stack_;

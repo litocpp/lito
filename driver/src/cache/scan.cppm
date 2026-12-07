@@ -91,12 +91,21 @@ class ScanCacheSession {
     using FingerprintResult      = Result<FileFingerprint, SharedFingerprintError>;
     using FingerprintCell        = rstd::sync::OnceLock<FingerprintResult>;
     using SharedFingerprintCell  = rstd::sync::Arc<FingerprintCell>;
+    using SnapshotDigestResult   = Result<String, SharedFingerprintError>;
+    using SharedSnapshotCell     = rstd::sync::Arc<rstd::sync::OnceLock<SnapshotDigestResult>>;
+
+    struct SnapshotDigest {
+        rstd::sync::Weak<frontend::lexical::SourceSnapshot> source;
+        SharedSnapshotCell                                  cell;
+    };
 
     struct FingerprintFields {
         rstd::collections::HashMap<String, SharedFingerprintCell> entries;
+        rstd::collections::HashMap<String, SnapshotDigest>        snapshots;
 
         FingerprintFields()
-            : entries(rstd::collections::HashMap<String, SharedFingerprintCell>::make()) {}
+            : entries(rstd::collections::HashMap<String, SharedFingerprintCell>::make()),
+              snapshots(rstd::collections::HashMap<String, SnapshotDigest>::make()) {}
     };
 
     struct State {
@@ -137,7 +146,17 @@ class ScanCacheSession {
 
     auto miss(ScanCacheMissReason reason) -> CacheResult<ScanCacheLookup>;
 
-    auto file_fingerprint(ref<rstd::path::Path> path) -> CacheResult<FileFingerprint>;
+    auto file_fingerprint(ref<rstd::path::Path> path, bool verify_current = false)
+        -> CacheResult<FileFingerprint>;
+
+    auto snapshot_matches(const frontend::lexical::SharedSourceSnapshot& snapshot,
+                          ref<str> fingerprint) -> CacheResult<bool>;
+
+    auto
+    validate_source_snapshots(const FileFingerprint&                                      source,
+                              const rstd::collections::BTreeMap<String, FileFingerprint>& files,
+                              const Vec<frontend::SourceSnapshotObservation>&             snapshots)
+        -> CacheResult<empty>;
 
     void retain_compile_evidence(ref<str>                                             receipt,
                                  FileFingerprint                                      source,

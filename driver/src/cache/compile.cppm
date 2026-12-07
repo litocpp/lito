@@ -140,6 +140,7 @@ auto building_receipt_json(const CompileCacheReceipt& receipt) -> Json {
 
 class CacheDecision {
     bool                           current_ { false };
+    bool                           reusable_ {};
     CompileCacheReceipt            receipt_;
     PathBuf                        record_;
     Option<PathBuf>                object_;
@@ -147,12 +148,14 @@ class CacheDecision {
     Vec<PathBuf>                   stale_outputs_;
 
     CacheDecision(bool                           current,
+                  bool                           reusable,
                   CompileCacheReceipt            receipt,
                   PathBuf                        record,
                   Option<PathBuf>                object,
                   Option<CachedArtifactIdentity> object_identity,
                   Vec<PathBuf>                   stale_outputs)
         : current_(current),
+          reusable_(reusable),
           receipt_(rstd::move(receipt)),
           record_(rstd::move(record)),
           object_(rstd::move(object)),
@@ -450,9 +453,12 @@ public:
             if (! current_output) stale_outputs.push(rstd::move(path));
         }
 
-        auto current = record_current(unit, receipt, invocation.final_object);
+        auto current = invocation.supports_project_cache
+                           ? record_current(unit, receipt, invocation.final_object)
+                           : CacheResult<CurrentCompileRecord> { Ok(CurrentCompileRecord {}) };
         if (current.is_err()) return Err(rstd::move(current).unwrap_err());
         return Ok(CacheDecision { current->current,
+                                  invocation.supports_project_cache,
                                   rstd::move(receipt),
                                   unit.unit.cache_record.clone(),
                                   invocation.final_object.is_some()
@@ -566,6 +572,8 @@ public:
         if (complete_object.is_none()) {
             return Err(CacheError::Record("compile cache receipt is not an object"_Str));
         }
+        if (! decision.reusable_)
+            (**complete_object).insert("state"_Str, cache_string("uncacheable"_str));
         (**complete_object).insert("content-digests"_Str, Json::Object(rstd::move(digests)));
         for (const auto& output : decision.stale_outputs_) {
             auto removed = remove_owned_output(output.as_path(), owner_root_.as_path());

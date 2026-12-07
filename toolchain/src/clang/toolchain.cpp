@@ -28,6 +28,85 @@ using namespace rstd::literals;
 namespace lito
 {
 
+namespace
+{
+
+auto has_native_executable_header(ref<rstd::path::Path> path) -> bool {
+    auto opened = rstd::fs::File::open(path);
+    if (opened.is_err()) return false;
+    auto header = array<u8, 4> {};
+    if (rstd::io::read_exact(*opened, header.as_mut_slice()).is_err()) return false;
+#if defined(_WIN32)
+    return header[usize(0)] == u8('M') && header[usize(1)] == u8('Z');
+#else
+    auto matches = [&](u8 a, u8 b, u8 c, u8 d) {
+        return header[usize(0)] == a && header[usize(1)] == b && header[usize(2)] == c &&
+               header[usize(3)] == d;
+    };
+#if defined(__APPLE__)
+    return matches(u8(0xcf), u8(0xfa), u8(0xed), u8(0xfe)) ||
+           matches(u8(0xfe), u8(0xed), u8(0xfa), u8(0xcf)) ||
+           matches(u8(0xca), u8(0xfe), u8(0xba), u8(0xbe)) ||
+           matches(u8(0xca), u8(0xfe), u8(0xba), u8(0xbf));
+#else
+    return matches(u8(0x7f), u8('E'), u8('L'), u8('F'));
+#endif
+#endif
+}
+
+auto printed_cc1_executable(ref<str> output) -> Option<String> {
+    auto suffix = output.find("\" \"-cc1\" "_str);
+    if (suffix.is_none()) return None();
+    auto before = output.split_at(*suffix).get<0>();
+    auto line   = before.rsplit_once("\n"_str);
+    auto quoted = line.is_some() ? line->get<1>() : before;
+    while (auto remaining = quoted.strip_prefix(" "_str)) quoted = *remaining;
+    auto encoded = quoted.strip_prefix("\""_str);
+    if (encoded.is_none() || encoded->is_empty()) return None();
+    auto bytes = encoded->as_bytes();
+    auto path  = Vec<u8>::with_capacity(bytes.len());
+    for (usize index {}; index < bytes.len(); ++index) {
+        auto byte = bytes[index];
+        if (byte == u8('\\')) {
+            if (++index == bytes.len()) return None();
+            byte = bytes[index];
+            if (byte != u8('\\') && byte != u8('"')) return None();
+        } else if (byte == u8('"')) {
+            return None();
+        }
+        path.push(rstd::move(byte));
+    }
+    return String::from_utf8(rstd::move(path)).ok();
+}
+
+auto verifies_compiler_driver(ref<rstd::path::Path>             path,
+                              const rstd::fs::Metadata&         metadata,
+                              const ResolvedProcessEnvironment& environment) -> bool {
+    if (! has_native_executable_header(path)) return false;
+    auto command = Vec<String>::make();
+    if (toolchain::command::push_path(command, path).is_err()) return false;
+    toolchain::command::push_option(command, toolchain::clang_options::PRINT_COMMAND);
+    toolchain::command::push_option(command, toolchain::clang_options::SYNTAX_ONLY);
+    toolchain::command::push_option(command, toolchain::clang_options::LANGUAGE);
+    toolchain::command::push_option(command, toolchain::clang_options::C_SOURCE);
+    toolchain::command::push_option(command, toolchain::clang_options::STANDARD_INPUT);
+    auto driver = run_command(command, environment);
+    if (driver.is_err() || driver->exit_code != i32 {}) return false;
+    auto executable = printed_cc1_executable(driver->standard_error.as_str());
+    if (executable.is_none()) return false;
+    auto reported = PathBuf::from(executable->as_str());
+    if (! reported.as_path().is_absolute()) return false;
+    auto compiler = rstd::fs::canonicalize(path);
+    auto physical = rstd::fs::canonicalize(reported.as_path());
+    if (compiler.is_err() || physical.is_err()) return false;
+    if (physical->as_path() == compiler->as_path()) return true;
+    auto reported_metadata = rstd::fs::metadata(physical->as_path());
+    return reported_metadata.is_ok() && metadata.ino() != u64 {} &&
+           metadata.dev() == reported_metadata->dev() && metadata.ino() == reported_metadata->ino();
+}
+
+} // namespace
+
 auto ClangToolchain::create(const lito::config::ToolchainSpec& specification)
     -> ToolchainResult<ClangToolchain> {
     auto environment = ResolvedProcessEnvironment::resolve(ProcessEnvironmentSpec {});
@@ -315,6 +394,10 @@ auto ClangToolchain::create_impl(const lito::config::ToolchainSpec&     specific
         .c_size                 = c_compiler_metadata->size(),
         .c_modified_seconds     = c_timestamp.seconds,
         .c_modified_nanoseconds = c_timestamp.nanoseconds,
+        .verified_driver =
+            verifies_compiler_driver(compiler_path.as_path(), *compiler_metadata, environment),
+        .c_verified_driver =
+            verifies_compiler_driver(c_compiler_path.as_path(), *c_compiler_metadata, environment),
     };
     auto capabilities = cpp::CppToolchainCapabilities {
         .one_phase_bmi          = help->as_str().contains("-fmodule-output"_str),
@@ -1330,8 +1413,9 @@ auto ClangToolchain::prepare_compile(const cpp::PreparedUnit&                  p
             .identity_working_directory = rstd::move(identity).unwrap(),
             .staged_object              = rstd::move(staged_object).unwrap(),
             .final_object               = Some(prepared.unit.object.clone()),
+            .supports_project_cache     = compiler_identity_.c_verified_driver,
             .supports_shared_cache =
-                prepared.unit.source_overlay.is_none() &&
+                compiler_identity_.c_verified_driver && prepared.unit.source_overlay.is_none() &&
                 prepared.unit.context->language.as_C().options.vendor.is_empty(),
         });
     }
@@ -1343,7 +1427,8 @@ auto ClangToolchain::prepare_compile(const cpp::PreparedUnit&                  p
     const auto& source_unit           = prepared.unit.language.as_Cpp();
     const auto& scan                  = scan_result.language.as_Cpp().facts;
     const auto  provides_bmi          = scan.provided.is_some();
-    const auto  supports_shared_cache = prepared.unit.source_overlay.is_none() &&
+    const auto  supports_shared_cache = compiler_identity_.verified_driver &&
+                                        prepared.unit.source_overlay.is_none() &&
                                         cpp_context.options.vendor.is_empty() &&
                                         cpp_context.options.codegen.instrumentation.is_empty();
 #if defined(__linux__) && defined(__x86_64__)
@@ -1471,6 +1556,7 @@ auto ClangToolchain::prepare_compile(const cpp::PreparedUnit&                  p
             source_unit.bmi.is_some() ? Some(source_unit.bmi->path.clone()) : Option<PathBuf> {},
         .shared_cache_inputs         = rstd::move(shared_cache_inputs),
         .relocatable_cache_arguments = rstd::move(relocatable_cache_arguments),
+        .supports_project_cache      = compiler_identity_.verified_driver,
         .supports_shared_cache       = supports_shared_cache,
     });
 }

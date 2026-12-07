@@ -292,7 +292,7 @@ private:
         return Ok(Some(preprocessor::EmbedResolution {
             .path         = rstd::move(canonical_path),
             .search_index = search_index,
-            .size         = metadata->size(),
+            .size         = contents->len().as_cast<u64>(),
             .digest       = rstd_try(
                 licrypto::sha256_hex(contents->as_slice()).map_err([](licrypto::Error error) {
                     return preprocessor::Error::make(

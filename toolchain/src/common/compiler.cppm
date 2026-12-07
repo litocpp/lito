@@ -23,6 +23,8 @@ struct CompilerIdentity {
     u64     c_size {};
     i64     c_modified_seconds {};
     u32     c_modified_nanoseconds {};
+    bool    verified_driver {};
+    bool    c_verified_driver {};
 
     auto clone() const -> CompilerIdentity {
         return CompilerIdentity {
@@ -40,6 +42,8 @@ struct CompilerIdentity {
             .c_size                 = c_size,
             .c_modified_seconds     = c_modified_seconds,
             .c_modified_nanoseconds = c_modified_nanoseconds,
+            .verified_driver        = verified_driver,
+            .c_verified_driver      = c_verified_driver,
         };
     }
 };

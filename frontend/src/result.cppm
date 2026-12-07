@@ -1,6 +1,7 @@
 export module lito.frontend.result;
 
 import rstd;
+import lito.frontend.lexical;
 
 using namespace rstd::prelude;
 
@@ -200,10 +201,20 @@ struct FrontendSnapshot : DefaultInClass<FrontendSnapshot, Clone> {
     auto clone() const -> FrontendSnapshot;
 };
 
+struct SourceSnapshotObservation {
+    lexical::SharedSourceSnapshot snapshot;
+    Option<rstd::path::PathBuf>   requested_path;
+
+    auto path() const noexcept -> ref<rstd::path::Path> {
+        return requested_path.is_some() ? requested_path->as_path() : snapshot->path.as_path();
+    }
+};
+
 struct UncachedFrontendAnalysis {
-    FrontendResult               result;
-    Vec<IncludeLookupDependency> include_lookups;
-    Vec<EmbedLookupDependency>   embed_lookups;
+    FrontendResult                 result;
+    Vec<IncludeLookupDependency>   include_lookups;
+    Vec<EmbedLookupDependency>     embed_lookups;
+    Vec<SourceSnapshotObservation> source_snapshots;
 };
 
 enum class FrontendAnalysisOrigin

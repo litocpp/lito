@@ -36,6 +36,7 @@ struct CompileInvocation {
     Option<PathBuf>                 final_bmi;
     Vec<PathBuf>                    shared_cache_inputs;
     Vec<CompileSharedCacheArgument> relocatable_cache_arguments;
+    bool                            supports_project_cache {};
     bool                            supports_shared_cache {};
 
     auto clone() const -> CompileInvocation {
@@ -50,6 +51,7 @@ struct CompileInvocation {
             .final_bmi           = final_bmi.is_some() ? Some(final_bmi->clone()) : None(),
             .shared_cache_inputs = as<Clone>(shared_cache_inputs).clone(),
             .relocatable_cache_arguments = as<Clone>(relocatable_cache_arguments).clone(),
+            .supports_project_cache      = supports_project_cache,
             .supports_shared_cache       = supports_shared_cache,
         };
     }
