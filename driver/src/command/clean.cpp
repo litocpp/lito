@@ -50,7 +50,9 @@ auto clean(const CleanRequest& request) -> CommandResult<CleanSummary> {
                                               request.target.as_Directory().path.as_path());
     }
 
-    auto output_lock = BuildOutputLock::acquire(canonical_root->as_path(), target.path());
+    auto output_lock = BuildOutputLock::acquire(canonical_root->as_path(),
+                                                target.path(),
+                                                as<Clone>(request.global_cache_directory).clone());
     if (output_lock.is_err()) {
         return Err(rstd::into<CommandError>(rstd::move(output_lock).unwrap_err()));
     }
@@ -81,6 +83,10 @@ auto clean(const CleanRequest& request) -> CommandResult<CleanSummary> {
                                                canonical_target->as_path(),
                                                canonical_root->as_path())));
     }
+
+    auto separated = output_lock->check_output(canonical_target->as_path());
+    if (separated.is_err())
+        return Err(rstd::into<CommandError>(rstd::move(separated).unwrap_err()));
 
     auto removed = rstd::fs::remove_dir_all(canonical_target->as_path());
     if (removed.is_err()) {

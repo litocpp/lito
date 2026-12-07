@@ -830,16 +830,22 @@ extern "C++" int main() {
         return 0;
     }
     if (invocation.command.is_Clean()) {
-        auto options = rstd::move(invocation.command).as_Clean().options;
-        auto target  = lito::CleanTarget::All();
+        auto options     = rstd::move(invocation.command).as_Clean().options;
+        auto build_cache = lito::config::load_user_build_cache_config();
+        if (build_cache.is_err()) {
+            report_error(rstd::move(build_cache).unwrap_err());
+            return 1;
+        }
+        auto target = lito::CleanTarget::All();
         if (options.profile.is_some()) {
             target = lito::CleanTarget::Profile(rstd::move(options.profile).unwrap());
         } else if (options.build_directory.is_some()) {
             target = lito::CleanTarget::Directory(rstd::move(options.build_directory).unwrap());
         }
         auto result = lito::clean(lito::CleanRequest {
-            .root   = invocation.working_directory.clone(),
-            .target = rstd::move(target),
+            .root                   = invocation.working_directory.clone(),
+            .target                 = rstd::move(target),
+            .global_cache_directory = build_cache->resolve_directory().ok(),
         });
         if (result.is_err()) {
             report_error(rstd::move(result).unwrap_err());

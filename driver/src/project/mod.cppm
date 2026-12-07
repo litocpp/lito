@@ -98,6 +98,7 @@ struct PreparedBuildProject {
 
 struct ResolvedProjectSession {
     ProjectResolution                      project;
+    config::UserBuildCacheConfig           build_cache;
     cpp::ParsedGlobalBuildOptions          build_arguments;
     BuildPlatform                          platform;
     Option<AndroidCmakeProjection>         android_cmake;

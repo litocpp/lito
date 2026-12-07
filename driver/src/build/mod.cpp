@@ -11,6 +11,7 @@ import lito.cpp;
 import :build;
 import :build.event;
 import :build.request;
+import :config.registry;
 import :build.artifact;
 import :build.artifact.processor;
 import :build.documentation;
@@ -835,14 +836,14 @@ auto execute_build(const BuildRequest&                       request,
     if (created_environment.is_err()) {
         return Err(rstd::into<BuildError>(rstd::move(created_environment).unwrap_err()));
     }
-    auto cache_environment    = rstd::move(created_environment).unwrap();
-    auto shared_compile_cache = Option<PathBuf> {};
-    if (request.registries.is_some() && request.registries->build_cache().enabled &&
-        ! prepare_analysis) {
-        auto directory = request.registries->build_cache().resolve_directory();
-        if (directory.is_ok()) shared_compile_cache = Some(rstd::move(directory).unwrap());
-    }
-    auto scan_cache = ScanCacheSession::create(
+    auto        cache_environment = rstd::move(created_environment).unwrap();
+    const auto* output_lock       = layout.output_lock();
+    auto shared_compile_cache     = ! prepare_analysis && output_lock != nullptr &&
+                                            request.registries.is_some() &&
+                                            request.registries->build_cache().enabled
+                                        ? as<Clone>(output_lock->global_cache_directory()).clone()
+                                        : Option<PathBuf> {};
+    auto scan_cache               = ScanCacheSession::create(
         cache_environment, frontend_service.source_store(), shared_compile_cache.is_some());
     auto execution_domain = ExecutionDomainId {
         .value = rstd::format(
@@ -2260,8 +2261,12 @@ auto build_and_publish(const BuildRequest&                       request,
               };
     auto base_directory = BuildDirectory::resolve(
         request.selection.root.as_path(), request.build_directory.as_path(), profile.as_str());
-    auto output_lock =
-        rstd_try(BuildOutputLock::acquire(request.selection.root.as_path(), base_directory.path()));
+    const auto  default_build_cache = config::UserBuildCacheConfig {};
+    const auto& build_cache =
+        request.registries.is_some() ? request.registries->build_cache() : default_build_cache;
+    auto output_lock  = rstd_try(BuildOutputLock::acquire(request.selection.root.as_path(),
+                                                          base_directory.path(),
+                                                          build_cache.resolve_directory().ok()));
     auto stage_timing = BuildStageTimingReport {};
     auto publication  = stage_timing.measure(BuildStage::ProductBegin, [&] {
         return begin_build_product_publication(request.selection.root.as_path(),

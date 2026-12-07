@@ -65,6 +65,38 @@ auto canonical_build_path(ref<rstd::path::Path> path) -> BuildLayoutResult<PathB
     return Ok(base.join(PathBuf::from(rstd::ffi::OsString::from(*name)).as_path()));
 }
 
+auto build_cache_path_contains(ref<rstd::path::Path> parent, ref<rstd::path::Path> path) -> bool {
+#if defined(_WIN32)
+    auto parent_text = parent.as_os_str();
+    auto path_text   = path.as_os_str();
+    auto prefix      = parent_text.as_encoded_bytes();
+    auto value       = path_text.as_encoded_bytes();
+    if (prefix.is_empty() || value.len() < prefix.len()) return false;
+    auto fold = [](u8 byte) {
+        auto ch = byte.to_primitive();
+        if (ch == '/') ch = '\\';
+        return ch >= 'A' && ch <= 'Z' ? ch + ('a' - 'A') : ch;
+    };
+    for (usize index {}; index < prefix.len(); ++index)
+        if (fold(prefix[index]) != fold(value[index])) return false;
+    return value.len() == prefix.len() || fold(prefix[prefix.len() - usize(1)]) == '\\' ||
+           fold(value[prefix.len()]) == '\\';
+#else
+    return path.strip_prefix(parent).is_some();
+#endif
+}
+
+auto check_build_cache_separation(ref<rstd::path::Path> output, const Option<PathBuf>& global_cache)
+    -> BuildLayoutResult<empty> {
+    if (global_cache.is_none()) return Ok(empty {});
+    auto cache = global_cache->as_path();
+    if (build_cache_path_contains(output, cache) || build_cache_path_contains(cache, output)) {
+        return Err(BuildLayoutError::Message(rstd::format(
+            "build directory '{}' overlaps the global build cache directory '{}'", output, cache)));
+    }
+    return Ok(empty {});
+}
+
 auto acquire_build_scope(ref<rstd::path::Path>  scope,
                          ref<rstd::path::Path>  anchor,
                          rstd::fs::FileLockMode mode) -> BuildLayoutResult<rstd::fs::FileLock> {
@@ -134,6 +166,7 @@ public:
 class BuildOutputLock {
     struct State {
         PathBuf                    scope;
+        Option<PathBuf>            global_cache_directory;
         Option<rstd::fs::FileLock> family;
         rstd::fs::FileLock         output;
     };
@@ -143,12 +176,18 @@ class BuildOutputLock {
     explicit BuildOutputLock(rstd::sync::Arc<State> state): state_(rstd::move(state)) {}
 
 public:
-    static auto acquire(ref<rstd::path::Path> owner_root, ref<rstd::path::Path> output)
+    static auto acquire(ref<rstd::path::Path> owner_root,
+                        ref<rstd::path::Path> output,
+                        Option<PathBuf>       global_cache_directory = None())
         -> BuildLayoutResult<BuildOutputLock> {
         auto physical_root = rstd_try(canonical_build_path(owner_root));
         auto family_path   = join(physical_root.as_path(), "build"_str);
         auto family        = rstd_try(canonical_build_path(family_path.as_path()));
         auto scope         = rstd_try(canonical_build_path(output));
+        if (global_cache_directory.is_some())
+            global_cache_directory =
+                Some(rstd_try(canonical_build_path(global_cache_directory->as_path())));
+        rstd_try(check_build_cache_separation(scope.as_path(), global_cache_directory));
         if (scope.as_path().parent().is_none() ||
             physical_root.as_path().strip_prefix(scope.as_path()).is_some()) {
             return Err(BuildLayoutError::Message(
@@ -180,15 +219,26 @@ public:
         auto output_lock = rstd_try(acquire_build_scope(
             scope.as_path(), anchor.as_path(), rstd::fs::FileLockMode::Exclusive));
         return Ok(BuildOutputLock(rstd::sync::Arc<State>::make(State {
-            .scope  = rstd::move(scope),
-            .family = rstd::move(family_lock),
-            .output = rstd::move(output_lock),
+            .scope                  = rstd::move(scope),
+            .global_cache_directory = rstd::move(global_cache_directory),
+            .family                 = rstd::move(family_lock),
+            .output                 = rstd::move(output_lock),
         })));
     }
 
     auto covers(ref<rstd::path::Path> output) const -> BuildLayoutResult<bool> {
         auto path = rstd_try(canonical_build_path(output));
         return Ok(path.as_path().strip_prefix(state_->scope.as_path()).is_some());
+    }
+
+    auto check_output(ref<rstd::path::Path> output) const -> BuildLayoutResult<empty> {
+        if (state_->global_cache_directory.is_none()) return Ok(empty {});
+        auto canonical = rstd_try(canonical_build_path(output));
+        return check_build_cache_separation(canonical.as_path(), state_->global_cache_directory);
+    }
+
+    auto global_cache_directory() const noexcept -> const Option<PathBuf>& {
+        return state_->global_cache_directory;
     }
 
     auto clone() const -> BuildOutputLock { return BuildOutputLock(state_.clone()); }
@@ -261,8 +311,9 @@ public:
     static auto create(ref<rstd::path::Path>  owner_root,
                        ref<rstd::path::Path>  requested_output,
                        ref<str>               profile,
-                       ref<str>               target_output_key     = ""_str,
-                       const BuildOutputLock* inherited_output_lock = nullptr)
+                       ref<str>               target_output_key      = ""_str,
+                       const BuildOutputLock* inherited_output_lock  = nullptr,
+                       Option<PathBuf>        global_cache_directory = None())
         -> BuildLayoutResult<BuildLayout> {
         if (! target_output_key.is_empty()) {
             auto component = PathBuf::from(target_output_key);
@@ -278,7 +329,9 @@ public:
             inherited_output_lock != nullptr &&
                     rstd_try(inherited_output_lock->covers(layout.base_directory()))
                 ? inherited_output_lock->clone()
-                : rstd_try(BuildOutputLock::acquire(owner_root, layout.base_directory()));
+                : rstd_try(BuildOutputLock::acquire(
+                      owner_root, layout.base_directory(), rstd::move(global_cache_directory)));
+        if (! target_output_key.is_empty()) rstd_try(output_lock.check_output(layout.output()));
         auto created = rstd::fs::create_dir_all(layout.output());
         if (created.is_err()) {
             return Err(BuildLayoutError::Io("create output directory"_Str,

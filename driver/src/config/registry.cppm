@@ -132,6 +132,7 @@ struct RegistryBootstrapConfigRequest {
 };
 
 auto global_config_path() -> ConfigResult<PathBuf>;
+auto load_user_build_cache_config() -> ConfigResult<UserBuildCacheConfig>;
 auto load_registry_bootstrap_config(RegistryBootstrapConfigRequest request = {})
     -> ConfigResult<LitoBootstrapConfig>;
 
@@ -485,6 +486,13 @@ auto lito::config::UserBuildCacheConfig::resolve_directory() const -> ConfigResu
             "cannot resolve the user build cache directory, configure build-cache.directory"_Str));
     }
     return Ok(PathBuf::from(*cache).join("lito"_str).join("build"_str));
+}
+
+auto lito::config::load_user_build_cache_config() -> ConfigResult<UserBuildCacheConfig> {
+    auto path = rstd_try(global_config_path());
+    auto user = rstd_try(read_registry_toml(path.as_path(), "global configuration"_str, true));
+    if (user.is_none()) return Ok(UserBuildCacheConfig {});
+    return parse_user_build_cache(*user);
 }
 
 auto lito::config::load_registry_bootstrap_config(RegistryBootstrapConfigRequest request)

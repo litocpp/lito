@@ -782,6 +782,8 @@ auto resolve_project_session(const lito::package::PackageSelection&         sele
         conditions));
     return Ok(ResolvedProjectSession {
         .project         = rstd::move(project),
+        .build_cache     = registries != nullptr ? registries->build_cache().clone()
+                                                 : config::UserBuildCacheConfig {},
         .build_arguments = rstd::move(context.build_arguments),
         .platform        = rstd::move(context.platform),
         .android_cmake   = android_cmake != nullptr ? Some(android_cmake->clone())
@@ -898,11 +900,16 @@ auto resolve_project_metadata(ResolvedProjectSession                           s
         return Err(ProjectError::Message(
             "C and C++ compilation selected different Microsoft runtime libraries"_Str));
     }
+    auto global_cache_directory =
+        inherited_output_lock != nullptr
+            ? as<Clone>(inherited_output_lock->global_cache_directory()).clone()
+            : session.build_cache.resolve_directory().ok();
     auto layout = BuildLayout::create(project.graph.root_directory.as_path(),
                                       requested_output,
                                       resolved_profile.name.as_str(),
                                       session.platform.output_key.as_str(),
-                                      inherited_output_lock);
+                                      inherited_output_lock,
+                                      rstd::move(global_cache_directory));
     if (layout.is_err()) {
         return Err(rstd::into<ProjectError>(rstd::move(layout).unwrap_err()));
     }

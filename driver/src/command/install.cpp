@@ -11,6 +11,7 @@ import :build.error;
 import :build.event;
 import :build.setup;
 import :build.project;
+import :config.registry;
 import lito.cpp;
 import :install;
 import :install.package;
@@ -197,11 +198,16 @@ auto install(InstallRequest request) -> InstallResult<InstallSummary> {
     const auto profile = request.build.profile->as_str();
 
     if (request.build_mode == InstallBuildMode::ReuseCompleted) {
-        auto base = BuildDirectory::resolve(request.build.selection.root.as_path(),
-                                            request.build.build_directory.as_path(),
-                                            profile);
-        auto output_lock =
-            BuildOutputLock::acquire(request.build.selection.root.as_path(), base.path());
+        auto        base = BuildDirectory::resolve(request.build.selection.root.as_path(),
+                                                   request.build.build_directory.as_path(),
+                                                   profile);
+        const auto  default_build_cache = config::UserBuildCacheConfig {};
+        const auto& build_cache         = request.build.registries.is_some()
+                                              ? request.build.registries->build_cache()
+                                              : default_build_cache;
+        auto        output_lock = BuildOutputLock::acquire(request.build.selection.root.as_path(),
+                                                           base.path(),
+                                                           build_cache.resolve_directory().ok());
         if (output_lock.is_err()) {
             return Err(
                 InstallError::Build(BuildError::Layout(rstd::move(output_lock).unwrap_err())));

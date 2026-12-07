@@ -20,8 +20,9 @@ class CleanTarget {
 };
 
 struct CleanRequest {
-    PathBuf     root;
-    CleanTarget target;
+    PathBuf         root;
+    CleanTarget     target;
+    Option<PathBuf> global_cache_directory;
 };
 
 struct CleanSummary {

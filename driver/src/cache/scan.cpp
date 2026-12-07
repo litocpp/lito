@@ -27,7 +27,7 @@ namespace lito
 namespace
 {
 
-constexpr auto SCAN_CACHE_VERSION = u64(11);
+constexpr auto SCAN_CACHE_VERSION = u64(12);
 
 auto parse_include_kind(ref<str> value) -> Option<frontend::IncludeLookupKind> {
     if (value == "quoted"_str) return Some(frontend::IncludeLookupKind::Quoted);
@@ -384,8 +384,7 @@ auto ScanCacheSession::receipt(const ScanCacheInput&                            
                                const rstd::collections::BTreeMap<String, FileFingerprint>& files,
                                const Vec<frontend::IncludeLookupDependency>&               lookups,
                                const Vec<frontend::EmbedLookupDependency>& embed_lookups,
-                               const frontend::FrontendResult&             result) const
-    -> CacheResult<String> {
+                               const frontend::FrontendResult& result) -> CacheResult<String> {
     auto hash     = rstd_try(cache::StrongCacheIdentity::create());
     auto add_path = [&](ref<rstd::path::Path> path) -> CacheResult<empty> {
         auto text = path.to_str();
@@ -395,8 +394,9 @@ auto ScanCacheSession::receipt(const ScanCacheInput&                            
         hash.add(*text);
         return Ok(empty {});
     };
-    hash.add("lito-scan-receipt-v2"_str);
-    hash.add(state_->environment.as_str());
+    // The project environment scopes the stored record, while this receipt identifies its inputs.
+    hash.add("lito-scan-receipt-v3"_str);
+    hash.add(SCAN_RECIPE);
     hash.add(input.target.as_str());
     hash.add(input.context_identity.as_str());
     hash.add(input.external_macro_schema.as_str());

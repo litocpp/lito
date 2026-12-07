@@ -138,12 +138,12 @@ class ScanCacheSession {
                                  Vec<frontend::IncludeLookupDependency>               includes,
                                  Vec<frontend::EmbedLookupDependency>                 embeds);
 
-    auto receipt(const ScanCacheInput&                                       input,
-                 const FileFingerprint&                                      source,
-                 const rstd::collections::BTreeMap<String, FileFingerprint>& files,
-                 const Vec<frontend::IncludeLookupDependency>&               lookups,
-                 const Vec<frontend::EmbedLookupDependency>&                 embed_lookups,
-                 const frontend::FrontendResult& result) const -> CacheResult<String>;
+    static auto receipt(const ScanCacheInput&                                       input,
+                        const FileFingerprint&                                      source,
+                        const rstd::collections::BTreeMap<String, FileFingerprint>& files,
+                        const Vec<frontend::IncludeLookupDependency>&               lookups,
+                        const Vec<frontend::EmbedLookupDependency>&                 embed_lookups,
+                        const frontend::FrontendResult& result) -> CacheResult<String>;
 
 public:
     static auto create(const CacheEnvironment&              environment,

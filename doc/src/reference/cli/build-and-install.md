@@ -234,7 +234,9 @@ build directories. A build checks its project cache first and can restore compat
 outputs from the user cache after a project miss.
 
 Ordinary object files without module or plugin inputs can be restored into different build
-directories. The compile key retains module paths and other paths that can affect the output.
+directories. Different projects can reuse an ordinary dependency object when its source and
+effective compiler inputs match. The compile key retains module paths and other paths that can
+affect the output.
 For containers sharing a cache volume, use consistent mount paths for sources, toolchains, SDKs,
 and imported BMIs. Keep these inputs stable during a build. Lito checks header contents when
 scanning and verifies the compiler's dependencies before storing a result. Invocations with
@@ -243,6 +245,9 @@ unsupported input tracking continue through normal compilation.
 Concurrent Lito processes can share the user cache. Use independent project output directories
 for simultaneous builds. Lito reports that an output directory is busy when another build or
 `clean` operation holds its lock.
+
+Keep the user cache and project outputs in separate directory trees. Lito rejects overlapping
+paths for builds and `clean`, including when global cache lookups are disabled.
 
 ```sh
 lito cache prune --package example --dry-run
