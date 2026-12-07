@@ -44,14 +44,7 @@ public:
     }
 };
 
-auto content_sha256(ref<rstd::path::Path> path) -> CacheResult<String> {
-    auto opened = rstd::fs::File::open(path);
-    if (opened.is_err()) {
-        return Err(CacheError::Io(String::make("open for hashing"_str),
-                                  rstd::path::PathBuf::from(path),
-                                  rstd::move(opened).unwrap_err()));
-    }
-    auto file   = rstd::move(opened).unwrap();
+auto content_sha256(rstd::fs::File& file, ref<rstd::path::Path> path) -> CacheResult<String> {
     auto hash   = rstd_try(licrypto::Sha256::make());
     auto buffer = array<u8, 65536> {};
     while (true) {
@@ -65,6 +58,16 @@ auto content_sha256(ref<rstd::path::Path> path) -> CacheResult<String> {
         [[unsafe]] { rstd_try(hash.update(slice<u8>::from_raw_parts(buffer.as_ptr(), *read))); }
     }
     return Ok(licrypto::sha256_hex(rstd_try(rstd::move(hash).finalize())));
+}
+
+auto content_sha256(ref<rstd::path::Path> path) -> CacheResult<String> {
+    auto opened = rstd::fs::File::open(path);
+    if (opened.is_err()) {
+        return Err(CacheError::Io(String::make("open for hashing"_str),
+                                  rstd::path::PathBuf::from(path),
+                                  rstd::move(opened).unwrap_err()));
+    }
+    return content_sha256(*opened, path);
 }
 
 auto text_identity(ref<str> recipe, ref<str> value) -> String {

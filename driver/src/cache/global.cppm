@@ -1,6 +1,7 @@
 export module lito.driver:cache.global;
 
 import rstd;
+import :cache.compile_result;
 export import :cache.error;
 
 using namespace rstd::prelude;
@@ -20,6 +21,18 @@ struct GlobalCompileMetadata {
     ref<str> source_origin;
     ref<str> target;
     ref<str> toolchain;
+};
+
+struct GlobalCacheRestore {
+    Option<CompileOutputDigests> outputs;
+    u64                          bytes {};
+    rstd::time::Duration         lock_wait;
+};
+
+struct GlobalCachePublish {
+    bool                 inserted {};
+    rstd::time::Duration lock_wait;
+    CompileOutputDigests outputs;
 };
 
 struct BuildCachePruneRequest {
@@ -44,10 +57,11 @@ class GlobalCompileCache {
 public:
     explicit GlobalCompileCache(PathBuf root);
 
-    auto restore(ref<str> key, slice<GlobalCacheFile> outputs) const -> CacheResult<bool>;
+    auto restore(ref<str> key, slice<GlobalCacheFile> outputs) const
+        -> CacheResult<GlobalCacheRestore>;
     auto publish(ref<str>                     key,
                  const GlobalCompileMetadata& metadata,
-                 slice<GlobalCacheFile>       outputs) const -> CacheResult<empty>;
+                 slice<GlobalCacheFile>       outputs) const -> CacheResult<GlobalCachePublish>;
     auto prune(const BuildCachePruneRequest& request) const -> CacheResult<BuildCachePruneSummary>;
 };
 

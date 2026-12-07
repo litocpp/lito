@@ -77,6 +77,13 @@ struct CompileScanEvidence {
     Vec<frontend::EmbedLookupDependency>   embeds;
 };
 
+enum class CompileInputStatus
+{
+    Stable,
+    Changed,
+    Unavailable
+};
+
 class ScanCacheTransaction;
 
 class ScanCacheSession {
@@ -156,7 +163,7 @@ public:
 
     auto compile_evidence(ref<str> receipt) const -> Option<rstd::sync::Arc<CompileScanEvidence>>;
 
-    auto validates(const CompileScanEvidence& evidence) const -> bool;
+    auto validate_compile_inputs(const CompileScanEvidence& evidence) const -> CompileInputStatus;
 
     auto begin(ScanCacheInput input) const -> ScanCacheTransaction;
 

@@ -6,7 +6,9 @@ module lito.driver;
 import rstd;
 import rstd.json;
 import licrypto;
+import lito.core;
 import :cache.common;
+import :cache.compile_result;
 import :cache.global;
 
 using namespace rstd::prelude;
@@ -115,6 +117,7 @@ public:
 
 struct GlobalCacheDigest {
     String sha256;
+    String project_digest;
     u64    size {};
 };
 
@@ -127,9 +130,10 @@ auto global_cache_digest(ref<Path> path, File* destination = nullptr)
     -> CacheResult<GlobalCacheDigest> {
     auto file =
         rstd_try(File::open(path).map_err(global_cache_operation("open artifact"_str, path)));
-    auto hash   = rstd_try(licrypto::Sha256::make());
-    auto buffer = array<u8, 65536> {};
-    auto size   = u64();
+    auto hash    = rstd_try(licrypto::Sha256::make());
+    auto project = output_content_hasher();
+    auto buffer  = array<u8, 65536> {};
+    auto size    = u64();
     while (true) {
         auto count = rstd_try(file.read(buffer.as_mut_slice())
                                   .map_err(global_cache_operation("read artifact"_str, path)));
@@ -137,6 +141,7 @@ auto global_cache_digest(ref<Path> path, File* destination = nullptr)
         auto content = buffer.as_slice()[rstd::iter::Range<usize> { usize(), count }];
         rstd_try(hash.update(content));
         if (destination != nullptr) {
+            project.write(content);
             rstd_try(destination->write_all(content).map_err(
                 global_cache_operation("copy artifact"_str, path)));
         }
@@ -146,7 +151,20 @@ auto global_cache_digest(ref<Path> path, File* destination = nullptr)
         rstd_try(destination->flush().map_err(global_cache_operation("flush artifact"_str, path)));
     }
     auto digest = rstd_try(rstd::move(hash).finalize());
-    return Ok(GlobalCacheDigest { .sha256 = licrypto::sha256_hex(digest), .size = size });
+    return Ok(GlobalCacheDigest {
+        .sha256         = licrypto::sha256_hex(digest),
+        .project_digest = destination != nullptr ? project.hex64() : String::make(),
+        .size           = size,
+    });
+}
+
+void record_compile_digest(CompileOutputDigests& outputs, ref<str> role, GlobalCacheDigest digest) {
+    if (role == "object"_str) {
+        outputs.object_digest = Some(rstd::move(digest.project_digest));
+    } else {
+        outputs.bmi_digest = Some(rstd::move(digest.project_digest));
+        outputs.bmi_sha256 = Some(rstd::move(digest.sha256));
+    }
 }
 
 auto global_cache_record(ref<Path> entry, ref<str> key) -> Option<Json> {
@@ -205,22 +223,28 @@ GlobalCompileCache::GlobalCompileCache(PathBuf root)
 }
 
 auto GlobalCompileCache::restore(ref<str> key, slice<GlobalCacheFile> outputs) const
-    -> CacheResult<bool> {
+    -> CacheResult<GlobalCacheRestore> {
     if (! global_cache_hex(key, usize(64)) || ! global_cache_outputs_valid(outputs)) {
         return Err(CacheError::Record("invalid global compile cache identity or outputs"_Str));
     }
     auto entry = global_cache_entry(root_.as_path(), key);
-    if (! rstd_try(global_cache_present(entry.as_path()))) return Ok(false);
+    if (! rstd_try(global_cache_present(entry.as_path()))) return Ok(GlobalCacheRestore {});
+    auto lock_start = rstd::time::Instant::now();
     auto locked =
         rstd_try(global_cache_lock(root_.as_path(), global_cache_shard(key), FileLockMode::Shared));
-    auto record = global_cache_record(entry.as_path(), key);
+    auto summary = GlobalCacheRestore { .lock_wait = lock_start.elapsed() };
+    auto record  = global_cache_record(entry.as_path(), key);
+    if (record.is_none() && ! rstd_try(global_cache_present(entry.as_path())))
+        return Ok(rstd::move(summary));
     if (record.is_none() ||
         ! rstd_try(global_cache_check_record(*record, entry.as_path(), outputs, true))) {
-        return Ok(false);
+        return Err(
+            CacheError::Record(rstd::format("invalid global compile cache entry '{}'", key)));
     }
     auto list    = *record->get("outputs"_str);
     auto written = usize();
-    auto result  = [&]() -> CacheResult<bool> {
+    auto digests = CompileOutputDigests {};
+    auto result  = [&]() -> CacheResult<empty> {
         for (const auto& output : outputs) {
             auto parent = output.path.parent();
             if (parent.is_none()) {
@@ -237,22 +261,28 @@ auto GlobalCompileCache::restore(ref<str> key, slice<GlobalCacheFile> outputs) c
             auto item   = *list->get(output.role);
             if (digest.sha256.as_str() != *json_text(item, "sha256"_str) ||
                 digest.size != *json_number(item, "size"_str)) {
-                return Ok(false);
+                return Err(CacheError::Record(rstd::format(
+                    "global compile cache artifact '{}' failed verification", path.as_path())));
             }
+            summary.bytes += digest.size;
+            record_compile_digest(digests, output.role, rstd::move(digest));
         }
-        return Ok(true);
+        return Ok(empty {});
     }();
-    if (result.is_err() || ! *result) {
+    if (result.is_err()) {
         for (usize index; index < written; ++index) {
             (void)rstd::fs::remove_file(outputs[index].path);
         }
+        return Err(rstd::move(result).unwrap_err());
     }
-    return result;
+    summary.outputs = Some(rstd::move(digests));
+    return Ok(rstd::move(summary));
 }
 
 auto GlobalCompileCache::publish(ref<str>                     key,
                                  const GlobalCompileMetadata& metadata,
-                                 slice<GlobalCacheFile>       outputs) const -> CacheResult<empty> {
+                                 slice<GlobalCacheFile>       outputs) const
+    -> CacheResult<GlobalCachePublish> {
     if (! global_cache_hex(key, usize(64)) || ! global_cache_outputs_valid(outputs)) {
         return Err(CacheError::Record("invalid global compile cache identity or outputs"_Str));
     }
@@ -263,6 +293,7 @@ auto GlobalCompileCache::publish(ref<str>                     key,
         rstd::fs::create_dir(staging.as_path())
             .map_err(global_cache_operation("create staging directory"_str, staging.as_path())));
     auto members = JsonMap::make();
+    auto summary = GlobalCachePublish {};
     for (const auto& output : outputs) {
         auto staged = global_cache_path(staging.as_path(), output.role);
         auto file =
@@ -273,6 +304,7 @@ auto GlobalCompileCache::publish(ref<str>                     key,
         member.insert("sha256"_Str, cache_string(digest.sha256.as_str()));
         member.insert("size"_Str, cache_u64(digest.size));
         members.insert(String::make(output.role), Json::Object(rstd::move(member)));
+        record_compile_digest(summary.outputs, output.role, rstd::move(digest));
     }
     auto document   = JsonMap::make();
     auto time       = rstd::time::SystemTime::now().as_unix_time();
@@ -290,8 +322,10 @@ auto GlobalCompileCache::publish(ref<str>                     key,
     auto complete = Json::Object(rstd::move(document));
     rstd_try(write_json(manifest.as_path(), complete));
 
-    auto locked = rstd_try(
+    auto lock_start = rstd::time::Instant::now();
+    auto locked     = rstd_try(
         global_cache_lock(root_.as_path(), global_cache_shard(key), FileLockMode::Exclusive));
+    summary.lock_wait = lock_start.elapsed();
     if (rstd_try(global_cache_present(entry.as_path()))) {
         auto previous = global_cache_record(entry.as_path(), key);
         if (previous.is_some() &&
@@ -300,7 +334,7 @@ auto GlobalCompileCache::publish(ref<str>                     key,
                 return Err(CacheError::Record(rstd::format(
                     "global compile cache action '{}' produced different outputs", key)));
             }
-            return Ok(empty {});
+            return Ok(rstd::move(summary));
         }
         auto discarded = global_cache_path(work.path(), "discarded"_str);
         rstd_try(
@@ -310,8 +344,10 @@ auto GlobalCompileCache::publish(ref<str>                     key,
     auto parent = entry.as_path().parent().unwrap();
     rstd_try(rstd::fs::create_dir_all(parent).map_err(
         global_cache_operation("create global cache shard"_str, parent)));
-    return rstd::fs::rename(staging.as_path(), entry.as_path())
-        .map_err(global_cache_operation("publish compile entry"_str, entry.as_path()));
+    rstd_try(rstd::fs::rename(staging.as_path(), entry.as_path())
+                 .map_err(global_cache_operation("publish compile entry"_str, entry.as_path())));
+    summary.inserted = true;
+    return Ok(rstd::move(summary));
 }
 
 auto global_cache_open_directory(ref<Path> directory) -> CacheResult<Option<rstd::fs::ReadDir>> {

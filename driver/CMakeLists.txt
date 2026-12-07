@@ -69,6 +69,7 @@ target_sources(
          src/build/script/error.cppm
          src/build/setup/mod.cppm
          src/build/generated/error.cppm
+         src/cache/compile_result.cppm
          src/cache/error.cppm
          src/command/bench.cppm
          src/command/run.cppm

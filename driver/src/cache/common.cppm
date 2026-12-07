@@ -96,15 +96,23 @@ auto write_typed_json(ref<rstd::path::Path> path, const T& document) -> CacheRes
     return Ok(empty {});
 }
 
-struct FileFingerprint {
-    PathBuf                        path;
+struct CompileFileStamp {
     u64                            size {};
-    String                         fingerprint;
-    PathBuf                        physical;
     u64                            device {};
     u64                            inode {};
     Option<rstd::time::SystemTime> modified;
-    bool                           volatile_macros {};
+    Option<rstd::time::SystemTime> changed;
+    bool                           regular {};
+};
+
+struct FileFingerprint {
+    PathBuf                  path;
+    u64                      size {};
+    String                   fingerprint;
+    PathBuf                  physical;
+    Option<CompileFileStamp> stamp;
+    bool                     recheck_content {};
+    bool                     volatile_macros {};
 
     auto clone() const -> FileFingerprint {
         return FileFingerprint {
@@ -112,9 +120,8 @@ struct FileFingerprint {
             .size            = size,
             .fingerprint     = fingerprint.clone(),
             .physical        = physical.clone(),
-            .device          = device,
-            .inode           = inode,
-            .modified        = modified,
+            .stamp           = stamp,
+            .recheck_content = recheck_content,
             .volatile_macros = volatile_macros,
         };
     }
@@ -139,15 +146,20 @@ auto output_exists(ref<rstd::path::Path> path) -> CacheResult<bool> {
     return Ok(*exists);
 }
 
+auto output_content_hasher() -> lito::hash::Fnv1a64 {
+    auto hash = lito::hash::Fnv1a64 {};
+    hash.write_zero_terminated("lito-output-content-v1"_str);
+    return hash;
+}
+
 auto output_content_digest(ref<rstd::path::Path> path) -> CacheResult<String> {
     auto opened = rstd::fs::File::open(path);
     if (opened.is_err()) {
         return Err(CacheError::Io(
             "open compiler output"_Str, PathBuf::from(path), rstd::move(opened).unwrap_err()));
     }
-    auto file = rstd::move(opened).unwrap();
-    auto hash = lito::hash::Fnv1a64 {};
-    hash.write_zero_terminated("lito-output-content-v1"_str);
+    auto file   = rstd::move(opened).unwrap();
+    auto hash   = output_content_hasher();
     auto buffer = array<u8, 65536> {};
     while (true) {
         auto read = file.read(buffer.as_mut_slice());

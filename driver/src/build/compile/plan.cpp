@@ -15,6 +15,7 @@ import :build.compile.database;
 import lito.toolchain.common;
 import lito.system;
 import :cache;
+import :cache.compile_result;
 import lito.toolchain;
 import :build.layout;
 import :build.compile.test;
@@ -108,7 +109,8 @@ auto emit_compile_event(const Option<BuildEventSink>& observer,
                         const Vec<cpp::PreparedUnit>& units,
                         cpp::UnitId                   unit,
                         BuildEventKind                kind,
-                        Option<BuildProgress>         progress = None()) noexcept -> void {
+                        Option<BuildProgress>         progress = None(),
+                        ref<str>                      detail   = {}) noexcept -> void {
     if (observer.is_none() || observer->notify == nullptr) return;
     auto target_name = String::make();
     auto target      = cpp::project_target(units[unit].unit);
@@ -124,6 +126,7 @@ auto emit_compile_event(const Option<BuildEventSink>& observer,
                          .target   = target_name.as_str(),
                          .path     = units[unit].unit.source.as_path(),
                          .progress = rstd::move(progress),
+                         .detail   = detail,
                      });
 }
 
@@ -603,13 +606,13 @@ auto CompileActionSession::submit(cpp::UnitId unit) -> BuildResult<CompileAction
     auto invocation  = plan_->nodes[unit].invocation.take().unwrap_unchecked();
     auto shared      = cache_->shared_request(cache_decision, invocation, test != nullptr);
     decisions_[unit] = Some(rstd::move(cache_decision));
-    auto submitted   = executor_.submit(
+    auto submitted   = executor_.submit_with_cache(
         unit,
         [compile    = compile_,
          cache      = cache_,
          invocation = rstd::move(invocation),
-         shared     = rstd::move(shared)]() mutable -> ToolchainResult<CompileCommandResult> {
-            return cache->execute(compile, rstd::move(invocation), shared);
+         shared     = rstd::move(shared)](SharedCompileCacheExecution& execution) mutable {
+            return cache->execute(compile, rstd::move(invocation), shared, execution);
         });
     if (submitted.is_err()) return Err(rstd::move(submitted).unwrap_err());
     auto progress = progress_->announce();
@@ -634,19 +637,32 @@ auto CompileActionSession::recv() -> BuildResult<CompileActionCompletion> {
         return Err(
             BuildError::Message("compile task completion does not match a submitted action"_Str));
     }
-    auto started = rstd::time::Instant::now();
+    auto        started = rstd::time::Instant::now();
+    const auto& shared  = completed.cache;
+    result_.statistics.shared_cache.record(shared.lookup,
+                                           shared.publication,
+                                           shared.restored_bytes,
+                                           shared.restore_time,
+                                           shared.lock_wait);
+    if (shared.diagnostic.is_some()) {
+        emit_compile_event(*observer_,
+                           *package_,
+                           *units_,
+                           unit,
+                           BuildEventKind::SharedCache,
+                           None(),
+                           shared.diagnostic->as_str());
+    }
     if (completed.outcome.is_err()) {
         return Ok(CompileActionCompletion {
             .unit  = unit,
             .error = Some(rstd::into<BuildError>(rstd::move(completed.outcome).unwrap_err())),
         });
     }
-    auto output   = rstd::move(completed.outcome).unwrap();
-    auto decision = rstd::move(decisions_[unit]).unwrap_unchecked();
-    if (output.shared_cache_checked) ++result_.statistics.shared_cache_checks;
-    if (output.shared_cache_hit) ++result_.statistics.shared_cache_hits;
-    if (output.shared_cache_published) ++result_.statistics.shared_cache_publications;
-    if (! output.shared_cache_hit) result_.timing.record(BuildOperation::Compile, output.elapsed);
+    auto       output     = rstd::move(completed.outcome).unwrap();
+    auto       decision   = rstd::move(decisions_[unit]).unwrap_unchecked();
+    const bool shared_hit = shared.lookup == SharedCacheLookup::Hit;
+    if (! shared_hit) result_.timing.record(BuildOperation::Compile, output.elapsed);
     auto        target = cpp::project_target((*units_)[unit].unit);
     const auto* test   = (*units_)[unit].unit.compile_test;
     if (test != nullptr) {
@@ -684,7 +700,9 @@ auto CompileActionSession::recv() -> BuildResult<CompileActionCompletion> {
                     rstd::move(output.standard_error)))),
             });
         }
-        auto committed = cache_->commit_success((*units_)[unit], decision);
+        const auto* verified =
+            shared.outputs.is_some() ? rstd::addressof(*shared.outputs) : nullptr;
+        auto committed = cache_->commit_success((*units_)[unit], decision, verified);
         if (committed.is_err()) {
             return Ok(CompileActionCompletion {
                 .unit  = unit,
@@ -692,7 +710,7 @@ auto CompileActionSession::recv() -> BuildResult<CompileActionCompletion> {
             });
         }
         (*object_identities_)[unit] = rstd::move(committed).unwrap();
-        if (output.shared_cache_hit) {
+        if (shared_hit) {
             ++result_.reused;
             ++result_.statistics.reused;
             emit_compile_event(*observer_, *package_, *units_, unit, BuildEventKind::Reuse);

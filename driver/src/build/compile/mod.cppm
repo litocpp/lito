@@ -14,6 +14,7 @@ import lito.system;
 import lito.toolchain;
 import :build.layout;
 import :build.profiling;
+import :cache.compile_result;
 
 using namespace rstd::prelude;
 using namespace lito::system;
@@ -52,6 +53,7 @@ auto resolve_compile_execution(const CompileExecutionPolicy& policy)
 struct CompileWorkerResult {
     cpp::UnitId                           node {};
     ToolchainResult<CompileCommandResult> outcome;
+    SharedCompileCacheExecution           cache;
 };
 
 class CompileExecutor {
@@ -115,6 +117,13 @@ public:
 
     template<typename Function>
     auto submit(cpp::UnitId node, Function function) -> BuildResult<empty> {
+        return submit_with_cache(node, [function = rstd::move(function)](auto&) mutable {
+            return function();
+        });
+    }
+
+    template<typename Function>
+    auto submit_with_cache(cpp::UnitId node, Function function) -> BuildResult<empty> {
         auto state        = state_.clone();
         auto submitted_at = rstd::time::Instant::now();
         auto submitted    = tasks_.try_submit([node,
@@ -132,7 +141,8 @@ public:
                     fields->statistics.max_active = fields->active;
                 }
             }
-            auto outcome = function();
+            SharedCompileCacheExecution cache;
+            auto                        outcome = function(cache);
             {
                 auto fields = state->lock().unwrap_unchecked();
                 --fields->active;
@@ -142,6 +152,7 @@ public:
             return CompileWorkerResult {
                 .node    = node,
                 .outcome = rstd::move(outcome),
+                .cache   = rstd::move(cache),
             };
         });
         if (submitted.is_ok()) return Ok(empty {});

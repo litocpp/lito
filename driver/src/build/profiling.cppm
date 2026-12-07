@@ -3,6 +3,7 @@ export module lito.driver:build.profiling;
 import rstd;
 import rstd.bench;
 import lito.frontend.preprocessor;
+import :cache.compile_result;
 
 using namespace rstd::prelude;
 using namespace rstd::literals;
@@ -353,8 +354,46 @@ struct CompileCacheCheckStatistics {
     }
 };
 
+struct SharedCacheStatistics {
+    array<usize, static_cast<rstd::size_t>(SharedCacheLookup::Count)>      lookups {};
+    array<usize, static_cast<rstd::size_t>(SharedCachePublication::Count)> publications {};
+    u64                                                                    restored_bytes {};
+    rstd::time::Duration                                                   restore_time;
+    rstd::time::Duration                                                   lock_wait;
+
+    auto count(SharedCacheLookup lookup) const -> usize {
+        return lookups[usize(static_cast<rstd::size_t>(lookup))];
+    }
+
+    auto count(SharedCachePublication publication) const -> usize {
+        return publications[usize(static_cast<rstd::size_t>(publication))];
+    }
+
+    void record(SharedCacheLookup      lookup,
+                SharedCachePublication publication,
+                u64                    bytes,
+                rstd::time::Duration   restore,
+                rstd::time::Duration   waiting) {
+        ++lookups[usize(static_cast<rstd::size_t>(lookup))];
+        ++publications[usize(static_cast<rstd::size_t>(publication))];
+        restored_bytes += bytes;
+        restore_time = restore_time.saturating_add(restore);
+        lock_wait    = lock_wait.saturating_add(waiting);
+    }
+
+    void merge(const SharedCacheStatistics& other) {
+        for (usize index {}; index < lookups.len(); ++index) lookups[index] += other.lookups[index];
+        for (usize index {}; index < publications.len(); ++index)
+            publications[index] += other.publications[index];
+        restored_bytes += other.restored_bytes;
+        restore_time = restore_time.saturating_add(other.restore_time);
+        lock_wait    = lock_wait.saturating_add(other.lock_wait);
+    }
+};
+
 struct CompileExecutionStatistics {
     CompileCacheCheckStatistics cache_check;
+    SharedCacheStatistics       shared_cache;
     usize                       jobs {};
     usize                       max_in_flight {};
     usize                       tasks {};
@@ -369,9 +408,6 @@ struct CompileExecutionStatistics {
     usize                       documentation_units {};
     usize                       documentation_retained_bytes {};
     usize                       cache_evaluations {};
-    usize                       shared_cache_checks {};
-    usize                       shared_cache_hits {};
-    usize                       shared_cache_publications {};
     usize                       cache_retained_bytes_peak {};
     rstd::time::Duration        ready_wait;
     rstd::time::Duration        completion_wait;
@@ -381,15 +417,13 @@ struct CompileExecutionStatistics {
 
     void merge(const CompileExecutionStatistics& other) {
         cache_check.merge(other.cache_check);
+        shared_cache.merge(other.shared_cache);
         tasks += other.tasks;
         reused += other.reused;
         failed += other.failed;
         blocked += other.blocked;
         cache_evaluations = cache_check.evaluations;
-        shared_cache_checks += other.shared_cache_checks;
-        shared_cache_hits += other.shared_cache_hits;
-        shared_cache_publications += other.shared_cache_publications;
-        auto peak = [](usize& value, usize candidate) {
+        auto peak         = [](usize& value, usize candidate) {
             if (candidate > value) value = candidate;
         };
         peak(jobs, other.jobs);

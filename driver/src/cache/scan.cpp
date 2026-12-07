@@ -2,6 +2,9 @@ module;
 #include <rstd/macro.hpp>
 #include <string_view>
 #include <cstring>
+#if RSTD_OS_LINUX || RSTD_OS_MACOS
+#include <sys/stat.h>
+#endif
 
 module lito.driver;
 
@@ -28,6 +31,111 @@ namespace
 {
 
 constexpr auto SCAN_CACHE_VERSION = u64(12);
+
+auto compile_stamp(const rstd::fs::Metadata& metadata) -> CompileFileStamp {
+    return CompileFileStamp {
+        .size     = metadata.size(),
+        .device   = metadata.dev(),
+        .inode    = metadata.ino(),
+        .modified = metadata.modified().ok(),
+        .regular  = metadata.is_file(),
+    };
+}
+
+#if RSTD_OS_LINUX || RSTD_OS_MACOS
+auto compile_stamp(const struct stat& metadata) -> CompileFileStamp {
+#if RSTD_OS_MACOS
+    const auto& modified = metadata.st_mtimespec;
+    const auto& changed  = metadata.st_ctimespec;
+#else
+    const auto& modified = metadata.st_mtim;
+    const auto& changed  = metadata.st_ctim;
+#endif
+    return CompileFileStamp {
+        .size   = u64(metadata.st_size),
+        .device = u64(metadata.st_dev),
+        .inode  = u64(metadata.st_ino),
+        .modified =
+            rstd::time::SystemTime::from_unix_time(i64(modified.tv_sec), u32(modified.tv_nsec)),
+        .changed =
+            rstd::time::SystemTime::from_unix_time(i64(changed.tv_sec), u32(changed.tv_nsec)),
+        .regular = S_ISREG(metadata.st_mode),
+    };
+}
+#endif
+
+auto inspect_compile_file(const rstd::fs::File& file) -> rstd::io::Result<CompileFileStamp> {
+#if RSTD_OS_LINUX || RSTD_OS_MACOS
+    struct stat metadata {};
+    if (::fstat(file.as_raw_fd(), &metadata) == 0) return Ok(compile_stamp(metadata));
+#endif
+    return file.metadata().map([](rstd::fs::Metadata value) {
+        return compile_stamp(value);
+    });
+}
+
+auto inspect_compile_file(ref<rstd::path::Path> path) -> rstd::io::Result<CompileFileStamp> {
+#if RSTD_OS_LINUX || RSTD_OS_MACOS
+    auto native_path = path.to_cstring();
+    if (native_path.is_ok()) {
+        struct stat metadata {};
+        if (::stat(native_path->as_ptr(), &metadata) == 0) return Ok(compile_stamp(metadata));
+    }
+#endif
+    return rstd::fs::metadata(path).map([](rstd::fs::Metadata value) {
+        return compile_stamp(value);
+    });
+}
+
+auto compile_stamp_differs(const CompileFileStamp& before, const CompileFileStamp& after) -> bool {
+    return before.regular != after.regular || before.device != after.device ||
+           before.inode != after.inode || before.size != after.size ||
+           (before.modified.is_some() && after.modified.is_some() &&
+            *before.modified != *after.modified) ||
+           (before.changed.is_some() && after.changed.is_some() &&
+            *before.changed != *after.changed);
+}
+
+auto compile_stamp_is_fresh(const CompileFileStamp& stamp) -> bool {
+    if (stamp.changed.is_none()) return true;
+    auto age = rstd::time::SystemTime::now().duration_since(*stamp.changed);
+    // Rehash recent inputs to cover changes within a coarse timestamp tick.
+    return age.is_err() || *age < rstd::time::Duration::from_secs(u64(2));
+}
+
+auto missing_compile_file(const rstd::io::error::Error& error) -> CompileInputStatus {
+    using Kind = rstd::io::error::ErrorKind;
+    auto kind  = error.kind();
+    return kind == Kind { Kind::NotFound } || kind == Kind { Kind::NotADirectory }
+               ? CompileInputStatus::Changed
+               : CompileInputStatus::Unavailable;
+}
+
+auto validate_compile_file(const FileFingerprint& input) -> CompileInputStatus {
+    using Status = CompileInputStatus;
+    auto path    = input.physical.as_path();
+    auto current = inspect_compile_file(path);
+    if (current.is_err()) return missing_compile_file(current.unwrap_err());
+    if (! current->regular || current->size != input.size) return Status::Changed;
+    if (input.stamp.is_some() && compile_stamp_differs(*input.stamp, *current))
+        return Status::Changed;
+    if (! input.recheck_content && current->changed.is_some()) return Status::Stable;
+
+    auto file = rstd::fs::File::open(path);
+    if (file.is_err()) return missing_compile_file(file.unwrap_err());
+    auto before = inspect_compile_file(*file);
+    if (before.is_err()) return Status::Unavailable;
+    if (compile_stamp_differs(*current, *before)) return Status::Changed;
+    auto digest = cache::content_sha256(*file, path);
+    auto after  = inspect_compile_file(*file);
+    if (after.is_err()) return Status::Unavailable;
+    if (compile_stamp_differs(*before, *after)) return Status::Changed;
+    auto latest = inspect_compile_file(path);
+    if (latest.is_err()) return missing_compile_file(latest.unwrap_err());
+    if (compile_stamp_differs(*after, *latest)) return Status::Changed;
+    if (digest.is_err()) return Status::Unavailable;
+    return digest->as_str() == input.fingerprint.as_str() ? Status::Stable : Status::Changed;
+}
 
 auto parse_include_kind(ref<str> value) -> Option<frontend::IncludeLookupKind> {
     if (value == "quoted"_str) return Some(frontend::IncludeLookupKind::Quoted);
@@ -302,7 +410,17 @@ auto ScanCacheSession::file_fingerprint(ref<rstd::path::Path> path)
                 PathBuf::from(path),
                 rstd::sync::Arc<rstd::io::error::Error>::make(rstd::move(opened).unwrap_err()))));
         }
-        auto file   = rstd::move(opened).unwrap_unchecked();
+        auto file    = rstd::move(opened).unwrap_unchecked();
+        auto stamp   = Option<CompileFileStamp> {};
+        auto changed = [&]() -> FingerprintResult {
+            return Err(rstd::sync::Arc<CacheError>::make(CacheError::Record(
+                rstd::format("scan input '{}' changed while being read; retry the build", path))));
+        };
+        if (state_->collect_compile_evidence) {
+            stamp = inspect_compile_file(file).ok();
+            if (stamp.is_some() && compile_stamp_differs(compile_stamp(*metadata), *stamp))
+                return changed();
+        }
         auto digest = rstd_try(licrypto::Sha256::make().map_err([](licrypto::Error error) {
             return rstd::sync::Arc<CacheError>::make(
                 CacheError::Crypto(rstd::sync::Arc<licrypto::Error>::make(rstd::move(error))));
@@ -343,6 +461,14 @@ auto ScanCacheSession::file_fingerprint(ref<rstd::path::Path> path)
                                  rstd::sync::Arc<licrypto::Error>::make(rstd::move(error))));
                          }));
         }
+        auto recheck_content = true;
+        if (stamp.is_some()) {
+            auto after = inspect_compile_file(file);
+            if (after.is_ok()) {
+                if (compile_stamp_differs(*stamp, *after)) return changed();
+                recheck_content = compile_stamp_is_fresh(*stamp) || after->changed.is_none();
+            }
+        }
         return Ok(FileFingerprint {
             .path        = PathBuf::from(path),
             .size        = metadata->size(),
@@ -352,9 +478,8 @@ auto ScanCacheSession::file_fingerprint(ref<rstd::path::Path> path)
                         rstd::sync::Arc<licrypto::Error>::make(rstd::move(error))));
                 }))),
             .physical = state_->collect_compile_evidence ? PathBuf::from(content) : PathBuf::make(),
-            .device   = metadata->dev(),
-            .inode    = metadata->ino(),
-            .modified = rstd::move(metadata->modified()).ok(),
+            .stamp    = stamp,
+            .recheck_content = recheck_content,
             .volatile_macros = volatile_macros,
         });
     });
@@ -498,28 +623,34 @@ auto ScanCacheSession::compile_evidence(ref<str> receipt) const
     return Some((**value).clone());
 }
 
-auto ScanCacheSession::validates(const CompileScanEvidence& evidence) const -> bool {
+auto ScanCacheSession::validate_compile_inputs(const CompileScanEvidence& evidence) const
+    -> CompileInputStatus {
+    using Status = CompileInputStatus;
+    auto status  = Status::Stable;
     for (const auto& file : evidence.files) {
-        if (file.volatile_macros || file.modified.is_none()) return false;
         auto resolved = state_->sources.resolve(file.path.as_path());
-        if (resolved.is_err() || resolved->physical.as_path() != file.physical.as_path())
-            return false;
-        auto metadata = rstd::fs::metadata(resolved->physical.as_path());
-        if (metadata.is_err() || ! metadata->is_file() || metadata->size() != file.size ||
-            metadata->dev() != file.device || metadata->ino() != file.inode)
-            return false;
-        auto modified = metadata->modified();
-        if (modified.is_err() || *modified != *file.modified) return false;
+        if (resolved.is_ok() && resolved->physical.as_path() != file.physical.as_path())
+            return Status::Changed;
+        auto checked = validate_compile_file(file);
+        if (checked == Status::Changed) return Status::Changed;
+        if (checked == Status::Unavailable || resolved.is_err() || file.volatile_macros)
+            status = Status::Unavailable;
     }
     for (const auto& lookup : evidence.includes) {
         auto valid = frontend::validate(lookup);
-        if (valid.is_err() || ! *valid) return false;
+        if (valid.is_err())
+            status = Status::Unavailable;
+        else if (! *valid)
+            return Status::Changed;
     }
     for (const auto& lookup : evidence.embeds) {
         auto valid = frontend::validate(lookup);
-        if (valid.is_err() || ! *valid) return false;
+        if (valid.is_err())
+            status = Status::Unavailable;
+        else if (! *valid)
+            return Status::Changed;
     }
-    return true;
+    return status;
 }
 
 auto ScanCacheSession::statistics() const -> ScanCacheStatistics {

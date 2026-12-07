@@ -4,6 +4,7 @@ import rstd;
 import lito.core;
 import lito.toolchain.common;
 import lito.system;
+import :options;
 import :preprocessor_environment;
 import :support;
 
@@ -115,10 +116,20 @@ public:
     explicit ClangCompileExecutor(const ResolvedProcessEnvironment& environment)
         : environment_(rstd::addressof(environment)) {}
 
-    auto execute(const CompileInvocation& planned) const -> ToolchainResult<CompileCommandResult> {
+    auto execute(const CompileInvocation&      planned,
+                 Option<ref<rstd::path::Path>> depfile = None()) const
+        -> ToolchainResult<CompileCommandResult> {
         auto invocation = with_private_compile_staging(planned);
-        auto cleanup    = CompileStagingCleanup { invocation };
-        auto cleared    = clear_staged_output(invocation.staged_object.as_path());
+        if (depfile.is_some()) {
+            toolchain::command::push_option(invocation.arguments,
+                                            toolchain::clang_options::DEPENDENCIES);
+            toolchain::command::push_option(invocation.arguments,
+                                            toolchain::clang_options::DEPENDENCY_FILE);
+            auto pushed = toolchain::command::push_path(invocation.arguments, *depfile);
+            if (pushed.is_err()) return Err(rstd::move(pushed).unwrap_err());
+        }
+        auto cleanup = CompileStagingCleanup { invocation };
+        auto cleared = clear_staged_output(invocation.staged_object.as_path());
         if (cleared.is_err()) return Err(rstd::move(cleared).unwrap_err());
         if (invocation.staged_bmi.is_some()) {
             cleared = clear_staged_output(invocation.staged_bmi->as_path());

@@ -10,6 +10,7 @@ import lito.core;
 import :build.result;
 import lito.toolchain;
 import :build.profiling;
+import :cache.compile_result;
 import lito.frontend.preprocessor;
 
 using namespace rstd::prelude;
@@ -386,10 +387,51 @@ auto detailed_report(const BuildSummary& summary) -> String {
     append_metric(
         output, "documentation retained bytes"_str, compile_execution.documentation_retained_bytes);
     append_metric(output, "cache evaluations"_str, compile_execution.cache_evaluations);
-    append_metric(output, "shared cache checks"_str, compile_execution.shared_cache_checks);
-    append_metric(output, "shared cache hits"_str, compile_execution.shared_cache_hits);
+    const auto& shared = compile_execution.shared_cache;
+    const auto  hits   = shared.count(SharedCacheLookup::Hit);
+    const auto  misses = shared.count(SharedCacheLookup::Miss);
+    const auto  errors = shared.count(SharedCacheLookup::Failed);
+    append_metric(output, "shared cache checks"_str, hits + misses + errors);
+    append_metric(output, "shared cache hits"_str, hits);
+    append_metric(output, "shared cache misses"_str, misses);
+    append_metric(output, "shared cache restore errors"_str, errors);
     append_metric(
-        output, "shared cache publications"_str, compile_execution.shared_cache_publications);
+        output, "shared cache unsupported"_str, shared.count(SharedCacheLookup::Unsupported));
+    append_metric(output,
+                  "shared cache evidence unavailable"_str,
+                  shared.count(SharedCacheLookup::EvidenceUnavailable) +
+                      shared.count(SharedCachePublication::EvidenceUnavailable));
+    append_metric(output,
+                  "shared cache identity unavailable"_str,
+                  shared.count(SharedCacheLookup::IdentityUnavailable));
+    append_metric(output,
+                  "shared cache inputs changed"_str,
+                  shared.count(SharedCacheLookup::InputsChanged) +
+                      shared.count(SharedCachePublication::InputsChanged));
+    append_metric(output,
+                  "shared cache depfile unavailable"_str,
+                  shared.count(SharedCachePublication::DepfileUnavailable));
+    append_metric(output,
+                  "shared cache dependencies unverified"_str,
+                  shared.count(SharedCachePublication::DependenciesUnverified));
+    append_metric(
+        output, "shared cache publications"_str, shared.count(SharedCachePublication::Published));
+    append_metric(output,
+                  "shared cache already published"_str,
+                  shared.count(SharedCachePublication::AlreadyPresent));
+    append_metric(
+        output, "shared cache publish errors"_str, shared.count(SharedCachePublication::Failed));
+    append_line(
+        output,
+        rstd::format("  {:<38} {}", "shared cache restored bytes"_str, shared.restored_bytes));
+    append_line(output,
+                rstd::format("  {:<38} {}",
+                             "shared cache restore work"_str,
+                             display_duration(shared.restore_time).as_str()));
+    append_line(output,
+                rstd::format("  {:<38} {}",
+                             "shared cache lock wait"_str,
+                             display_duration(shared.lock_wait).as_str()));
     append_metric(
         output, "cache retained bytes peak"_str, compile_execution.cache_retained_bytes_peak);
     append_line(output,

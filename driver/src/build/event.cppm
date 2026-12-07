@@ -25,6 +25,7 @@ enum class BuildEventKind
     ScanFinalize,
     Preparation,
     CacheCheck,
+    SharedCache,
     Compile,
     Reuse,
     Archive,
@@ -77,6 +78,7 @@ struct BuildEvent {
     Option<BuildProgress>           progress;
     bool                            failed { false };
     Option<BuildPreparationSummary> preparation;
+    ref<str>                        detail;
 };
 
 struct BuildEventSink {
@@ -102,6 +104,7 @@ struct Impl<fmt::Display, lito::BuildEventKind> : ImplBase<lito::BuildEventKind>
         case lito::BuildEventKind::ScanFinalize: name = "scan-finalize"_str; break;
         case lito::BuildEventKind::Preparation: name = "prepare"_str; break;
         case lito::BuildEventKind::CacheCheck: name = "cache-check"_str; break;
+        case lito::BuildEventKind::SharedCache: name = "shared-cache"_str; break;
         case lito::BuildEventKind::Compile: name = "compile"_str; break;
         case lito::BuildEventKind::Reuse: name = "reuse"_str; break;
         case lito::BuildEventKind::Archive: name = "archive"_str; break;

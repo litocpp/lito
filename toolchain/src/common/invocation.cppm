@@ -14,22 +14,29 @@ struct CompileCommandResult {
     String               standard_output;
     String               standard_error;
     rstd::time::Duration elapsed;
-    bool                 shared_cache_checked {};
-    bool                 shared_cache_hit {};
-    bool                 shared_cache_published {};
+};
+
+struct CompileSharedCacheArgument : DefaultInClass<CompileSharedCacheArgument, Clone> {
+    usize  index;
+    String identity;
+
+    auto clone() const -> CompileSharedCacheArgument {
+        return { .index = index, .identity = identity.clone() };
+    }
 };
 
 struct CompileInvocation {
-    Vec<String>     arguments;
-    Vec<String>     identity_inputs;
-    PathBuf         working_directory;
-    String          identity_working_directory;
-    PathBuf         staged_object;
-    Option<PathBuf> final_object;
-    Option<PathBuf> staged_bmi;
-    Option<PathBuf> final_bmi;
-    Vec<PathBuf>    shared_cache_inputs;
-    bool            supports_shared_cache {};
+    Vec<String>                     arguments;
+    Vec<String>                     identity_inputs;
+    PathBuf                         working_directory;
+    String                          identity_working_directory;
+    PathBuf                         staged_object;
+    Option<PathBuf>                 final_object;
+    Option<PathBuf>                 staged_bmi;
+    Option<PathBuf>                 final_bmi;
+    Vec<PathBuf>                    shared_cache_inputs;
+    Vec<CompileSharedCacheArgument> relocatable_cache_arguments;
+    bool                            supports_shared_cache {};
 
     auto clone() const -> CompileInvocation {
         return CompileInvocation {
@@ -38,26 +45,36 @@ struct CompileInvocation {
             .working_directory          = working_directory.clone(),
             .identity_working_directory = identity_working_directory.clone(),
             .staged_object              = staged_object.clone(),
-            .final_object          = final_object.is_some() ? Some(final_object->clone()) : None(),
-            .staged_bmi            = staged_bmi.is_some() ? Some(staged_bmi->clone()) : None(),
-            .final_bmi             = final_bmi.is_some() ? Some(final_bmi->clone()) : None(),
-            .shared_cache_inputs   = as<Clone>(shared_cache_inputs).clone(),
-            .supports_shared_cache = supports_shared_cache,
+            .final_object        = final_object.is_some() ? Some(final_object->clone()) : None(),
+            .staged_bmi          = staged_bmi.is_some() ? Some(staged_bmi->clone()) : None(),
+            .final_bmi           = final_bmi.is_some() ? Some(final_bmi->clone()) : None(),
+            .shared_cache_inputs = as<Clone>(shared_cache_inputs).clone(),
+            .relocatable_cache_arguments = as<Clone>(relocatable_cache_arguments).clone(),
+            .supports_shared_cache       = supports_shared_cache,
         };
     }
 
 private:
-    auto identity_with_output(bool include_object_destination) const -> String {
+    auto command_identity(bool shared) const -> String {
         auto result = "lito-clang-compile-invocation-v1\n"_Str;
         result.push_str(rstd::format("{}:{}\n",
                                      identity_working_directory.size(),
                                      identity_working_directory.as_str())
                             .as_str());
+        auto relocate_modules = shared && relocates_shared_cache_modules();
+        auto normalize_object =
+            shared && (relocate_modules || (final_bmi.is_none() && shared_cache_inputs.is_empty()));
         auto staged_path = staged_object.as_path().to_str();
+        auto relocated   = usize {};
         for (usize index {}; index < arguments.len(); ++index) {
             auto argument = arguments[index].as_str();
-            if (! include_object_destination && index != usize {} && staged_path.is_some() &&
-                arguments[index - usize(1)].as_str() == "-o"_str && argument == *staged_path) {
+            if (relocate_modules && relocated < relocatable_cache_arguments.len() &&
+                relocatable_cache_arguments[relocated].index == index) {
+                argument = relocatable_cache_arguments[relocated].identity.as_str();
+                ++relocated;
+            } else if (normalize_object && index != usize {} && staged_path.is_some() &&
+                       arguments[index - usize(1)].as_str() == "-o"_str &&
+                       argument == *staged_path) {
                 argument = "<object-output>"_str;
             }
             result.push_str(rstd::format("{}:{}\n", argument.len(), argument).as_str());
@@ -70,11 +87,16 @@ private:
     }
 
 public:
-    auto identity() const -> String { return identity_with_output(true); }
+    auto identity() const -> String { return command_identity(false); }
 
-    auto shared_cache_identity() const -> String {
-        return identity_with_output(final_bmi.is_some() || ! shared_cache_inputs.is_empty());
+    auto relocates_shared_cache_modules() const noexcept -> bool {
+        auto module_arguments =
+            shared_cache_inputs.len() + (staged_bmi.is_some() ? usize(1) : usize {});
+        return module_arguments != usize {} &&
+               relocatable_cache_arguments.len() == module_arguments;
     }
+
+    auto shared_cache_identity() const -> String { return command_identity(true); }
 
     auto retained_bytes() const noexcept -> usize {
         auto result = arguments.capacity() * usize(sizeof(String)) +
@@ -87,6 +109,10 @@ public:
         if (staged_bmi.is_some()) result += staged_bmi->capacity();
         if (final_bmi.is_some()) result += final_bmi->capacity();
         for (const auto& path : shared_cache_inputs) result += path.capacity();
+        result +=
+            relocatable_cache_arguments.capacity() * usize(sizeof(CompileSharedCacheArgument));
+        for (const auto& argument : relocatable_cache_arguments)
+            result += argument.identity.capacity();
         return result;
     }
 };

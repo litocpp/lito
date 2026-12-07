@@ -10,6 +10,7 @@ import lito.toolchain;
 import :build.layout;
 import :cache.hash;
 import :cache.common;
+import :cache.compile_result;
 import :cache.global;
 import :cache.scan;
 
@@ -220,7 +221,8 @@ class CompileCacheSession {
     auto shared_key(const SharedCompileRequest& request, const CompileInvocation& invocation) const
         -> CacheResult<String>;
 
-    auto restore_shared(ref<str> key, const CompileInvocation& invocation) const -> bool;
+    auto restore_shared(ref<str> key, const CompileInvocation& invocation) const
+        -> CacheResult<GlobalCacheRestore>;
 
     static auto open_compile_depfile(const CompileInvocation& invocation) -> Option<PathBuf>;
 
@@ -230,7 +232,10 @@ class CompileCacheSession {
 
     auto publish_shared(ref<str>                    key,
                         const SharedCompileRequest& request,
-                        const CompileInvocation&    invocation) const -> bool;
+                        const CompileInvocation&    invocation) const
+        -> CacheResult<GlobalCachePublish>;
+
+    void remember_bmi(const CompileInvocation& invocation, const Option<String>& digest) const;
 
     auto record_current(const cpp::PreparedUnit&   unit,
                         const CompileCacheReceipt& receipt,
@@ -331,7 +336,8 @@ public:
 
     auto execute(const ClangCompileExecutor&         compiler,
                  CompileInvocation                   invocation,
-                 const Option<SharedCompileRequest>& request) const
+                 const Option<SharedCompileRequest>& request,
+                 SharedCompileCacheExecution&        execution) const
         -> ToolchainResult<CompileCommandResult>;
 
     auto output_root() const -> ref<rstd::path::Path> { return owner_root_.as_path(); }
@@ -493,10 +499,25 @@ public:
         return write_json(record, Json::Object(rstd::move(root)));
     }
 
-    auto commit_success(const cpp::PreparedUnit& unit, const CacheDecision& decision)
+    auto commit_success(const cpp::PreparedUnit&    unit,
+                        const CacheDecision&        decision,
+                        const CompileOutputDigests* verified = nullptr)
         -> CacheResult<Option<CachedArtifactIdentity>> {
         auto digests         = JsonMap::make();
         auto object_identity = Option<CachedArtifactIdentity> {};
+        auto digest =
+            [&](ref<rstd::path::Path> path,
+                const Option<String> CompileOutputDigests::* member) -> CacheResult<String> {
+            if (verified != nullptr) {
+                const auto& previous = verified->*member;
+                if (previous.is_none()) {
+                    return Err(CacheError::Record(
+                        rstd::format("shared cache did not verify compiler output '{}'", path)));
+                }
+                return Ok(previous->clone());
+            }
+            return output_content_digest(path);
+        };
         if (decision.object_.is_some()) {
             auto object = output_exists(decision.object_->as_path());
             if (object.is_err()) return Err(rstd::move(object).unwrap_err());
@@ -504,7 +525,8 @@ public:
                 return Err(CacheError::Record(rstd::format("compiler did not produce object '{}'",
                                                            decision.object_->as_path())));
             }
-            auto object_digest = output_content_digest(decision.object_->as_path());
+            auto object_digest =
+                digest(decision.object_->as_path(), &CompileOutputDigests::object_digest);
             if (object_digest.is_err()) return Err(rstd::move(object_digest).unwrap_err());
             digests.insert("object"_Str, cache_string(object_digest->as_str()));
             object_identity = Some(CachedArtifactIdentity {
@@ -520,7 +542,8 @@ public:
                 return Err(CacheError::Record(rstd::format("compiler did not produce BMI '{}'",
                                                            bmi_artifact->path.as_path())));
             }
-            auto bmi_digest = output_content_digest(bmi_artifact->path.as_path());
+            auto bmi_digest =
+                digest(bmi_artifact->path.as_path(), &CompileOutputDigests::bmi_digest);
             if (bmi_digest.is_err()) return Err(rstd::move(bmi_digest).unwrap_err());
             digests.insert("bmi"_Str, cache_string(bmi_digest->as_str()));
         }

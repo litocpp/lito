@@ -1186,6 +1186,7 @@ auto ClangToolchain::attach_compile_plugin(CompileInvocation&                 in
     rstd_try(append_plugin_arguments(invocation.arguments, usage));
     invocation.identity_inputs.push(usage.identity.clone());
     invocation.shared_cache_inputs.push(usage.plugin.clone());
+    invocation.relocatable_cache_arguments.clear();
     return Ok(empty {});
 }
 
@@ -1338,10 +1339,24 @@ auto ClangToolchain::prepare_compile(const cpp::PreparedUnit&                  p
         return Err(ToolchainError::Message(
             rstd::format("C++ source '{}' received C scan facts", prepared.unit.source.as_path())));
     }
-    const auto& cpp_context  = prepared.unit.context->language.as_Cpp();
-    const auto& source_unit  = prepared.unit.language.as_Cpp();
-    const auto& scan         = scan_result.language.as_Cpp().facts;
-    const auto  provides_bmi = scan.provided.is_some();
+    const auto& cpp_context           = prepared.unit.context->language.as_Cpp();
+    const auto& source_unit           = prepared.unit.language.as_Cpp();
+    const auto& scan                  = scan_result.language.as_Cpp().facts;
+    const auto  provides_bmi          = scan.provided.is_some();
+    const auto  supports_shared_cache = prepared.unit.source_overlay.is_none() &&
+                                        cpp_context.options.vendor.is_empty() &&
+                                        cpp_context.options.codegen.instrumentation.is_empty();
+#if defined(__linux__) && defined(__x86_64__)
+    auto       version             = compiler_identity_.version.as_str();
+    const auto relocate_named_bmis = supports_shared_cache &&
+                                     compile_target_.info.platform == TargetPlatform::Linux &&
+                                     compile_target_.info.architecture == Architecture::X86_64 &&
+                                     (version.starts_with("clang version 22."_str) ||
+                                      version.starts_with("clang version 23."_str));
+#else
+    constexpr auto relocate_named_bmis = false;
+#endif
+    auto relocatable_cache_arguments = Vec<CompileSharedCacheArgument>::make();
     if (prepared.unit.cpp_dialect == cpp::CppSourceDialect::ObjectiveCpp &&
         (provides_bmi || scan.implementation_module.is_some())) {
         return Err(ToolchainError::Message(
@@ -1400,6 +1415,11 @@ auto ClangToolchain::prepare_compile(const cpp::PreparedUnit&                  p
         auto pushed = toolchain::command::push_path_option(
             command, toolchain::clang_options::MODULE_OUTPUT, staged_bmi->as_path());
         if (pushed.is_err()) return Err(rstd::move(pushed).unwrap_err());
+        if (relocate_named_bmis)
+            relocatable_cache_arguments.push({
+                .index    = command.len() - usize(1),
+                .identity = rstd::format("{}<bmi-output>", toolchain::clang_options::MODULE_OUTPUT),
+            });
         if (cpp_context.bmi.source_embedding == cpp::BmiSourceEmbeddingPolicy::EmbedAll) {
             toolchain::command::push_option(command, toolchain::clang_options::EMBED_ALL_FILES);
         }
@@ -1420,6 +1440,11 @@ auto ClangToolchain::prepare_compile(const cpp::PreparedUnit&                  p
         auto pushed = toolchain::command::push_path_option(
             command, prefix.as_str(), dependency.path.as_path());
         if (pushed.is_err()) return Err(rstd::move(pushed).unwrap_err());
+        if (relocate_named_bmis)
+            relocatable_cache_arguments.push({
+                .index    = command.len() - usize(1),
+                .identity = rstd::format("{}<bmi-input>", prefix.as_str()),
+            });
     }
     toolchain::command::push_option(command, toolchain::clang_options::COMPILE);
     auto pushed = toolchain::command::push_path(command, prepared.unit.source.as_path());
@@ -1444,10 +1469,9 @@ auto ClangToolchain::prepare_compile(const cpp::PreparedUnit&                  p
         .staged_bmi                 = rstd::move(staged_bmi),
         .final_bmi =
             source_unit.bmi.is_some() ? Some(source_unit.bmi->path.clone()) : Option<PathBuf> {},
-        .shared_cache_inputs   = rstd::move(shared_cache_inputs),
-        .supports_shared_cache = prepared.unit.source_overlay.is_none() &&
-                                 cpp_context.options.vendor.is_empty() &&
-                                 cpp_context.options.codegen.instrumentation.is_empty(),
+        .shared_cache_inputs         = rstd::move(shared_cache_inputs),
+        .relocatable_cache_arguments = rstd::move(relocatable_cache_arguments),
+        .supports_shared_cache       = supports_shared_cache,
     });
 }
 

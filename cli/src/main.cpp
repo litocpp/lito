@@ -92,6 +92,16 @@ void observe(void* raw_context, const lito::BuildEvent& event) noexcept {
         return;
     }
     context.interrupt_progress();
+    if (! event.detail.is_empty()) {
+        if (context.standard_error) {
+            rstd::io::eprintln(
+                "[{}] {} {} ({})", event.kind, event.target, event.path, event.detail);
+        } else {
+            rstd::io::println(
+                "[{}] {} {} ({})", event.kind, event.target, event.path, event.detail);
+        }
+        return;
+    }
     if (context.standard_error) {
         if (event.progress.is_some()) {
             rstd::io::eprintln("[{} {}/{}] {} {}",

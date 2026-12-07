@@ -4,6 +4,7 @@ module;
 module lito.driver;
 
 import :cache.compile;
+import :cache.compile_result;
 import :cache.global;
 import :cache.hash;
 import :cache.scan;
@@ -39,8 +40,10 @@ auto CompileCacheSession::shared_digest(ref<rstd::path::Path> path) const -> Cac
 auto CompileCacheSession::shared_key(const SharedCompileRequest& request,
                                      const CompileInvocation&    invocation) const
     -> CacheResult<String> {
-    auto key = rstd_try(cache::StrongCacheIdentity::create());
-    key.add("lito-shared-compile-v1"_str);
+    auto key              = rstd_try(cache::StrongCacheIdentity::create());
+    auto relocate_modules = invocation.relocates_shared_cache_modules();
+    key.add(relocate_modules ? "lito-shared-compile-v2-module-layout"_str
+                             : "lito-shared-compile-v2"_str);
     key.add((*shared_)->toolchain.as_str());
     key.add(request.scan_receipt.as_str());
     key.add(invocation.shared_cache_identity().as_str());
@@ -50,24 +53,26 @@ auto CompileCacheSession::shared_key(const SharedCompileRequest& request,
         rstd_try(shared_digest(PathBuf::from(invocation.arguments[usize {}].as_str()).as_path()));
     key.add(compiler.as_str());
     for (const auto& input : invocation.shared_cache_inputs) {
-        auto path   = rstd_try(path_string(input.as_path()));
+        if (! relocate_modules) {
+            auto path = rstd_try(path_string(input.as_path()));
+            key.add(path.as_str());
+        }
         auto digest = rstd_try(shared_digest(input.as_path()));
-        key.add(path.as_str());
         key.add(digest.as_str());
     }
     return rstd::move(key).finish();
 }
 
 auto CompileCacheSession::restore_shared(ref<str> key, const CompileInvocation& invocation) const
-    -> bool {
+    -> CacheResult<GlobalCacheRestore> {
     auto outputs = Vec<GlobalCacheFile>::with_capacity(usize(2));
     if (invocation.final_object.is_some())
         outputs.push({ .role = "object"_str, .path = invocation.staged_object.as_path() });
     if (invocation.staged_bmi.is_some())
         outputs.push({ .role = "bmi"_str, .path = invocation.staged_bmi->as_path() });
     for (const auto& output : outputs) (void)rstd::fs::remove_file(output.path);
-    auto restored = (*shared_)->cache.restore(key, outputs.as_slice());
-    if (restored.is_err() || ! *restored) return false;
+    auto restored = rstd_try((*shared_)->cache.restore(key, outputs.as_slice()));
+    if (restored.outputs.is_none()) return Ok(rstd::move(restored));
     if (invocation.staged_bmi.is_some()) {
         auto moved =
             rstd::fs::rename(invocation.staged_bmi->as_path(), invocation.final_bmi->as_path());
@@ -75,7 +80,8 @@ auto CompileCacheSession::restore_shared(ref<str> key, const CompileInvocation& 
             (void)rstd::fs::remove_file(invocation.staged_bmi->as_path());
             if (invocation.final_object.is_some())
                 (void)rstd::fs::remove_file(invocation.staged_object.as_path());
-            return false;
+            return Err(CacheError::Io(
+                "restore BMI"_Str, invocation.final_bmi->clone(), rstd::move(moved).unwrap_err()));
         }
     }
     if (invocation.final_object.is_some()) {
@@ -83,10 +89,12 @@ auto CompileCacheSession::restore_shared(ref<str> key, const CompileInvocation& 
                                       invocation.final_object->as_path());
         if (moved.is_err()) {
             (void)rstd::fs::remove_file(invocation.staged_object.as_path());
-            return false;
+            return Err(CacheError::Io("restore object"_Str,
+                                      invocation.final_object->clone(),
+                                      rstd::move(moved).unwrap_err()));
         }
     }
-    return true;
+    return Ok(rstd::move(restored));
 }
 
 auto CompileCacheSession::open_compile_depfile(const CompileInvocation& invocation)
@@ -140,7 +148,8 @@ auto CompileCacheSession::depfile_matches(const CompileScanEvidence& evidence,
 
 auto CompileCacheSession::publish_shared(ref<str>                    key,
                                          const SharedCompileRequest& request,
-                                         const CompileInvocation&    invocation) const -> bool {
+                                         const CompileInvocation&    invocation) const
+    -> CacheResult<GlobalCachePublish> {
     auto outputs = Vec<GlobalCacheFile>::with_capacity(usize(2));
     if (invocation.final_object.is_some())
         outputs.push({ .role = "object"_str, .path = invocation.final_object->as_path() });
@@ -152,39 +161,130 @@ auto CompileCacheSession::publish_shared(ref<str>                    key,
         .target        = request.target.as_str(),
         .toolchain     = (*shared_)->toolchain.as_str(),
     };
-    return (*shared_)->cache.publish(key, metadata, outputs.as_slice()).is_ok();
+    return (*shared_)->cache.publish(key, metadata, outputs.as_slice());
+}
+
+void CompileCacheSession::remember_bmi(const CompileInvocation& invocation,
+                                       const Option<String>&    digest) const {
+    if (invocation.final_bmi.is_none() || digest.is_none()) return;
+    auto path = path_string(invocation.final_bmi->as_path());
+    if (path.is_err()) return;
+    auto cell = SharedState::Digest::make();
+    cell->get_or_init([&] {
+        return Some(digest->clone());
+    });
+    auto digests = (*shared_)->digests.lock().unwrap_unchecked();
+    digests->insert(rstd::move(path).unwrap(), rstd::move(cell));
 }
 
 auto CompileCacheSession::execute(const ClangCompileExecutor&         compiler,
                                   CompileInvocation                   invocation,
-                                  const Option<SharedCompileRequest>& request) const
+                                  const Option<SharedCompileRequest>& request,
+                                  SharedCompileCacheExecution&        execution) const
     -> ToolchainResult<CompileCommandResult> {
-    if (request.is_none()) return compiler.execute(invocation);
-    auto evidence = (*shared_)->scans.compile_evidence(request->scan_receipt.as_str());
-    if (evidence.is_none() || ! (*shared_)->scans.validates(**evidence))
+    if (request.is_none()) {
+        if (shared_.is_some()) execution.lookup = SharedCacheLookup::Unsupported;
         return compiler.execute(invocation);
+    }
+    const auto& scans    = (*shared_)->scans;
+    auto        evidence = scans.compile_evidence(request->scan_receipt.as_str());
+    if (evidence.is_none()) {
+        execution.lookup = SharedCacheLookup::EvidenceUnavailable;
+        return compiler.execute(invocation);
+    }
+    auto changed = [&] {
+        return Err(ToolchainError::Message(
+            rstd::format("compile inputs changed during the build for '{}'; retry the build",
+                         (**evidence).files[usize {}].physical.as_path())));
+    };
+    auto status = scans.validate_compile_inputs(**evidence);
+    if (status == CompileInputStatus::Changed) {
+        execution.lookup = SharedCacheLookup::InputsChanged;
+        return changed();
+    }
+    auto execute_local = [&](Option<ref<rstd::path::Path>> depfile =
+                                 None()) -> ToolchainResult<CompileCommandResult> {
+        auto result = compiler.execute(invocation, depfile);
+        if (result.is_ok() && result->exit_code == i32 {}) {
+            status = scans.validate_compile_inputs(**evidence);
+            if (status == CompileInputStatus::Changed) {
+                execution.publication = SharedCachePublication::InputsChanged;
+                return changed();
+            }
+        }
+        return result;
+    };
+    if (status == CompileInputStatus::Unavailable) {
+        execution.lookup = SharedCacheLookup::EvidenceUnavailable;
+        return execute_local();
+    }
     auto key = shared_key(*request, invocation);
-    if (key.is_err()) return compiler.execute(invocation);
-    if (restore_shared(key->as_str(), invocation)) {
-        return Ok(CompileCommandResult { .shared_cache_checked = true, .shared_cache_hit = true });
+    if (key.is_err()) {
+        execution.lookup     = SharedCacheLookup::IdentityUnavailable;
+        execution.diagnostic = Some(rstd::format("compute key: {}", key.unwrap_err()));
+        return execute_local();
+    }
+
+    auto restore_started   = rstd::time::Instant::now();
+    auto restored          = restore_shared(key->as_str(), invocation);
+    execution.restore_time = restore_started.elapsed();
+    if (restored.is_err()) {
+        execution.lookup     = SharedCacheLookup::Failed;
+        execution.diagnostic = Some(rstd::format("restore: {}", restored.unwrap_err()));
+    } else {
+        execution.lock_wait = restored->lock_wait;
+        execution.lookup    = SharedCacheLookup::Miss;
+        if (restored->outputs.is_some()) {
+            status = scans.validate_compile_inputs(**evidence);
+            if (status == CompileInputStatus::Changed) {
+                execution.lookup = SharedCacheLookup::InputsChanged;
+                return changed();
+            }
+            if (status == CompileInputStatus::Unavailable) {
+                execution.lookup = SharedCacheLookup::EvidenceUnavailable;
+                return execute_local();
+            }
+            execution.lookup         = SharedCacheLookup::Hit;
+            execution.restored_bytes = restored->bytes;
+            remember_bmi(invocation, restored->outputs->bmi_sha256);
+            execution.outputs = rstd::move(restored).unwrap().outputs;
+            return Ok(CompileCommandResult {});
+        }
     }
     auto depfile = open_compile_depfile(invocation);
-    if (depfile.is_none()) return compiler.execute(invocation);
-    auto path = depfile->as_path().to_str();
-    if (path.is_none()) {
-        (void)rstd::fs::remove_file(depfile->as_path());
-        return compiler.execute(invocation);
+    if (depfile.is_none()) {
+        execution.publication = SharedCachePublication::DepfileUnavailable;
+        return execute_local();
     }
-    invocation.arguments.push(String::make("-MD"_str));
-    invocation.arguments.push(String::make("-MF"_str));
-    invocation.arguments.push(String::make(*path));
-    auto result = compiler.execute(invocation);
-    if (result.is_ok()) {
-        result->shared_cache_checked = true;
-        if (result->exit_code == i32 {} &&
-            depfile_matches(**evidence, invocation, depfile->as_path()) &&
-            (*shared_)->scans.validates(**evidence))
-            result->shared_cache_published = publish_shared(key->as_str(), *request, invocation);
+    if (depfile->as_path().to_str().is_none()) {
+        (void)rstd::fs::remove_file(depfile->as_path());
+        execution.publication = SharedCachePublication::DepfileUnavailable;
+        return execute_local();
+    }
+    auto result = execute_local(Some(depfile->as_path()));
+    if (result.is_ok() && result->exit_code == i32 {}) {
+        if (status == CompileInputStatus::Unavailable) {
+            execution.publication = SharedCachePublication::EvidenceUnavailable;
+        } else if (! depfile_matches(**evidence, invocation, depfile->as_path())) {
+            execution.publication = SharedCachePublication::DependenciesUnverified;
+        } else {
+            auto published = publish_shared(key->as_str(), *request, invocation);
+            if (published.is_err()) {
+                execution.publication = SharedCachePublication::Failed;
+                auto message          = rstd::format("publish: {}", published.unwrap_err());
+                if (execution.diagnostic.is_some())
+                    message =
+                        rstd::format("{}; {}", execution.diagnostic->as_str(), message.as_str());
+                execution.diagnostic = Some(rstd::move(message));
+            } else {
+                execution.publication = published->inserted
+                                            ? SharedCachePublication::Published
+                                            : SharedCachePublication::AlreadyPresent;
+                execution.lock_wait   = execution.lock_wait.saturating_add(published->lock_wait);
+                remember_bmi(invocation, published->outputs.bmi_sha256);
+                execution.outputs = Some(rstd::move(published).unwrap().outputs);
+            }
+        }
     }
     (void)rstd::fs::remove_file(depfile->as_path());
     return result;

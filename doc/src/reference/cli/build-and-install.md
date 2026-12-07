@@ -235,12 +235,20 @@ outputs from the user cache after a project miss.
 
 Ordinary object files without module or plugin inputs can be restored into different build
 directories. Different projects can reuse an ordinary dependency object when its source and
-effective compiler inputs match. The compile key retains module paths and other paths that can
-affect the output.
-For containers sharing a cache volume, use consistent mount paths for sources, toolchains, SDKs,
-and imported BMIs. Keep these inputs stable during a build. Lito checks header contents when
-scanning and verifies the compiler's dependencies before storing a result. Invocations with
-unsupported input tracking continue through normal compilation.
+effective compiler inputs match. Native x86-64 Linux builds with Clang 22 or 23 can also reuse
+compatible BMIs and their dependent objects across build directories. Lito restores files into
+the current project's output directory and passes its module paths to Clang. Imported BMI contents
+participate in the cache key. Other toolchains and plugin invocations retain their build paths
+in the compile key.
+
+For containers sharing a cache volume, use consistent mount paths for sources, toolchains, and
+SDKs. Lito rechecks scan inputs around shared-cache restoration and compilation. A detected input
+change stops the affected action. If the inputs cannot be verified, Lito skips the shared cache.
+Before publishing a result, Lito checks the compiler's dependency file against its tracked inputs.
+
+The timing file includes shared-cache hits, misses, skips, restore errors, publications, restored
+bytes, and accumulated restore and lock-wait time. Use `--verbose` for individual cache errors,
+including corrupt entries and different outputs produced for the same key.
 
 Concurrent Lito processes can share the user cache. Use independent project output directories
 for simultaneous builds. Lito reports that an output directory is busy when another build or
