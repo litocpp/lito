@@ -250,23 +250,35 @@ The timing file includes shared-cache hits, misses, skips, restore errors, publi
 bytes, and accumulated restore and lock-wait time. Use `--verbose` for individual cache errors,
 including corrupt entries and different outputs produced for the same key.
 
-Concurrent Lito processes can share the user cache. Use independent project output directories
-for simultaneous builds. Lito reports that an output directory is busy when another build or
-`clean` operation holds its lock.
+Concurrent Lito processes can share the user cache. A build or `clean` operation reserves its
+output directory and any outputs below it. An operation on a parent or child directory reports
+that the output is busy. Sibling directories can be used simultaneously. Processes coordinating
+access to the same output must see the same Lito user data directory and equivalent canonical
+output paths. The output locks live in `build-output-locks/v1` under that data directory.
+Containers that mount distinct outputs at the same path can use separate Lito user data
+directories and share the same global build cache.
 
 Keep the user cache and project outputs in separate directory trees. Lito rejects overlapping
 paths for builds and `clean`, including when global cache lookups are disabled.
 
 ```sh
 lito cache prune --package example --dry-run
+lito cache prune --package example --package-version 0.1.0
 lito cache prune --package example --older-than 604800
 lito cache prune --max-size 10737418240
 lito cache prune --all
 ```
 
-`--package`, `--source`, `--target`, and `--toolchain` match the `package`, `source-origin`,
-`target`, and `toolchain` fields in `compile/v1/*/*/entry.json` under the user cache directory.
+`--package`, `--package-version`, `--source`, `--target`, and `--toolchain` match their
+corresponding fields in `compile/v1/*/*/entry.json` under the user cache directory.
+Package versions match exactly. Entries without a recorded version can be pruned by the other
+filters.
 `--older-than` takes an age in seconds. With `--max-size`, eligible entries are removed oldest
 first until the cache fits the requested size in bytes. Without a filter, `--max-size`, or
 `--all`, the command uses the user's configured `max-size-bytes`.
 `--dry-run` reports removal totals without deleting entries. Pruning leaves project outputs in place.
+
+With the global cache enabled and `max-size-bytes` configured, a build that published new entries
+attempts to prune the cache before returning. This also applies when a later build action fails.
+Maintenance skips busy shards and can retry on a later publishing build. `--verbose` shows
+automatic maintenance results.

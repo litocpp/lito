@@ -604,7 +604,7 @@ auto CompileActionSession::submit(cpp::UnitId unit) -> BuildResult<CompileAction
         return Err(rstd::into<BuildError>(rstd::move(begun).unwrap_err()));
     }
     auto invocation  = plan_->nodes[unit].invocation.take().unwrap_unchecked();
-    auto shared      = cache_->shared_request(cache_decision, invocation, test != nullptr);
+    auto shared      = cache_->shared_request(cache_decision, invocation, (*units_)[unit].unit);
     decisions_[unit] = Some(rstd::move(cache_decision));
     auto submitted   = executor_.submit_with_cache(
         unit,

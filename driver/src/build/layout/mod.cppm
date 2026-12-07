@@ -1,13 +1,26 @@
 module;
 #include <rstd/macro.hpp>
+#if defined(_WIN32)
+#include <windows.h>
+#elif defined(__APPLE__)
+#include <CoreFoundation/CoreFoundation.h>
+#include <errno.h>
+#include <string.h>
+#include <sys/attr.h>
+#include <sys/mount.h>
+#include <unistd.h>
+
+asm(".linker_option \"-framework\", \"CoreFoundation\"");
+#endif
 
 export module lito.driver:build.layout;
 
 import rstd;
 import licrypto;
 import lito.core;
-import :build.layout.error;
 import lito.cpp;
+import lito.system;
+import :build.layout.error;
 
 using namespace rstd::prelude;
 using namespace rstd::literals;
@@ -55,32 +68,176 @@ auto canonical_build_path(ref<rstd::path::Path> path) -> BuildLayoutResult<PathB
     if (resolved.is_ok()) return Ok(rstd::move(resolved).unwrap());
     auto error  = rstd::move(resolved).unwrap_err();
     auto parent = path.parent();
-    auto name   = path.file_name();
     if (error.kind() != rstd::io::error::ErrorKind { rstd::io::error::ErrorKind::NotFound } ||
-        parent.is_none() || (*parent).is_empty() || name.is_none()) {
+        parent.is_none() || (*parent).is_empty()) {
         return Err(BuildLayoutError::Io(
             "resolve build lock scope"_Str, PathBuf::from(path), rstd::move(error)));
     }
-    auto base = rstd_try(canonical_build_path(*parent));
-    return Ok(base.join(PathBuf::from(rstd::ffi::OsString::from(*name)).as_path()));
+    auto base  = rstd_try(canonical_build_path(*parent));
+    auto parts = path.components();
+    auto tail  = as<rstd::iter::Iterator>(parts).last();
+    if (tail->is_parent_dir()) {
+        if (! base.pop()) {
+            return Err(BuildLayoutError::Message(
+                rstd::format("build lock scope '{}' escapes its filesystem root", path)));
+        }
+    } else if (tail->is_normal()) {
+        base.push(ref<rstd::path::Path>(tail->as_os_str()));
+    }
+    return Ok(rstd::move(base));
 }
 
-auto build_cache_path_contains(ref<rstd::path::Path> parent, ref<rstd::path::Path> path) -> bool {
+#if defined(__APPLE__)
+struct AppleBuildPathRules {
+    bool fold_case;
+    bool normalize;
+};
+
+auto apple_build_path_rules(ref<rstd::path::Path> path) -> Option<AppleBuildPathRules> {
+    auto native = path.to_cstring();
+    if (native.is_err()) return None();
+    struct attrlist attributes {};
+    attributes.bitmapcount = ATTR_BIT_MAP_COUNT;
+    attributes.volattr     = ATTR_VOL_INFO | ATTR_VOL_CAPABILITIES;
+    struct VolumeCapabilities {
+        rstd::uint32_t          length;
+        vol_capabilities_attr_t value;
+    } result {};
+    if (::getattrlist(native->as_ptr(), &attributes, &result, sizeof(result), 0) != 0) {
+        if (errno == ENOENT || errno == ENOTDIR) return None();
+        return Some(AppleBuildPathRules { true, true });
+    }
+    auto valid = result.value.valid[VOL_CAPABILITIES_FORMAT];
+    auto flags = result.value.capabilities[VOL_CAPABILITIES_FORMAT];
+    if (! (valid & VOL_CAP_FMT_CASE_SENSITIVE) || ! (flags & VOL_CAP_FMT_CASE_SENSITIVE))
+        return Some(AppleBuildPathRules { true, true });
+
+    struct statfs volume {};
+    auto          normalize = ::statfs(native->as_ptr(), &volume) != 0 ||
+                              ::strcmp(volume.f_fstypename, "apfs") == 0 ||
+                              ::strcmp(volume.f_fstypename, "hfs") == 0;
+    return Some(AppleBuildPathRules { false, normalize });
+}
+
+auto apple_build_component(ref<rstd::path::Path> component, AppleBuildPathRules rules)
+    -> BuildLayoutResult<PathBuf> {
+    if (! rules.normalize && ! rules.fold_case) return Ok(PathBuf::from(component));
+    auto invalid = [&] {
+        return Err(BuildLayoutError::Message(
+            rstd::format("cannot normalize Apple build lock component '{}'", component)));
+    };
+    auto native = component.to_cstring();
+    if (native.is_err()) return invalid();
+    auto text = ::CFStringCreateWithCString(nullptr, native->as_ptr(), kCFStringEncodingUTF8);
+    if (text == nullptr) return invalid();
+    auto folded = ::CFStringCreateMutableCopy(nullptr, 0, text);
+    ::CFRelease(text);
+    if (folded == nullptr) return invalid();
+    if (rules.fold_case) ::CFStringFold(folded, kCFCompareCaseInsensitive, nullptr);
+    if (rules.normalize) ::CFStringNormalize(folded, kCFStringNormalizationFormD);
+    auto length   = ::CFStringGetLength(folded);
+    auto capacity = ::CFStringGetMaximumSizeForEncoding(length, kCFStringEncodingUTF8);
+    auto buffer   = Vec<UInt8>::with_capacity(usize(capacity));
+    buffer.resize(usize(capacity), UInt8 {});
+    auto written   = CFIndex {};
+    auto converted = ::CFStringGetBytes(folded,
+                                        CFRangeMake(0, length),
+                                        kCFStringEncodingUTF8,
+                                        0,
+                                        false,
+                                        buffer.as_mut_ptr(),
+                                        capacity,
+                                        &written);
+    ::CFRelease(folded);
+    if (converted != length) return invalid();
+    auto bytes = Vec<u8>::with_capacity(usize(written));
+    for (usize index {}; index < usize(written); ++index) bytes.push(u8(buffer[index]));
+    auto normalized = String::from_utf8(rstd::move(bytes));
+    if (normalized.is_err()) return invalid();
+    return Ok(PathBuf::from(normalized->as_str()));
+}
+#endif
+
+auto build_path_identity(ref<rstd::path::Path> path) -> BuildLayoutResult<PathBuf> {
+#if defined(_WIN32)
+    using namespace rstd::os::windows::ffi;
+    auto input  = Vec<wchar_t>::make();
+    auto native = path.as_os_str();
+    auto units  = OsStrExt::encode_wide(native);
+    while (auto unit = units.next()) {
+        auto value = unit->to_primitive();
+        input.push(value == L'/' ? L'\\' : static_cast<wchar_t>(value));
+    }
+    if (input.len() > usize(32767)) {
+        return Err(BuildLayoutError::Message(
+            rstd::format("build lock scope '{}' exceeds the Windows path length limit", path)));
+    }
+    auto input_size = static_cast<int>(input.len().to_primitive());
+    auto needed     = ::LCMapStringEx(LOCALE_NAME_INVARIANT,
+                                      LCMAP_UPPERCASE,
+                                      input.as_ptr(),
+                                      input_size,
+                                      nullptr,
+                                      0,
+                                      nullptr,
+                                      nullptr,
+                                      0);
+    auto mapped     = Vec<wchar_t>::make();
+    if (needed > 0) {
+        mapped.resize(usize(needed), wchar_t {});
+        if (::LCMapStringEx(LOCALE_NAME_INVARIANT,
+                            LCMAP_UPPERCASE,
+                            input.as_ptr(),
+                            input_size,
+                            mapped.as_mut_ptr(),
+                            needed,
+                            nullptr,
+                            nullptr,
+                            0) == needed) {
+            auto normalized = Vec<u16>::with_capacity(mapped.len());
+            for (usize index {}; index < mapped.len(); ++index) normalized.push(u16(mapped[index]));
+            return Ok(PathBuf::from(OsStringExt::from_wide(normalized.as_slice())));
+        }
+    }
+    return Err(BuildLayoutError::Message(
+        rstd::format("cannot normalize Windows build lock scope '{}'", path)));
+#elif defined(__APPLE__)
+    auto physical = PathBuf::from("/"_str);
+    auto identity = physical.clone();
+    auto rules    = AppleBuildPathRules { true, true };
+    bool missing {};
+    auto parts = path.components();
+    while (auto part = parts.next()) {
+        if (! part->is_normal()) continue;
+        if (! missing) {
+            auto volume = apple_build_path_rules(physical.as_path());
+            if (volume.is_some())
+                rules = *volume;
+            else
+                missing = true;
+        }
+        auto component  = ref<rstd::path::Path>(part->as_os_str());
+        auto normalized = rstd_try(apple_build_component(component, rules));
+        identity.push(normalized.as_path());
+        physical.push(component);
+    }
+    return Ok(rstd::move(identity));
+#else
+    return Ok(PathBuf::from(path));
+#endif
+}
+
+auto build_path_contains(ref<rstd::path::Path> parent, ref<rstd::path::Path> path) -> bool {
 #if defined(_WIN32)
     auto parent_text = parent.as_os_str();
     auto path_text   = path.as_os_str();
     auto prefix      = parent_text.as_encoded_bytes();
     auto value       = path_text.as_encoded_bytes();
     if (prefix.is_empty() || value.len() < prefix.len()) return false;
-    auto fold = [](u8 byte) {
-        auto ch = byte.to_primitive();
-        if (ch == '/') ch = '\\';
-        return ch >= 'A' && ch <= 'Z' ? ch + ('a' - 'A') : ch;
-    };
     for (usize index {}; index < prefix.len(); ++index)
-        if (fold(prefix[index]) != fold(value[index])) return false;
-    return value.len() == prefix.len() || fold(prefix[prefix.len() - usize(1)]) == '\\' ||
-           fold(value[prefix.len()]) == '\\';
+        if (prefix[index] != value[index]) return false;
+    return value.len() == prefix.len() || prefix[prefix.len() - usize(1)] == u8('\\') ||
+           value[prefix.len()] == u8('\\');
 #else
     return path.strip_prefix(parent).is_some();
 #endif
@@ -89,30 +246,36 @@ auto build_cache_path_contains(ref<rstd::path::Path> parent, ref<rstd::path::Pat
 auto check_build_cache_separation(ref<rstd::path::Path> output, const Option<PathBuf>& global_cache)
     -> BuildLayoutResult<empty> {
     if (global_cache.is_none()) return Ok(empty {});
-    auto cache = global_cache->as_path();
-    if (build_cache_path_contains(output, cache) || build_cache_path_contains(cache, output)) {
-        return Err(BuildLayoutError::Message(rstd::format(
-            "build directory '{}' overlaps the global build cache directory '{}'", output, cache)));
+    auto cache           = rstd_try(build_path_identity(global_cache->as_path()));
+    auto output_identity = rstd_try(build_path_identity(output));
+    if (build_path_contains(output_identity.as_path(), cache.as_path()) ||
+        build_path_contains(cache.as_path(), output_identity.as_path())) {
+        return Err(BuildLayoutError::Message(
+            rstd::format("build directory '{}' overlaps the global build cache directory '{}'",
+                         output,
+                         global_cache->as_path())));
     }
     return Ok(empty {});
 }
 
-auto acquire_build_scope(ref<rstd::path::Path>  scope,
-                         ref<rstd::path::Path>  anchor,
-                         rstd::fs::FileLockMode mode) -> BuildLayoutResult<rstd::fs::FileLock> {
-    auto state  = join(anchor, ".lito"_str);
-    auto locks  = join(state.as_path(), "build-locks"_str);
-    auto parent = rstd_try(canonical_build_path(locks.as_path()));
-    if (parent.as_path().strip_prefix(scope).is_some()) parent = PathBuf::from(anchor);
-    auto created = rstd::fs::create_dir_all(parent.as_path());
-    if (created.is_err()) {
-        return Err(BuildLayoutError::Io(
-            "create build lock parent"_Str, rstd::move(parent), rstd::move(created).unwrap_err()));
+auto build_lock_directory() -> BuildLayoutResult<PathBuf> {
+    auto data = system::LitoDataRoot::resolve();
+    if (data.is_err()) {
+        return Err(BuildLayoutError::Message(rstd::format("cannot resolve build lock directory: {}",
+                                                          rstd::move(data).unwrap_err())));
     }
+    auto base    = join(data->root(), "build-output-locks"_str);
+    auto version = join(base.as_path(), "v1"_str);
+    return canonical_build_path(version.as_path());
+}
+
+auto acquire_build_scope(ref<rstd::path::Path>  scope,
+                         ref<rstd::path::Path>  directory,
+                         ref<rstd::path::Path>  output,
+                         rstd::fs::FileLockMode mode) -> BuildLayoutResult<rstd::fs::FileLock> {
     auto scope_os = scope.as_os_str();
     auto digest   = rstd_try(licrypto::sha256_hex(scope_os.as_encoded_bytes()));
-    auto path =
-        join(parent.as_path(), rstd::format(".lito-build-{}.lock", digest.as_str()).as_str());
+    auto path     = join(directory, rstd::format("{}.lock", digest.as_str()).as_str());
     auto opened =
         rstd::fs::OpenOptions::make().read(true).write(true).create(true).open(path.as_path());
     if (opened.is_err()) {
@@ -126,7 +289,7 @@ auto acquire_build_scope(ref<rstd::path::Path>  scope,
     }
     if (locked->is_none()) {
         return Err(BuildLayoutError::Message(
-            rstd::format("build directory '{}' is in use by another Lito operation", scope)));
+            rstd::format("build directory '{}' is in use by another Lito operation", output)));
     }
     return Ok(rstd::move(*locked).unwrap());
 }
@@ -165,10 +328,9 @@ public:
 
 class BuildOutputLock {
     struct State {
-        PathBuf                    scope;
-        Option<PathBuf>            global_cache_directory;
-        Option<rstd::fs::FileLock> family;
-        rstd::fs::FileLock         output;
+        PathBuf                 scope;
+        Option<PathBuf>         global_cache_directory;
+        Vec<rstd::fs::FileLock> locks;
     };
 
     rstd::sync::Arc<State> state_;
@@ -181,59 +343,69 @@ public:
                         Option<PathBuf>       global_cache_directory = None())
         -> BuildLayoutResult<BuildOutputLock> {
         auto physical_root = rstd_try(canonical_build_path(owner_root));
-        auto family_path   = join(physical_root.as_path(), "build"_str);
-        auto family        = rstd_try(canonical_build_path(family_path.as_path()));
         auto scope         = rstd_try(canonical_build_path(output));
+        auto root_identity = rstd_try(build_path_identity(physical_root.as_path()));
+        auto identity      = rstd_try(build_path_identity(scope.as_path()));
         if (global_cache_directory.is_some())
             global_cache_directory =
                 Some(rstd_try(canonical_build_path(global_cache_directory->as_path())));
         rstd_try(check_build_cache_separation(scope.as_path(), global_cache_directory));
-        if (scope.as_path().parent().is_none() ||
-            physical_root.as_path().strip_prefix(scope.as_path()).is_some()) {
+        if (identity.as_path().parent().is_none() ||
+            build_path_contains(identity.as_path(), root_identity.as_path())) {
             return Err(BuildLayoutError::Message(
-                rstd::format("build directory '{}' contains the project root", scope.as_path())));
+                rstd::format("build directory '{}' contains project root '{}'",
+                             scope.as_path(),
+                             physical_root.as_path())));
         }
-        auto family_relative = scope.as_path().strip_prefix(family.as_path());
-        auto anchor          = PathBuf::from(*scope.as_path().parent());
-        auto family_lock     = Option<rstd::fs::FileLock> {};
-        if (family_relative.is_some()) {
-            auto family_parent = family.as_path().parent();
-            if (family_parent.is_none()) {
-                return Err(BuildLayoutError::Message(
-                    rstd::format("build directory '{}' has no lock parent", family.as_path())));
-            }
-            anchor = PathBuf::from(*family_parent);
-            if (! (*family_relative).is_empty()) {
-                auto parts   = (*family_relative).components();
-                auto profile = parts.next();
-                if (profile.is_none() || ! profile->is_normal()) {
-                    return Err(BuildLayoutError::Message(
-                        rstd::format("cannot resolve build lock for '{}'", scope.as_path())));
-                }
-                scope = family.join(
-                    PathBuf::from(rstd::ffi::OsString::from(profile->as_os_str())).as_path());
-                family_lock = Some(rstd_try(acquire_build_scope(
-                    family.as_path(), anchor.as_path(), rstd::fs::FileLockMode::Shared)));
-            }
+        auto directory          = rstd_try(build_lock_directory());
+        auto directory_identity = rstd_try(build_path_identity(directory.as_path()));
+        if (build_path_contains(identity.as_path(), directory_identity.as_path()) ||
+            build_path_contains(directory_identity.as_path(), identity.as_path())) {
+            return Err(BuildLayoutError::Message(
+                rstd::format("build directory '{}' overlaps the build lock directory '{}'",
+                             scope.as_path(),
+                             directory.as_path())));
         }
-        auto output_lock = rstd_try(acquire_build_scope(
-            scope.as_path(), anchor.as_path(), rstd::fs::FileLockMode::Exclusive));
+        auto created = rstd::fs::create_dir_all(directory.as_path());
+        if (created.is_err()) {
+            return Err(BuildLayoutError::Io("create build lock directory"_Str,
+                                            rstd::move(directory),
+                                            rstd::move(created).unwrap_err()));
+        }
+
+        auto hierarchy = Vec<ref<rstd::path::Path>>::make();
+        auto ancestor  = identity.as_path();
+        while (auto parent = ancestor.parent()) {
+            hierarchy.emplace_back(ancestor);
+            ancestor = *parent;
+        }
+        auto locks = Vec<rstd::fs::FileLock>::with_capacity(hierarchy.len());
+        while (auto entry = hierarchy.pop()) {
+            auto mode = hierarchy.is_empty() ? rstd::fs::FileLockMode::Exclusive
+                                             : rstd::fs::FileLockMode::Shared;
+            locks.push(
+                rstd_try(acquire_build_scope(*entry, directory.as_path(), scope.as_path(), mode)));
+        }
         return Ok(BuildOutputLock(rstd::sync::Arc<State>::make(State {
-            .scope                  = rstd::move(scope),
+            .scope                  = rstd::move(identity),
             .global_cache_directory = rstd::move(global_cache_directory),
-            .family                 = rstd::move(family_lock),
-            .output                 = rstd::move(output_lock),
+            .locks                  = rstd::move(locks),
         })));
     }
 
     auto covers(ref<rstd::path::Path> output) const -> BuildLayoutResult<bool> {
-        auto path = rstd_try(canonical_build_path(output));
-        return Ok(path.as_path().strip_prefix(state_->scope.as_path()).is_some());
+        auto path     = rstd_try(canonical_build_path(output));
+        auto identity = rstd_try(build_path_identity(path.as_path()));
+        return Ok(build_path_contains(state_->scope.as_path(), identity.as_path()));
     }
 
     auto check_output(ref<rstd::path::Path> output) const -> BuildLayoutResult<empty> {
-        if (state_->global_cache_directory.is_none()) return Ok(empty {});
         auto canonical = rstd_try(canonical_build_path(output));
+        auto identity  = rstd_try(build_path_identity(canonical.as_path()));
+        if (! build_path_contains(state_->scope.as_path(), identity.as_path())) {
+            return Err(BuildLayoutError::Message(
+                rstd::format("build output '{}' escapes the locked directory", output)));
+        }
         return check_build_cache_separation(canonical.as_path(), state_->global_cache_directory);
     }
 
@@ -344,6 +516,8 @@ public:
                                             PathBuf::from(layout.output()),
                                             rstd::move(canonical).unwrap_err()));
         }
+        rstd_try(output_lock.check_output(canonical->as_path()));
+        layout.output_    = rstd::move(canonical).unwrap();
         auto scan_cache   = layout.scan_cache_directory();
         auto scan_created = rstd::fs::create_dir_all(scan_cache.as_path());
         if (scan_created.is_err()) {
@@ -363,9 +537,8 @@ public:
                                             PathBuf::from(layout.base_.as_path()),
                                             rstd::move(base).unwrap_err()));
         }
-        return Ok(BuildLayout(rstd::move(base).unwrap(),
-                              rstd::move(canonical).unwrap(),
-                              Some(rstd::move(output_lock))));
+        return Ok(BuildLayout(
+            rstd::move(base).unwrap(), rstd::move(layout.output_), Some(rstd::move(output_lock))));
     }
 
     auto base_directory() const -> ref<rstd::path::Path> { return base_.as_path(); }

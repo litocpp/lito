@@ -314,6 +314,9 @@ auto GlobalCompileCache::publish(ref<str>                     key,
     document.insert("generation"_Str, cache_string(generation));
     document.insert("created"_Str, cache_u64(time.seconds.max(i64()).as_cast<u64>()));
     document.insert("package"_Str, cache_string(metadata.package));
+    if (metadata.package_version.is_some()) {
+        document.insert("package-version"_Str, cache_string(*metadata.package_version));
+    }
     document.insert("source-origin"_Str, cache_string(metadata.source_origin));
     document.insert("target"_Str, cache_string(metadata.target));
     document.insert("toolchain"_Str, cache_string(metadata.toolchain));
@@ -366,6 +369,7 @@ auto global_cache_collectable(ref<Json> record, const BuildCachePruneRequest& re
         return value.is_some() && *value == filter->as_str();
     };
     if (! matches(request.package, "package"_str) ||
+        ! matches(request.package_version, "package-version"_str) ||
         ! matches(request.source_origin, "source-origin"_str) ||
         ! matches(request.target, "target"_str) || ! matches(request.toolchain, "toolchain"_str)) {
         return false;
@@ -393,6 +397,23 @@ struct GlobalCachePruneCandidate {
 };
 
 auto GlobalCompileCache::prune(const BuildCachePruneRequest& request) const
+    -> CacheResult<BuildCachePruneSummary> {
+    if (request.dry_run || ! rstd_try(global_cache_present(root_.as_path()))) {
+        return prune_entries(request);
+    }
+    auto locked =
+        rstd_try(global_cache_lock(root_.as_path(), "maintenance"_str, FileLockMode::Exclusive));
+    return prune_entries(request);
+}
+
+auto GlobalCompileCache::maintain(u64 max_size_bytes) const -> CacheResult<BuildCachePruneSummary> {
+    auto locked = rstd_try(
+        global_cache_lock(root_.as_path(), "maintenance"_str, FileLockMode::Exclusive, true));
+    if (locked.is_none()) return Ok(BuildCachePruneSummary {});
+    return prune_entries(BuildCachePruneRequest { .max_size_bytes = Some(max_size_bytes) });
+}
+
+auto GlobalCompileCache::prune_entries(const BuildCachePruneRequest& request) const
     -> CacheResult<BuildCachePruneSummary> {
     auto shards = rstd_try(global_cache_open_directory(root_.as_path()));
     if (shards.is_none()) return Ok(BuildCachePruneSummary {});
@@ -433,11 +454,6 @@ auto GlobalCompileCache::prune(const BuildCachePruneRequest& request) const
             });
         }
     }
-    rstd::slice_::sort_unstable_by(candidates.as_mut_slice().as_mut_ref(),
-                                   [](const auto& a, const auto& b) {
-                                       if (a.created != b.created) return a.created < b.created;
-                                       return a.key < b.key;
-                                   });
     if (! request.dry_run) {
         auto cleanup =
             rstd_try(global_cache_lock(root_.as_path(), "work"_str, FileLockMode::Exclusive, true));
@@ -450,11 +466,19 @@ auto GlobalCompileCache::prune(const BuildCachePruneRequest& request) const
             }
         }
     }
-    auto summary    = BuildCachePruneSummary {};
-    auto needs_work = ! request.dry_run && ! candidates.is_empty() &&
-                      (request.max_size_bytes.is_none() || total > *request.max_size_bytes);
-    auto work       = needs_work ? Some(rstd_try(GlobalCacheWorkDirectory::create(root_.as_path())))
-                                 : Option<GlobalCacheWorkDirectory> {};
+    auto summary = BuildCachePruneSummary {};
+    if (candidates.is_empty() ||
+        (request.max_size_bytes.is_some() && total <= *request.max_size_bytes)) {
+        return Ok(summary);
+    }
+    rstd::slice_::sort_unstable_by(candidates.as_mut_slice().as_mut_ref(),
+                                   [](const auto& a, const auto& b) {
+                                       if (a.created != b.created) return a.created < b.created;
+                                       return a.key < b.key;
+                                   });
+    auto work = ! request.dry_run
+                    ? Some(rstd_try(GlobalCacheWorkDirectory::create(root_.as_path())))
+                    : Option<GlobalCacheWorkDirectory> {};
     for (const auto& candidate : candidates) {
         if (request.max_size_bytes.is_some() && total <= *request.max_size_bytes) break;
         auto key   = candidate.key.as_str();

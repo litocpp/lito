@@ -183,11 +183,14 @@ public:
 };
 
 struct SharedCompileRequest {
-    String scan_receipt;
-    String package;
-    String source_origin;
-    String target;
+    String         scan_receipt;
+    String         package;
+    Option<String> package_version;
+    String         source_origin;
+    String         target;
 };
+
+using SharedCachePublicationMarker = rstd::sync::Arc<rstd::sync::OnceLock<empty>>;
 
 struct CurrentCompileRecord {
     bool                           current {};
@@ -205,12 +208,17 @@ class CompileCacheSession {
         GlobalCompileCache                                            cache;
         ScanCacheSession                                              scans;
         String                                                        toolchain;
+        Option<SharedCachePublicationMarker>                          publication;
         rstd::sync::Mutex<rstd::collections::HashMap<String, Digest>> digests;
 
-        SharedState(PathBuf directory, ScanCacheSession scans, String toolchain)
+        SharedState(PathBuf                              directory,
+                    ScanCacheSession                     scans,
+                    String                               toolchain,
+                    Option<SharedCachePublicationMarker> publication)
             : cache(rstd::move(directory)),
               scans(rstd::move(scans)),
               toolchain(rstd::move(toolchain)),
+              publication(rstd::move(publication)),
               digests(rstd::collections::HashMap<String, Digest>::make()) {}
     };
 
@@ -313,24 +321,30 @@ public:
         return session;
     }
 
-    void enable_shared(PathBuf                 directory,
-                       const ScanCacheSession& scans,
-                       const CompilerIdentity& compiler) {
+    void enable_shared(PathBuf                              directory,
+                       const ScanCacheSession&              scans,
+                       const CompilerIdentity&              compiler,
+                       Option<SharedCachePublicationMarker> publication = None()) {
         shared_ = Some(rstd::sync::Arc<SharedState>::make(
             rstd::move(directory),
             scans.clone(),
-            rstd::format("{} [{}]", compiler.version.as_str(), compiler.target.as_str())));
+            rstd::format("{} [{}]", compiler.version.as_str(), compiler.target.as_str()),
+            rstd::move(publication)));
     }
 
     auto shared_request(const CacheDecision&     decision,
                         const CompileInvocation& invocation,
-                        bool compile_test) const -> Option<SharedCompileRequest> {
-        if (shared_.is_none() || compile_test || ! invocation.supports_shared_cache) return None();
+                        const cpp::UnitSpec&     unit) const -> Option<SharedCompileRequest> {
+        if (shared_.is_none() || unit.compile_test != nullptr || ! invocation.supports_shared_cache)
+            return None();
         return Some(SharedCompileRequest {
-            .scan_receipt  = decision.receipt_.scan_receipt.clone(),
-            .package       = decision.receipt_.package.clone(),
-            .source_origin = decision.receipt_.source_origin.clone(),
-            .target        = decision.receipt_.target.clone(),
+            .scan_receipt    = decision.receipt_.scan_receipt.clone(),
+            .package         = decision.receipt_.package.clone(),
+            .package_version = unit.compile_metadata == nullptr
+                                   ? Option<String> {}
+                                   : unit.compile_metadata->version.clone(),
+            .source_origin   = decision.receipt_.source_origin.clone(),
+            .target          = decision.receipt_.target.clone(),
         });
     }
 

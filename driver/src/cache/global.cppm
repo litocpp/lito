@@ -17,10 +17,11 @@ struct GlobalCacheFile {
 };
 
 struct GlobalCompileMetadata {
-    ref<str> package;
-    ref<str> source_origin;
-    ref<str> target;
-    ref<str> toolchain;
+    ref<str>         package;
+    Option<ref<str>> package_version;
+    ref<str>         source_origin;
+    ref<str>         target;
+    ref<str>         toolchain;
 };
 
 struct GlobalCacheRestore {
@@ -37,6 +38,7 @@ struct GlobalCachePublish {
 
 struct BuildCachePruneRequest {
     Option<String> package;
+    Option<String> package_version;
     Option<String> source_origin;
     Option<String> target;
     Option<String> toolchain;
@@ -54,6 +56,9 @@ struct BuildCachePruneSummary {
 class GlobalCompileCache {
     PathBuf root_;
 
+    auto prune_entries(const BuildCachePruneRequest& request) const
+        -> CacheResult<BuildCachePruneSummary>;
+
 public:
     explicit GlobalCompileCache(PathBuf root);
 
@@ -63,6 +68,7 @@ public:
                  const GlobalCompileMetadata& metadata,
                  slice<GlobalCacheFile>       outputs) const -> CacheResult<GlobalCachePublish>;
     auto prune(const BuildCachePruneRequest& request) const -> CacheResult<BuildCachePruneSummary>;
+    auto maintain(u64 max_size_bytes) const -> CacheResult<BuildCachePruneSummary>;
 };
 
 } // namespace lito

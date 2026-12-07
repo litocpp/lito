@@ -42,8 +42,15 @@ auto CompileCacheSession::shared_key(const SharedCompileRequest& request,
     -> CacheResult<String> {
     auto key              = rstd_try(cache::StrongCacheIdentity::create());
     auto relocate_modules = invocation.relocates_shared_cache_modules();
-    key.add(relocate_modules ? "lito-shared-compile-v2-module-layout"_str
-                             : "lito-shared-compile-v2"_str);
+    if (request.package_version.is_some()) {
+        key.add(relocate_modules ? "lito-shared-compile-v3-module-layout"_str
+                                 : "lito-shared-compile-v3"_str);
+        key.add(request.package.as_str());
+        key.add(request.package_version->as_str());
+    } else {
+        key.add(relocate_modules ? "lito-shared-compile-v2-module-layout"_str
+                                 : "lito-shared-compile-v2"_str);
+    }
     key.add((*shared_)->toolchain.as_str());
     key.add(request.scan_receipt.as_str());
     key.add(invocation.shared_cache_identity().as_str());
@@ -156,10 +163,13 @@ auto CompileCacheSession::publish_shared(ref<str>                    key,
     if (invocation.final_bmi.is_some())
         outputs.push({ .role = "bmi"_str, .path = invocation.final_bmi->as_path() });
     auto metadata = GlobalCompileMetadata {
-        .package       = request.package.as_str(),
-        .source_origin = request.source_origin.as_str(),
-        .target        = request.target.as_str(),
-        .toolchain     = (*shared_)->toolchain.as_str(),
+        .package         = request.package.as_str(),
+        .package_version = request.package_version.is_some()
+                               ? Some(request.package_version->as_str())
+                               : None<ref<str>>(),
+        .source_origin   = request.source_origin.as_str(),
+        .target          = request.target.as_str(),
+        .toolchain       = (*shared_)->toolchain.as_str(),
     };
     return (*shared_)->cache.publish(key, metadata, outputs.as_slice());
 }
@@ -277,6 +287,9 @@ auto CompileCacheSession::execute(const ClangCompileExecutor&         compiler,
                         rstd::format("{}; {}", execution.diagnostic->as_str(), message.as_str());
                 execution.diagnostic = Some(rstd::move(message));
             } else {
+                const auto& publication = (*shared_)->publication;
+                if (published->inserted && publication.is_some())
+                    (void)(*publication)->set(empty {});
                 execution.publication = published->inserted
                                             ? SharedCachePublication::Published
                                             : SharedCachePublication::AlreadyPresent;

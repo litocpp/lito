@@ -36,6 +36,7 @@ import :build.plugin;
 import :build.safety;
 import :build.proc_macro;
 import :cache.error;
+import :cache.global;
 import :project.error;
 import lito.toolchain.common;
 import :project;
@@ -88,12 +89,51 @@ auto emit_attribute_warnings(const cpp::PackageSpec&       package,
 auto emit(const BuildRequest&   request,
           BuildEventKind        kind,
           ref<str>              target,
-          ref<rstd::path::Path> path) noexcept -> void {
+          ref<rstd::path::Path> path,
+          ref<str>              detail = ""_str) noexcept -> void {
     if (request.observer.is_none()) return;
     const auto& observer = *request.observer;
     if (observer.notify == nullptr) return;
-    observer.notify(observer.context, BuildEvent { kind, target, path });
+    observer.notify(observer.context,
+                    BuildEvent { .kind = kind, .target = target, .path = path, .detail = detail });
 }
+
+class BuildCacheMaintenance {
+    const BuildRequest&                  request_;
+    PathBuf                              directory_;
+    u64                                  max_size_bytes_ {};
+    Option<SharedCachePublicationMarker> publication_;
+
+public:
+    explicit BuildCacheMaintenance(const BuildRequest& request): request_(request) {}
+
+    auto track(ref<rstd::path::Path> directory, u64 max_size_bytes)
+        -> SharedCachePublicationMarker {
+        if (publication_.is_none()) {
+            directory_      = PathBuf::from(directory);
+            max_size_bytes_ = max_size_bytes;
+            publication_    = Some(SharedCachePublicationMarker::make());
+        }
+        return publication_->clone();
+    }
+
+    ~BuildCacheMaintenance() {
+        // The build owns this scope and joins its workers before returning here.
+        if (publication_.is_none() || (*publication_)->get().is_none()) return;
+        auto directory = directory_.as_path();
+        auto result    = GlobalCompileCache(directory_.clone()).maintain(max_size_bytes_);
+        if (result.is_err()) {
+            auto detail = rstd::format("maintenance failed: {}", result.unwrap_err());
+            emit(request_, BuildEventKind::SharedCache, "prune"_str, directory, detail.as_str());
+        } else if (result->entries != u64 {} || result->busy != u64 {}) {
+            auto detail = rstd::format("removed {} entries ({} bytes), {} busy",
+                                       result->entries,
+                                       result->bytes,
+                                       result->busy);
+            emit(request_, BuildEventKind::SharedCache, "prune"_str, directory, detail.as_str());
+        }
+    }
+};
 
 auto build_archive_target(const BuildRequest&                        request,
                           const BuildLayout&                         layout,
@@ -597,8 +637,8 @@ auto build_impl(const BuildRequest&                       request,
                 BuildStageTimingReport                    stage_timing,
                 bool                                      prepared_defaults     = false,
                 Option<ResolvedBuildProject>              resolved_build        = None(),
-                const BuildOutputLock*                    inherited_output_lock = nullptr)
-    -> BuildResult<BuildSummary>;
+                const BuildOutputLock*                    inherited_output_lock = nullptr,
+                BuildCacheMaintenance* cache_maintenance = nullptr) -> BuildResult<BuildSummary>;
 
 auto execute_build(const BuildRequest&                       request,
                    lito::tools::ToolResolver&                tool_resolver,
@@ -608,7 +648,8 @@ auto execute_build(const BuildRequest&                       request,
                    bool                                      prepared_defaults,
                    Option<ResolvedBuildProject>              resolved_build,
                    bool                                      prepare_analysis,
-                   const BuildOutputLock*                    inherited_output_lock = nullptr)
+                   const BuildOutputLock*                    inherited_output_lock = nullptr,
+                   BuildCacheMaintenance*                    cache_maintenance     = nullptr)
     -> BuildResult<BuildOutcome> {
     if (request.selection.root.is_empty()) {
         return Err(BuildError::Message("build project root is required"_Str));
@@ -672,7 +713,10 @@ auto execute_build(const BuildRequest&                       request,
                               None(),
                               Some(rstd::move(*host)),
                               BuildStageTimingReport {},
-                              true);
+                              true,
+                              None(),
+                              nullptr,
+                              cache_maintenance);
         });
         if (built.is_err()) return Err(rstd::move(built).unwrap_err());
         plugin_host = Some(rstd::move(built).unwrap());
@@ -1006,9 +1050,17 @@ auto execute_build(const BuildRequest&                       request,
     if (standard_modules.is_err()) return Err(rstd::move(standard_modules).unwrap_err());
     auto bmi_format = toolchain.bmi_format(project.platform);
     auto cache      = CompileCacheSession::create(cache_environment, layout.output());
-    if (shared_compile_cache.is_some())
-        cache.enable_shared(
-            rstd::move(*shared_compile_cache), scan_cache, toolchain.compiler_identity());
+    if (shared_compile_cache.is_some()) {
+        const auto limit = request.registries->build_cache().max_size_bytes;
+        auto       publication =
+            cache_maintenance != nullptr && limit.is_some()
+                ? Some(cache_maintenance->track(shared_compile_cache->as_path(), *limit))
+                : None<SharedCachePublicationMarker>();
+        cache.enable_shared(rstd::move(*shared_compile_cache),
+                            scan_cache,
+                            toolchain.compiler_identity(),
+                            rstd::move(publication));
+    }
     auto archive_cache     = ArchiveCacheSession::create(cache_environment, layout.output());
     auto object_identities = Vec<Option<CachedArtifactIdentity>>::make();
     auto artifacts         = Vec<BuiltArtifact>::make();
@@ -2168,16 +2220,20 @@ auto build_impl(const BuildRequest&                       request,
                 BuildStageTimingReport                    stage_timing,
                 bool                                      prepared_defaults,
                 Option<ResolvedBuildProject>              resolved_build,
-                const BuildOutputLock* inherited_output_lock) -> BuildResult<BuildSummary> {
-    auto outcome = rstd_try(execute_build(request,
-                                          tool_resolver,
-                                          rstd::move(catalog),
-                                          rstd::move(prepared),
-                                          rstd::move(stage_timing),
-                                          prepared_defaults,
-                                          rstd::move(resolved_build),
-                                          false,
-                                          inherited_output_lock));
+                const BuildOutputLock*                    inherited_output_lock,
+                BuildCacheMaintenance* cache_maintenance) -> BuildResult<BuildSummary> {
+    auto maintenance = BuildCacheMaintenance(request);
+    auto outcome     = rstd_try(execute_build(
+        request,
+        tool_resolver,
+        rstd::move(catalog),
+        rstd::move(prepared),
+        rstd::move(stage_timing),
+        prepared_defaults,
+        rstd::move(resolved_build),
+        false,
+        inherited_output_lock,
+        cache_maintenance == nullptr ? rstd::addressof(maintenance) : cache_maintenance));
     return Ok(rstd::move(outcome).as_Product().summary);
 }
 

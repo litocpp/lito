@@ -878,9 +878,10 @@ extern "C++" int main() {
         }
         const auto& config  = global->build_cache();
         auto&       request = options.request;
-        if (! options.all && request.package.is_none() && request.source_origin.is_none() &&
-            request.target.is_none() && request.toolchain.is_none() &&
-            request.older_than_seconds.is_none() && request.max_size_bytes.is_none()) {
+        if (! options.all && request.package.is_none() && request.package_version.is_none() &&
+            request.source_origin.is_none() && request.target.is_none() &&
+            request.toolchain.is_none() && request.older_than_seconds.is_none() &&
+            request.max_size_bytes.is_none()) {
             if (config.max_size_bytes.is_none()) {
                 rstd::io::eprintln("lito: cache prune requires a filter, --max-size, or --all");
                 return 1;

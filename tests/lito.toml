@@ -39,6 +39,7 @@ sources = [
   "src/build/profile_execution.cpp",
   "src/build/profiling.cpp",
   "src/archive.cpp",
+  "src/cache/global.cpp",
   "src/cache/scan.cpp",
   "src/condition.cpp",
   "src/command/bench.cpp",

@@ -96,3 +96,87 @@ TEST_F(CleanCommand, RejectsTargetContainingProjectRoot) {
         error_chain_text(result.unwrap_err()).as_str().contains("contains project root"_str));
     EXPECT_TRUE(rstd::fs::exists(project.as_path()).unwrap());
 }
+
+TEST_F(CleanCommand, RejectsParentOfAnotherProjectsActiveOutput) {
+    auto first  = source_root("first"_str);
+    auto second = source_root("second"_str);
+    auto parent = build_root("external"_str);
+    auto child  = parent.join(PathBuf::from("nested/debug"_str).as_path());
+    ASSERT_TRUE(rstd::fs::create_dir(first.as_path()).is_ok());
+    ASSERT_TRUE(rstd::fs::create_dir(second.as_path()).is_ok());
+    ASSERT_TRUE(create_clean_file(child.as_path(), "artifact.o"_str));
+
+    {
+        auto active = lito::BuildOutputLock::acquire(first.as_path(), child.as_path());
+        ASSERT_TRUE(active.is_ok());
+        auto refused = lito::clean(lito::CleanRequest {
+            .root   = second.clone(),
+            .target = lito::CleanTarget::Directory(parent.clone()),
+        });
+        ASSERT_TRUE(refused.is_err());
+        EXPECT_TRUE(error_chain_text(refused.unwrap_err()).as_str().contains("in use"_str));
+        auto artifact = child.join(PathBuf::from("artifact.o"_str).as_path());
+        EXPECT_TRUE(rstd::fs::exists(artifact.as_path()).unwrap());
+    }
+    auto cleaned = lito::clean(lito::CleanRequest {
+        .root   = second.clone(),
+        .target = lito::CleanTarget::Directory(parent.clone()),
+    });
+    ASSERT_TRUE(cleaned.is_ok());
+    EXPECT_TRUE(cleaned->removed);
+}
+
+TEST_F(CleanCommand, ParentOutputBlocksItsDescendantsAndAllowsSiblings) {
+    auto first   = source_root("first"_str);
+    auto second  = source_root("second"_str);
+    auto parent  = build_root("external"_str);
+    auto child   = parent.join(PathBuf::from("not-created/debug"_str).as_path());
+    auto sibling = build_root("external-next"_str);
+    ASSERT_TRUE(rstd::fs::create_dir(first.as_path()).is_ok());
+    ASSERT_TRUE(rstd::fs::create_dir(second.as_path()).is_ok());
+    auto active = lito::BuildOutputLock::acquire(first.as_path(), parent.as_path());
+    ASSERT_TRUE(active.is_ok());
+    EXPECT_TRUE(lito::BuildOutputLock::acquire(second.as_path(), child.as_path()).is_err());
+    EXPECT_TRUE(lito::BuildOutputLock::acquire(second.as_path(), parent.as_path()).is_err());
+    EXPECT_TRUE(lito::BuildOutputLock::acquire(second.as_path(), sibling.as_path()).is_ok());
+}
+
+TEST_F(CleanCommand, DefaultProfilesCoordinateWithExternalOutputRequests) {
+    auto project = source_root("profiles"_str);
+    auto other   = source_root("external-owner"_str);
+    ASSERT_TRUE(rstd::fs::create_dir(project.as_path()).is_ok());
+    ASSERT_TRUE(rstd::fs::create_dir(other.as_path()).is_ok());
+    auto build   = project.join(PathBuf::from("build"_str).as_path());
+    auto debug   = build.join(PathBuf::from("debug"_str).as_path());
+    auto release = build.join(PathBuf::from("release"_str).as_path());
+    auto target  = debug.join(PathBuf::from("targets/tool"_str).as_path());
+    auto active  = lito::BuildOutputLock::acquire(other.as_path(), target.as_path());
+    ASSERT_TRUE(active.is_ok());
+    EXPECT_TRUE(lito::BuildOutputLock::acquire(project.as_path(), release.as_path()).is_ok());
+    EXPECT_TRUE(lito::BuildOutputLock::acquire(project.as_path(), debug.as_path()).is_err());
+    EXPECT_TRUE(lito::clean(lito::CleanRequest {
+                                .root   = project.clone(),
+                                .target = lito::CleanTarget::All(),
+                            })
+                    .is_err());
+}
+
+#if defined(__APPLE__) || defined(_WIN32)
+TEST_F(CleanCommand, CoordinatesCaseAliasesBeforeOutputExists) {
+    auto project = source_root("case-owner"_str);
+    auto other   = source_root("other-owner"_str);
+    ASSERT_TRUE(rstd::fs::create_dir(project.as_path()).is_ok());
+    ASSERT_TRUE(rstd::fs::create_dir(other.as_path()).is_ok());
+    ASSERT_TRUE(create_clean_file(project.as_path(), "CaseProbe"_str));
+    auto alias = project.join(PathBuf::from("caseprobe"_str).as_path());
+    if (! rstd::fs::exists(alias.as_path()).unwrap()) return;
+
+    auto output     = build_root("OutputÄ"_str);
+    auto other_case = build_root("outputä"_str);
+    auto descendant = other_case.join(PathBuf::from("nested/debug"_str).as_path());
+    auto active     = lito::BuildOutputLock::acquire(project.as_path(), output.as_path());
+    ASSERT_TRUE(active.is_ok());
+    EXPECT_TRUE(lito::BuildOutputLock::acquire(other.as_path(), other_case.as_path()).is_err());
+    EXPECT_TRUE(lito::BuildOutputLock::acquire(other.as_path(), descendant.as_path()).is_err());
+}
+#endif

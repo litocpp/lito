@@ -150,6 +150,7 @@ struct CacheSchema {
     CommandKey     command;
     CommandKey     prune;
     ArgKey<String> package;
+    ArgKey<String> package_version;
     ArgKey<String> source_origin;
     ArgKey<String> target;
     ArgKey<String> toolchain;
@@ -724,6 +725,10 @@ auto make_cache_definition() -> CommandDefinition<CacheSchema> {
                                            .short_name(u8('p'))
                                            .value_name("NAME"_str)
                                            .help("Select a package by name"_str));
+    auto version       = prune.add_arg(Arg<String>::value("package-version"_str, string_parser())
+                                           .long_name("package-version"_str)
+                                           .value_name("VERSION"_str)
+                                           .help("Select an exact package version"_str));
     auto source_origin = prune.add_arg(Arg<String>::value("source"_str, string_parser())
                                            .long_name("source"_str)
                                            .value_name("ORIGIN"_str)
@@ -750,6 +755,7 @@ auto make_cache_definition() -> CommandDefinition<CacheSchema> {
                                      .long_name("dry-run"_str)
                                      .help("Show the proposed removal totals"_str));
     prune.conflicts(all, package);
+    prune.conflicts(all, version);
     prune.conflicts(all, source_origin);
     prune.conflicts(all, target);
     prune.conflicts(all, toolchain);
@@ -764,16 +770,17 @@ auto make_cache_definition() -> CommandDefinition<CacheSchema> {
     command.add_subcommand(rstd::move(prune));
     return {
         CacheSchema {
-            .command       = key,
-            .prune         = prune_key,
-            .package       = package,
-            .source_origin = source_origin,
-            .target        = target,
-            .toolchain     = toolchain,
-            .older_than    = older_than,
-            .max_size      = max_size,
-            .all           = all,
-            .dry_run       = dry_run,
+            .command         = key,
+            .prune           = prune_key,
+            .package         = package,
+            .package_version = version,
+            .source_origin   = source_origin,
+            .target          = target,
+            .toolchain       = toolchain,
+            .older_than      = older_than,
+            .max_size        = max_size,
+            .all             = all,
+            .dry_run         = dry_run,
         },
         rstd::move(command),
     };
@@ -1786,6 +1793,7 @@ auto CacheSchema::decode(const Matches& matches) const
         .request =
             lito::BuildCachePruneRequest {
                 .package            = rstd_try(optional_string(args, package)),
+                .package_version    = rstd_try(optional_string(args, package_version)),
                 .source_origin      = rstd_try(optional_string(args, source_origin)),
                 .target             = rstd_try(optional_string(args, target)),
                 .toolchain          = rstd_try(optional_string(args, toolchain)),

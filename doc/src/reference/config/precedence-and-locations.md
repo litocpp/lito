@@ -28,8 +28,9 @@ max-size-bytes = 10737418240
 `directory` is an optional absolute storage path. The default is the native user cache directory
 with `lito/build` appended. This is typically `~/.cache/lito/build` on Linux
 (`$XDG_CACHE_HOME/lito/build` when set), `~/Library/Caches/lito/build` on macOS, and
-`%LOCALAPPDATA%/lito/build` on Windows. `max-size-bytes` is optional and sets the target size
-for an unfiltered [`lito cache prune`](../cli/build-and-install.md#build-cache).
+`%LOCALAPPDATA%/lito/build` on Windows. `max-size-bytes` sets the target size for automatic
+maintenance after a build publishes entries, and for an unfiltered
+[`lito cache prune`](../cli/build-and-install.md#build-cache).
 The `[build-cache]` table belongs to this user file.
 
 ## Project config
