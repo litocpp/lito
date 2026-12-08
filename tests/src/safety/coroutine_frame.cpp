@@ -469,3 +469,71 @@ void take_frame_twice() {
 )cpp"_str));
     ASSERT_TRUE(diagnoses());
 }
+
+TEST_F(SafetyBuild, TracksValueAndReferenceTraitDispatch) {
+    auto manifest = rstd_manifest(R"toml([package]
+name = "safety-trait-dispatch"
+version = "0.1.0"
+[lib]
+name = "safety-trait-dispatch"
+module = "safety.trait_dispatch"
+archive = "safety-trait-dispatch"
+sources = ["lib.cppm", "probe.cpp"]
+[dependencies.rstd-std]
+path = '@RSTD_SOURCE@/src/std'
+[profile.ci]
+inherits = "debug"
+safety = true
+)toml"_str);
+    if (manifest.is_none()) GTEST_SKIP() << "rstd sources are unavailable (LITO_TEST_RSTD_SOURCE)";
+    const ProjectFile files[] = {
+        { "lito.toml"_str, manifest->as_str() },
+        { "lib.cppm"_str, "export module safety.trait_dispatch;\n"_str },
+        { "probe.cpp"_str, R"cpp(import rstd;
+using namespace rstd::prelude;
+using rstd::sync::Arc;
+
+struct Input {
+    String content;
+};
+
+template<class Argument>
+struct Dispatch {
+    template<class Self, class Delegate = void>
+    struct Api {
+        using Trait = Dispatch;
+        auto call(Argument input) const -> rstd::async::coro<int> {
+            return rstd::trait_call<0>(this, rstd::forward<Argument>(input));
+        }
+    };
+    template<class Self>
+    using Funcs = TraitFuncs<&Self::call>;
+};
+
+template<class Argument>
+struct Handler {
+    auto call(Argument input) const -> rstd::async::coro<int> {
+        co_return input.content.is_empty() ? 0 : 1;
+    }
+};
+
+auto accept_owned_input() -> rstd::async::coro<int> {
+    auto owner = Arc<dyn<Dispatch<Input>>>::make(Handler<Input>{});
+    co_return co_await owner->call(Input{});
+}
+)cpp"_str },
+    };
+    ASSERT_TRUE(project(files));
+    ASSERT_TRUE(passes());
+    ASSERT_TRUE(append_probe(R"cpp(
+auto initialize_borrowed() -> Arc<dyn<Dispatch<const Input&>>> {
+    return Arc<dyn<Dispatch<const Input&>>>::make(Handler<const Input&>{});
+}
+
+auto escape_input(const Arc<dyn<Dispatch<const Input&>>>& owner) -> rstd::async::coro<int> {
+    Input input{};
+    return owner->call(input); // expect: safety: coroutine can outlive a captured local borrow
+}
+)cpp"_str));
+    ASSERT_TRUE(diagnoses());
+}

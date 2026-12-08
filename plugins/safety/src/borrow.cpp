@@ -1119,6 +1119,61 @@ auto transferred_task(const Call& call) -> const clang::Expr* {
     return call.arguments.empty() ? nullptr : call.arguments.front();
 }
 
+auto returned_dispatch(const clang::Stmt* statement, const clang::ASTContext& ast)
+    -> const clang::CallExpr* {
+    if (const auto* branch = llvm::dyn_cast_or_null<clang::IfStmt>(statement)) {
+        if (! branch->isConstexpr()) return nullptr;
+        if (const auto taken = branch->getNondiscardedCase(ast); taken.has_value())
+            return returned_dispatch(*taken, ast);
+    } else if (const auto* block = llvm::dyn_cast_or_null<clang::CompoundStmt>(statement)) {
+        for (const auto* child : block->body())
+            if (const auto* call = returned_dispatch(child, ast)) return call;
+    } else if (const auto* returned = llvm::dyn_cast_or_null<clang::ReturnStmt>(statement)) {
+        return llvm::dyn_cast_or_null<clang::CallExpr>(borrow_value(returned->getRetValue()));
+    }
+    return nullptr;
+}
+
+struct TraitDispatchSignature {
+    const clang::FunctionProtoType* prototype {};
+    unsigned                        first_value {};
+    bool                            returns_task { true };
+};
+
+auto trait_dispatch_signature(const clang::FunctionDecl& wrapper)
+    -> std::optional<TraitDispatchSignature> {
+    if (wrapper.getQualifiedNameAsString() != "rstd::trait_call" || wrapper.getNumParams() == 0)
+        return std::nullopt;
+    const auto* dispatch = returned_dispatch(wrapper.getBody(), wrapper.getASTContext());
+    if (dispatch == nullptr) return std::nullopt;
+    // The trait's API-check instantiation terminates instead of dispatching.
+    if (const auto* callee = dispatch->getDirectCallee(); callee != nullptr && callee->isNoReturn())
+        return TraitDispatchSignature { .returns_task = false };
+    const auto* signature = indirect_signature(*dispatch);
+    if (signature == nullptr || dispatch->getNumArgs() != signature->getNumParams() ||
+        dispatch->getNumArgs() < wrapper.getNumParams() - 1 ||
+        dispatch->getNumArgs() > wrapper.getNumParams())
+        return std::nullopt;
+    const auto first = dispatch->getNumArgs() - (wrapper.getNumParams() - 1);
+    for (unsigned i = 1; i < wrapper.getNumParams(); ++i) {
+        const auto* argument = owner_operand(borrow_value(dispatch->getArg(first + i - 1)));
+        if (local_variable(argument) != wrapper.getParamDecl(i)) return std::nullopt;
+    }
+    return TraitDispatchSignature { signature, first };
+}
+
+auto task_parameter_type(const clang::FunctionDecl&                   wrapper,
+                         const std::optional<TraitDispatchSignature>& dispatch,
+                         unsigned                                     index) -> clang::QualType {
+    if (index != 0 && dispatch.has_value()) {
+        const auto type = dispatch->prototype->getParamType(dispatch->first_value + index - 1);
+        // The selected callback owns a value argument regardless of the forwarding reference.
+        if (! may_carry_borrow(wrapper.getASTContext(), type) && ! is_rstd_coroutine_task(type))
+            return type;
+    }
+    return wrapper.getParamDecl(index)->getType();
+}
+
 auto summarize_task(const clang::FunctionDecl& function,
                     const clang::Expr*         expression,
                     const ReturnedBindings&    bindings,
@@ -1162,8 +1217,10 @@ auto summarize_task(const clang::FunctionDecl& function,
     };
     if (contract.borrows_receiver)
         add_fallback(-1, ! llvm::cast<clang::CXXMethodDecl>(call.function)->isConst(), false);
+    const auto dispatch = trait_dispatch_signature(*call.function);
+    if (dispatch && ! dispatch->returns_task) return result;
     for (unsigned i = 0; i < call.function->getNumParams(); ++i) {
-        const auto  type     = call.function->getParamDecl(i)->getType();
+        const auto  type     = task_parameter_type(*call.function, dispatch, i);
         const auto* argument = argument_for(call, static_cast<int>(i));
         const auto  is_task  = is_rstd_coroutine_task(type);
         const auto  is_view  = is_borrowed(type);
@@ -1561,7 +1618,8 @@ class FunctionAnalysis {
             }
             if (llvm::isa<clang::CXXConstructExpr>(value) && native) {
                 auto place = resolve_place(function_, expression, PlaceKind::Storage);
-                if (place.temporary != nullptr) record(std::move(place));
+                // A reference bound directly to a temporary depends on its lifetime.
+                if (place.temporary != nullptr) record(std::move(place), true);
                 return result;
             }
             auto add = [&](const clang::Expr*   source,
@@ -1693,7 +1751,9 @@ class FunctionAnalysis {
                 result.push_back({ nullptr, std::move(place), {}, view, writable });
             }
         };
-        const auto& summary = effects(*call.function);
+        const auto& summary  = effects(*call.function);
+        const auto  dispatch = trait_dispatch_signature(*call.function);
+        if (dispatch && ! dispatch->returns_task) return result;
         if (const auto* captures = summary.frame_captures) {
             const auto includes = [&](const Invalidations& properties,
                                       const RelativePlace& source) {
@@ -1713,10 +1773,10 @@ class FunctionAnalysis {
                     (source.root >= 0 &&
                      static_cast<unsigned>(source.root) >= call.function->getNumParams()))
                     continue;
-                const auto type     = source.root < 0
-                                          ? clang::QualType {}
-                                          : call.function->getParamDecl(source.root)->getType();
-                const auto view     = includes(captures->views, source);
+                const auto type = source.root < 0
+                                      ? clang::QualType {}
+                                      : task_parameter_type(*call.function, dispatch, source.root);
+                const auto view = includes(captures->views, source);
                 const auto writable = includes(captures->writable, source);
                 if (source.path.empty()) {
                     add(argument, source.root < 0 || native_borrow(type) || view, writable, view);
@@ -1733,7 +1793,7 @@ class FunctionAnalysis {
         for (unsigned i = 0;
              i < std::min<std::size_t>(call.arguments.size(), call.function->getNumParams());
              ++i) {
-            const auto parameter = call.function->getParamDecl(i)->getType();
+            const auto parameter = task_parameter_type(*call.function, dispatch, i);
             if (native_borrow(parameter) || is_borrowed(parameter) ||
                 is_rstd_coroutine_task(parameter))
                 add(call.arguments[i], native_borrow(parameter), writable_pointee(parameter));
@@ -1827,12 +1887,24 @@ class FunctionAnalysis {
     }
 
     auto bind(FunctionState& flow, const Bind& bind_event) -> void {
-        auto&       state        = flow.borrows;
-        const auto& variable     = *bind_event.variable;
-        const auto* expression   = bind_event.expression;
-        const auto  trace_native = ! bind_event.loan_value_only && alias_recipe_ != nullptr &&
-                                   native_borrow(variable.getType());
-        auto        binding      = origins(flow, expression, &variable, trace_native);
+        auto&       state          = flow.borrows;
+        const auto& variable       = *bind_event.variable;
+        const auto* expression     = bind_event.expression;
+        const auto  trace_native   = ! bind_event.loan_value_only && alias_recipe_ != nullptr &&
+                                     native_borrow(variable.getType());
+        auto        binding        = origins(flow, expression, &variable, trace_native);
+        const auto  type           = variable.getType();
+        const auto* binding_source = borrow_value(expression);
+        const auto* call           = llvm::dyn_cast_or_null<clang::CallExpr>(binding_source);
+        const auto* callee         = call == nullptr ? nullptr : call->getDirectCallee();
+        const auto* record         = type->getAsCXXRecordDecl();
+        // A value-only copy of a referenced aggregate does not retain its storage borrow.
+        if (callee != nullptr && callee->getReturnType()->isReferenceType() && record != nullptr &&
+            record->getDefinition() != nullptr && record->isAggregate() &&
+            ! may_carry_borrow(function_.getASTContext(), type))
+            std::erase_if(binding, [](const Borrow& borrow) {
+                return borrow.permission == LoanPermission::Legacy;
+            });
         if (bind_event.loan_value_only)
             std::erase_if(binding, [](const Borrow& borrow) {
                 return borrow.loan == nullptr;
@@ -1843,7 +1915,7 @@ class FunctionAnalysis {
                 binding.push_back({ &variable, std::move(place), {} });
         }
         if (check_loans_ && ! binding.empty() && expression != nullptr) {
-            const auto* source = local_variable(owner_operand(borrow_value(expression)));
+            const auto* source = local_variable(owner_operand(binding_source));
             if (source != nullptr && source != &variable) {
                 const auto* constructor = selected_loan_constructor(expression);
                 const auto* assignment  = bind_event.assignment;

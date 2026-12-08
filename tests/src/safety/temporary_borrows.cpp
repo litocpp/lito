@@ -27,7 +27,9 @@ safety = true
         { "probe.cpp"_str, R"cpp(struct [[safety::borrowed]] View { int value; };
 
 struct Owner {
-    int value = 1;
+    Owner() : value(1) {}
+    int value;
+    void write(int next) { value = next; }
     auto borrow() const [[clang::lifetimebound]] -> View { return {value}; }
 };
 
@@ -51,6 +53,13 @@ int extended_temporary() {
 
 int extended_subobject() {
     const auto& owner = Parent{}.field;
+    auto view = owner.borrow();
+    return view.value;
+}
+
+int write_extended_temporary() {
+    auto&& owner = Owner{};
+    owner.write(2);
     auto view = owner.borrow();
     return view.value;
 }

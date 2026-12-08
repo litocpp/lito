@@ -19,30 +19,6 @@ auto borrow_path_prefix(const EscapePath& prefix, const EscapePath& path) -> boo
            });
 }
 
-namespace
-{
-
-auto escape_value(const clang::Expr* expression) -> const clang::Expr* {
-    if (expression == nullptr) return nullptr;
-    expression = expression->IgnoreParenImpCasts();
-    if (const auto* cleanup = llvm::dyn_cast<clang::ExprWithCleanups>(expression))
-        return escape_value(cleanup->getSubExpr());
-    if (const auto* temporary = llvm::dyn_cast<clang::MaterializeTemporaryExpr>(expression))
-        return escape_value(temporary->getSubExpr());
-    if (const auto* temporary = llvm::dyn_cast<clang::CXXBindTemporaryExpr>(expression))
-        return escape_value(temporary->getSubExpr());
-    if (const auto* cast = llvm::dyn_cast<clang::CastExpr>(expression);
-        cast != nullptr && cast->getCastKind() == clang::CK_NoOp)
-        return escape_value(cast->getSubExpr());
-    if (const auto* call = llvm::dyn_cast<clang::CallExpr>(expression);
-        call != nullptr && value_category_cast(*call))
-        return escape_value(call->getArg(0));
-    if (const auto* binary = llvm::dyn_cast<clang::BinaryOperator>(expression);
-        binary != nullptr && binary->getOpcode() == clang::BO_Comma)
-        return escape_value(binary->getRHS());
-    return expression;
-}
-
 auto may_carry_borrow(const clang::ASTContext& context, clang::QualType type, unsigned depth)
     -> bool {
     if (type.isNull() || type->isDependentType()) return false;
@@ -77,6 +53,30 @@ auto may_carry_borrow(const clang::ASTContext& context, clang::QualType type, un
            llvm::any_of(record->fields(), [&](const auto* field) {
                return may_carry_borrow(context, field->getType(), depth - 1);
            });
+}
+
+namespace
+{
+
+auto escape_value(const clang::Expr* expression) -> const clang::Expr* {
+    if (expression == nullptr) return nullptr;
+    expression = expression->IgnoreParenImpCasts();
+    if (const auto* cleanup = llvm::dyn_cast<clang::ExprWithCleanups>(expression))
+        return escape_value(cleanup->getSubExpr());
+    if (const auto* temporary = llvm::dyn_cast<clang::MaterializeTemporaryExpr>(expression))
+        return escape_value(temporary->getSubExpr());
+    if (const auto* temporary = llvm::dyn_cast<clang::CXXBindTemporaryExpr>(expression))
+        return escape_value(temporary->getSubExpr());
+    if (const auto* cast = llvm::dyn_cast<clang::CastExpr>(expression);
+        cast != nullptr && cast->getCastKind() == clang::CK_NoOp)
+        return escape_value(cast->getSubExpr());
+    if (const auto* call = llvm::dyn_cast<clang::CallExpr>(expression);
+        call != nullptr && value_category_cast(*call))
+        return escape_value(call->getArg(0));
+    if (const auto* binary = llvm::dyn_cast<clang::BinaryOperator>(expression);
+        binary != nullptr && binary->getOpcode() == clang::BO_Comma)
+        return escape_value(binary->getRHS());
+    return expression;
 }
 
 auto static_storage(const clang::VarDecl* variable) -> bool {
