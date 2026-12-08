@@ -59,9 +59,10 @@ using namespace rstd::literals;
 namespace lito
 {
 
-auto emit_attribute_warnings(const cpp::PackageSpec&       package,
-                             const Vec<cpp::PreparedUnit>& units,
-                             const Vec<cpp::ScanResult>&   scans) -> void {
+auto emit_attribute_warnings(const cpp::PackageSpec&            package,
+                             const Vec<cpp::PreparedUnit>&      units,
+                             const Vec<cpp::ScanResult>&        scans,
+                             const ResolvedCompilerPluginUsage* build_plugin) -> void {
     for (const auto& scan : scans) {
         if (scan.unit >= units.len()) continue;
         const auto& unit   = units[scan.unit].unit;
@@ -71,7 +72,11 @@ auto emit_attribute_warnings(const cpp::PackageSpec&       package,
         auto        scopes = Vec<String>::make();
         for (const auto& dependency : spec.plugin_dependencies)
             scopes.push(dependency.package.clone());
-        const auto& context     = *unit.context;
+        if (! spec.proc_macro_dependencies.is_empty() && scan.language.is_Cpp())
+            scopes.push("pmacro"_Str);
+        const auto& context = *unit.context;
+        if (build_plugin != nullptr && scan.language.is_Cpp() && context.allows_build_plugin())
+            scopes.push(build_plugin->name.clone());
         const auto& diagnostics = context.language.is_C()
                                       ? context.language.as_C().options.diagnostics
                                   : scan.language.is_C() && context.c_source.is_some()
@@ -1457,7 +1462,7 @@ auto execute_build(const BuildRequest&                       request,
         deferred_scan_finalize.saturating_add(remaining_finalize_started.elapsed()),
         BuildPreparationSummary::ScanFinalize(units.len(), scan_graph_statistics.headers));
 
-    emit_attribute_warnings(package, units, scans);
+    emit_attribute_warnings(package, units, scans, safety);
 
     auto initial_plan_scope = stage_timing.scope(BuildStage::CompilePlan);
     auto materialized = materialize_build_actions(package,

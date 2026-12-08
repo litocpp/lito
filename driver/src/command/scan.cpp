@@ -132,13 +132,16 @@ auto scan(const ScanRequest& request) -> CommandResult<ScanReport> {
     if (selected.is_err()) {
         return Err(rstd::into<CommandError>(rstd::move(selected).unwrap_err()));
     }
-    auto source_target = *selected;
+    auto        source_target = *selected;
+    const auto& context       = discovery.contexts[source_target];
+    auto        plugin_scopes = Vec<String>::make();
 
-    if (metadata.profiles[discovery.profile].safety &&
-        discovery.contexts[source_target].language.is_Cpp()) {
+    if (metadata.profiles[discovery.profile].safety && context.language.is_Cpp() &&
+        context.allows_build_plugin()) {
         auto safety = resolve_safety_plugin(request.registries, toolchain, tool_resolver);
         if (safety.is_err()) return Err(CommandError::Build(rstd::move(safety).unwrap_err()));
         toolchain.set_preprocessor_plugin(*safety);
+        plugin_scopes.push(safety->name.clone());
     }
 
     const auto& target          = metadata.targets[source_target];
@@ -163,10 +166,10 @@ auto scan(const ScanRequest& request) -> CommandResult<ScanReport> {
     if (facts.is_err()) {
         return Err(rstd::into<CommandError>(rstd::move(facts).unwrap_err()));
     }
-    auto plugin_scopes = Vec<String>::make();
     for (const auto& dependency : target.plugin_dependencies)
         plugin_scopes.push(dependency.package.clone());
-    const auto& context     = discovery.contexts[source_target];
+    if (! target.proc_macro_dependencies.is_empty() && context.language.is_Cpp())
+        plugin_scopes.push("pmacro"_Str);
     const auto& diagnostics = context.language.is_C()
                                   ? context.language.as_C().options.diagnostics
                                   : context.language.as_Cpp().options.diagnostics;
