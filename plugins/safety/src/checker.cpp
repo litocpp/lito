@@ -6,6 +6,7 @@ import :borrow;
 import :checker;
 import :effects;
 import :loans;
+import :scoped_noalias;
 
 namespace safety_plugin
 {
@@ -83,6 +84,7 @@ class Checker : public clang::RecursiveASTVisitor<Checker> {
     std::unordered_map<const clang::FunctionDecl*, bool> contracts_;
     std::unordered_set<std::uint64_t>                    reported_;
     std::unordered_set<const clang::CXXCtorInitializer*> initializers_;
+    std::vector<const clang::CallExpr*>                   scope_markers_;
     struct FunctionCheck {
         const clang::FunctionDecl* function;
         bool                       creates_borrow;
@@ -431,6 +433,9 @@ class Checker : public clang::RecursiveASTVisitor<Checker> {
         if (call.isTypeDependent() || call.isValueDependent()) return;
         if (call.isUnevaluatedBuiltinCall(compiler_.getASTContext())) return;
         auto* callee = call.getDirectCallee();
+        if (callee != nullptr && is_scoped_noalias_marker(*callee) &&
+            ! llvm::is_contained(scope_markers_, &call))
+            scope_markers_.push_back(&call);
         if (evaluation.creates_borrow != nullptr && ! *evaluation.creates_borrow &&
             call.isPRValue() && is_borrowed(call.getType()))
             *evaluation.creates_borrow = true;
@@ -649,6 +654,10 @@ public:
         for (const auto& entry : checks_) check(entry, index);
     }
 
+    auto publish_scope_proofs() const -> void {
+        publish_scoped_noalias_proofs(compiler_, scope_markers_);
+    }
+
     auto shouldVisitTemplateInstantiations() const -> bool { return true; }
     auto shouldVisitImplicitCode() const -> bool { return true; }
     auto TraverseTypeLoc(clang::TypeLoc, bool = true) -> bool { return true; }
@@ -697,7 +706,9 @@ class SafetyConsumer final : public clang::ASTConsumer {
 
 public:
     SafetyConsumer(clang::CompilerInstance& compiler, Options options)
-        : compiler_(compiler), checker_(compiler), options_(std::move(options)) {}
+        : compiler_(compiler), checker_(compiler), options_(std::move(options)) {
+        reset_scoped_noalias_proofs();
+    }
 
     auto HandleTranslationUnit(clang::ASTContext& context) -> void override {
         if (options_.mode == Mode::Merge) {
@@ -706,7 +717,10 @@ public:
             return;
         }
         checker_.TraverseAST(context);
-        if (options_.mode == Mode::DeferFlow) return;
+        if (options_.mode == Mode::DeferFlow) {
+            checker_.publish_scope_proofs();
+            return;
+        }
         if (options_.mode == Mode::Extract) {
             if (! write_effect_recipes(options_.output, checker_.extract()))
                 failure("safety: could not write function effect summary");
@@ -720,6 +734,7 @@ public:
             const auto index = infer_effects(checker_.extract());
             checker_.check_functions(index);
         }
+        checker_.publish_scope_proofs();
     }
 };
 

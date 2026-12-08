@@ -19,6 +19,7 @@ sources = [
     "src/loans.cppm",
     "src/object_lifetime.cppm",
     "src/place.cppm",
+    "src/scoped_noalias.cppm",
     "src/type_state.cppm",
     "src/plugin.cpp",
     "src/checker.cpp",
@@ -29,6 +30,7 @@ sources = [
     "src/object_lifetime.cpp",
     "src/type_state.cpp",
     "src/loans.cpp",
+    "src/scoped_noalias.cpp",
     "src/coroutine_frame.cpp",
     "src/coroutine_task.cpp",
 ]
