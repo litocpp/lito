@@ -4,7 +4,7 @@ set(CMAKE_LINKER_TYPE LLD)
 
 project(
   lito
-  VERSION 0.8.14
+  VERSION 0.8.15
   DESCRIPTION "Module-first C++ builder"
   LANGUAGES C CXX)
 
