@@ -235,7 +235,7 @@ struct ExternalMacroProvider {
     struct Api {
         using Trait = ExternalMacroProvider;
 
-        auto resolve(ref<str> name, SourceLocation location)
+        auto resolve(ref<str> name, SourceLocation location) const
             -> Result<Option<ExternalMacroResolution>> {
             return rstd::trait_call<0>(this, name, location);
         }
@@ -247,7 +247,7 @@ struct ExternalMacroProvider {
 
 class EmptyExternalMacroProvider {
 public:
-    auto resolve(ref<str>, SourceLocation) -> Result<Option<ExternalMacroResolution>> {
+    auto resolve(ref<str>, SourceLocation) const -> Result<Option<ExternalMacroResolution>> {
         return Ok(None());
     }
 };

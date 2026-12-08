@@ -207,7 +207,7 @@ public:
         return PackageMacroCatalog(rstd::move(entries), rstd::move(schema));
     }
 
-    auto resolve(ref<str> name, frontend::lexical::SourceLocation location)
+    auto resolve(ref<str> name, frontend::lexical::SourceLocation location) const
         -> preprocessor::Result<Option<preprocessor::ExternalMacroResolution>> {
         if (name != "LITO_PKG_VERSION"_str && ! name.starts_with("LITO_FEAT_"_str)) {
             return Ok(None());

@@ -123,7 +123,7 @@ auto external_object_macro(ref<str> name, TokenKind kind, ref<str> replacement)
 
 class TestExternalMacros {
 public:
-    auto resolve(ref<str> name, SourceLocation location)
+    auto resolve(ref<str> name, SourceLocation location) const
         -> PpResult<Option<ExternalMacroResolution>> {
         if (name == "LITO_PKG_VERSION"_str) {
             ++version_queries;
@@ -161,9 +161,9 @@ public:
         return Ok(None());
     }
 
-    usize version_queries {};
-    usize enabled_queries {};
-    usize disabled_queries {};
+    mutable usize version_queries {};
+    mutable usize enabled_queries {};
+    mutable usize disabled_queries {};
 };
 
 class TestEvents {
