@@ -73,7 +73,8 @@ enum class Marker
     NotInvalidating,
     Owner,
     Consumes,
-    PreservesOwner
+    PreservesOwner,
+    Retains
 };
 
 class BorrowAttribute final : public clang::ParsedAttrInfo {
@@ -144,6 +145,7 @@ class MarkerAttribute final : public clang::ParsedAttrInfo {
         if constexpr (Kind == Marker::NotInvalidating) return not_invalidating_annotation;
         if constexpr (Kind == Marker::Owner) return owner_annotation;
         if constexpr (Kind == Marker::Consumes) return consumes_annotation;
+        if constexpr (Kind == Marker::Retains) return retains_annotation;
         return preserves_owner_annotation;
     }();
 
@@ -156,7 +158,11 @@ public:
     auto diagAppertainsToDecl(clang::Sema&             sema,
                               const clang::ParsedAttr& attribute,
                               const clang::Decl*       declaration) const -> bool override {
-        if constexpr (Kind == Marker::Borrowed || Kind == Marker::Owner) {
+        if constexpr (Kind == Marker::Retains) {
+            if (llvm::isa<clang::ParmVarDecl>(declaration)) return true;
+            attribute_diagnostic(
+                sema, attribute.getLoc(), "'safety::retains' applies to parameters");
+        } else if constexpr (Kind == Marker::Borrowed || Kind == Marker::Owner) {
             if (llvm::isa<clang::CXXRecordDecl>(declaration)) return true;
             attribute_diagnostic(
                 sema, attribute.getLoc(), std::format("'{}' applies to class types", name));
@@ -282,6 +288,9 @@ static clang::ParsedAttrInfoRegistry::Add<
 static clang::ParsedAttrInfoRegistry::Add<
     safety_plugin::MarkerAttribute<safety_plugin::Marker::PreservesOwner>>
     preserves_owner_attribute("safety::preserves_owner", "marks a non-consuming rvalue input");
+static clang::ParsedAttrInfoRegistry::Add<
+    safety_plugin::MarkerAttribute<safety_plugin::Marker::Retains>>
+    retains_attribute("safety::retains", "marks an input whose contents can outlive the call");
 static clang::ParsedAttrInfoRegistry::Add<safety_plugin::BorrowAttribute>
     borrow_attribute("safety::borrow", "declares the borrowing permission of a returned view");
 static clang::FrontendPluginRegistry::Add<safety_plugin::Plugin>

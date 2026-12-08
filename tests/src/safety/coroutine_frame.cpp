@@ -537,3 +537,55 @@ auto escape_input(const Arc<dyn<Dispatch<const Input&>>>& owner) -> rstd::async:
 )cpp"_str));
     ASSERT_TRUE(diagnoses());
 }
+
+TEST_F(SafetyBuild, RejectsRetainedBorrowsAndArcAliasing) {
+    auto manifest = rstd_manifest(R"toml([package]
+name = "safety-task-submission"
+version = "0.1.0"
+[lib]
+name = "safety-task-submission"
+module = "safety.task_submission"
+archive = "safety-task-submission"
+sources = ["lib.cppm", "probe.cpp"]
+[dependencies.rstd-std]
+path = '@RSTD_SOURCE@/src/std'
+[profile.ci]
+inherits = "debug"
+safety = true
+)toml"_str);
+    if (manifest.is_none()) GTEST_SKIP() << "rstd sources are unavailable (LITO_TEST_RSTD_SOURCE)";
+    const ProjectFile files[] = {
+        { "lito.toml"_str, manifest->as_str() },
+        { "lib.cppm"_str, "export module safety.task_submission;\n"_str },
+        { "probe.cpp"_str, R"cpp(import rstd;
+
+void submit_owned(rstd::async::Runtime& runtime) {
+    int input = 1;
+    (void)runtime.spawn_blocking([input] { return input; });
+    (void)runtime.spawn_with([input]() -> rstd::async::coro<int> { co_return input; });
+    (void)rstd::thread::spawn([input] { return input; });
+    (void)rstd::async::ExecutorJob::make([input] { return input; });
+}
+)cpp"_str },
+    };
+    ASSERT_TRUE(project(files));
+    ASSERT_TRUE(passes());
+    ASSERT_TRUE(append_probe(R"cpp(
+void submit_local_borrows(rstd::async::Runtime& runtime) {
+    int input = 1;
+    auto function = [&input] { return input; };
+    (void)runtime.spawn_blocking(function); // expect: safety: retained argument can outlive a captured borrow
+    (void)runtime.spawn_with([&input]() -> rstd::async::coro<int> { co_return input; }); // expect: safety: retained argument can outlive a captured borrow
+    (void)rstd::thread::spawn([&input] { return input; }); // expect: safety: retained argument can outlive a captured borrow
+    (void)rstd::async::ExecutorJob::make([] {}, [&input] { input = 0; }); // expect: safety: retained argument can outlive a captured borrow
+}
+
+void clone_while_exclusively_borrowed() {
+    auto owner = rstd::sync::Arc<int>::make(1);
+    auto loan = owner.get_mut();
+    auto alias = owner.clone(); // expect: safety: access conflicts with a live borrow
+    *loan.unwrap() = 2;
+}
+)cpp"_str));
+    ASSERT_TRUE(diagnoses());
+}

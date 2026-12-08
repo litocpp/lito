@@ -12,12 +12,14 @@ inline constexpr char not_invalidating_annotation[] = "safety::not_invalidating"
 inline constexpr char owner_annotation[]           = "safety::owner";
 inline constexpr char consumes_annotation[]        = "safety::consumes";
 inline constexpr char preserves_owner_annotation[] = "safety::preserves_owner";
+inline constexpr char retains_annotation[]         = "safety::retains";
 
 enum class SafetyProblem
 {
     InvalidatedBorrow,
     EscapingBorrow,
     StoredBorrow,
+    RetainedBorrow,
     OutputBorrow,
     BorrowContract,
     MovedOwner,

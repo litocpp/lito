@@ -76,7 +76,8 @@ class BorrowEscapes {
     auto check_sink(const Context&,
                     const std::optional<RelativePlace>&,
                     const Value&,
-                    clang::SourceLocation) const -> void;
+                    clang::SourceLocation,
+                    SafetyProblem storage_problem = SafetyProblem::StoredBorrow) const -> void;
     auto make_call(const Context&, const Call&) const -> EscapeCall;
     auto instantiate(const Context&, const Call&, const EscapeFact&) const -> Value;
     auto apply_call(const Context&, const clang::Stmt&, const Call&) -> void;

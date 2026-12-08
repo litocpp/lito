@@ -180,15 +180,39 @@ auto may_have_external_storage(const clang::FunctionDecl& function) -> bool {
            });
 }
 
-auto mentions_escape_call(const clang::Stmt* statement, const EffectIndex& index) -> bool {
+auto retained_parameter(const clang::FunctionDecl& function, unsigned slot) -> bool {
+    const auto declared = [slot](const clang::FunctionDecl& declaration) {
+        return slot < declaration.getNumParams() &&
+               llvm::any_of(
+                   declaration.getParamDecl(slot)->specific_attrs<clang::AnnotateAttr>(),
+                   [](const auto* attr) {
+                       return attr->getAnnotation() == retains_annotation;
+                   });
+    };
+    if (llvm::any_of(function.redecls(), [&](const auto* decl) {
+            return declared(*decl);
+        }))
+        return true;
+    const auto* pattern = function.getTemplateInstantiationPattern();
+    return pattern != nullptr && pattern != &function &&
+           llvm::any_of(pattern->redecls(), [&](const auto* decl) {
+               return declared(*decl);
+           });
+}
+
+auto mentions_escape_call(const clang::Stmt* statement, const EffectIndex* index) -> bool {
     if (statement == nullptr || llvm::isa<clang::LambdaExpr>(statement)) return false;
     if (llvm::isa<clang::CallExpr>(statement)) {
         const auto call = call_from(*statement);
         if (active_call(call)) {
-            const auto effect = index.escapes.find(effect_symbol(*call.function));
-            if (effect != index.escapes.end() &&
-                (! effect->second.returned.empty() || ! effect->second.writes.empty()))
-                return true;
+            for (unsigned slot = 0; slot < call.function->getNumParams(); ++slot)
+                if (retained_parameter(*call.function, slot)) return true;
+            if (index != nullptr && ! index->escapes.empty()) {
+                const auto effect = index->escapes.find(effect_symbol(*call.function));
+                if (effect != index->escapes.end() &&
+                    (! effect->second.returned.empty() || ! effect->second.writes.empty()))
+                    return true;
+            }
         }
     }
     return llvm::any_of(statement->children(), [&](const auto* child) {
@@ -377,8 +401,8 @@ auto has_escape_operations(const clang::FunctionDecl& function, const EffectInde
     if (may_carry_borrow(context, function.getReturnType(), 8) ||
         mentions_static_storage(function.getBody()) || may_have_external_storage(function))
         return true;
-    if (index != nullptr)
-        return ! index->escapes.empty() && mentions_escape_call(function.getBody(), *index);
+    if (mentions_escape_call(function.getBody(), index)) return true;
+    if (index != nullptr) return false;
     return llvm::any_of(function.parameters(), [&](const auto* parameter) {
         return may_carry_borrow(context, parameter->getType(), 8);
     });
@@ -747,7 +771,8 @@ auto BorrowEscapes::pointer_field_origins(const clang::FunctionDecl& function,
 auto BorrowEscapes::check_sink(const Context&                      context,
                                const std::optional<RelativePlace>& output,
                                const Value&                        value,
-                               clang::SourceLocation               location) const -> void {
+                               clang::SourceLocation               location,
+                               SafetyProblem                       storage_problem) const -> void {
     if (context.recipe != nullptr) {
         auto recipe = recipe_for(context.function, value);
         if (! recipe.direct.empty() || ! recipe.calls.empty() || recipe.unknown) {
@@ -775,8 +800,7 @@ auto BorrowEscapes::check_sink(const Context&                      context,
         if (const auto* place = std::get_if<BorrowedPlace>(&source.origin);
             place != nullptr && shorter_lifetime(context.function, place->place, static_sink) &&
             (static_sink || ! place->caller_storage) && ! deferred(source)) {
-            context.diagnose(static_sink ? SafetyProblem::StoredBorrow
-                                         : SafetyProblem::OutputBorrow,
+            context.diagnose(static_sink ? storage_problem : SafetyProblem::OutputBorrow,
                              location,
                              origin_site(place->place));
             break;
@@ -845,6 +869,16 @@ auto BorrowEscapes::apply_call(const Context&     context,
         return;
     const auto* method = llvm::dyn_cast<clang::CXXMethodDecl>(call.function);
     if (method != nullptr && method->isDefaulted()) return;
+
+    for (unsigned slot = 0; slot < call.function->getNumParams(); ++slot) {
+        const auto* input = argument_for(call, static_cast<int>(slot));
+        if (input != nullptr && retained_parameter(*call.function, slot))
+            check_sink(context,
+                       std::nullopt,
+                       collect(context, input),
+                       statement.getBeginLoc(),
+                       SafetyProblem::RetainedBorrow);
+    }
 
     if (context.extracting) {
         auto recipe = make_call(context, call);

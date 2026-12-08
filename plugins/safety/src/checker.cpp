@@ -294,6 +294,10 @@ class Checker : public clang::RecursiveASTVisitor<Checker> {
                         Operation::StoredBorrow,
                         "safety: storing a borrow that may not outlive static storage");
                     break;
+                case SafetyProblem::RetainedBorrow:
+                    report_with_origin(Operation::StoredBorrow,
+                                       "safety: retained argument can outlive a captured borrow");
+                    break;
                 case SafetyProblem::OutputBorrow:
                     report_with_origin(
                         Operation::OutputBorrow,

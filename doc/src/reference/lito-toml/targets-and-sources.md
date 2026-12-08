@@ -140,6 +140,11 @@ range. Conflicting accesses through the parent resume after the last use of its 
 The permissions take effect at creation, and liveness follows reachable control-flow paths.
 Exclusive calls require a source the checker can resolve.
 
+`[[safety::retains]]` on a parameter states that borrows carried by the argument can
+outlive the call. Task submission APIs use it to check captured references and views
+before enqueueing a closure. The checker also propagates that effect through forwarding
+functions whose definitions are available.
+
 Calls through a writable receiver, reference, or pointer can invalidate known borrows.
 Lito uses function definitions in the current build to identify which parts a call may
 invalidate, including through other calls. When a definition or call target is unknown,
