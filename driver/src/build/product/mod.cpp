@@ -295,6 +295,110 @@ auto parse_artifact_file(const Json& value, ref<rstd::path::Path> base, ref<str>
     });
 }
 
+auto link_arguments_json(const Vec<String>& arguments) -> Json {
+    auto values = JsonArray::with_capacity(arguments.len());
+    for (const auto& argument : arguments) values.push(product_string(argument.as_str()));
+    return Json::Array(rstd::move(values));
+}
+
+auto parse_link_arguments(const Json& value, ref<str> key, ref<str> context)
+    -> BuildProductResult<Vec<String>> {
+    auto values = rstd_try(product_required_array(value, key, context));
+    auto result = Vec<String>::with_capacity(values->len());
+    for (const auto& item : *values) {
+        auto argument = item.as_str();
+        if (argument.is_none() || argument->contains("\0"_str)) {
+            return Err(BuildProductError::Message(
+                rstd::format("{}.{} must contain strings without NUL", context, key)));
+        }
+        result.push(String::make(*argument));
+    }
+    return Ok(rstd::move(result));
+}
+
+auto elf_link_json(const RecordedElfLink& link) -> BuildProductResult<Json> {
+    auto result = JsonMap::make();
+    result.insert("arguments"_Str, link_arguments_json(link.invocation.arguments));
+    result.insert("runpath-position"_Str,
+                  Json::Number(rstd::json::Number::from_u64(
+                      rstd::as_cast<u64>(link.invocation.runtime_search_position))));
+    result.insert("working-directory"_Str,
+                  rstd_try(product_path(link.invocation.working_directory.as_path())));
+    auto inputs = JsonArray::with_capacity(link.inputs.len());
+    for (const auto& path : link.inputs) inputs.push(rstd_try(product_path(path.as_path())));
+    result.insert("inputs"_Str, Json::Array(rstd::move(inputs)));
+    result.insert("configured-runpath"_Str, link_arguments_json(link.configured_runpath));
+    result.insert("runpath"_Str, link_arguments_json(link.runpath));
+    if (link.stripper.is_some()) {
+        result.insert("stripper"_Str, rstd_try(product_path(link.stripper->as_path())));
+        result.insert("strip"_Str,
+                      product_string(link.strip == lito::artifact::StripMode::DebugInfo
+                                         ? "debuginfo"_str
+                                         : "symbols"_str));
+    }
+    return Ok(Json::Object(rstd::move(result)));
+}
+
+auto parse_elf_link(const Json& value) -> BuildProductResult<RecordedElfLink> {
+    constexpr auto context = "build product artifact.elf-link"_str;
+    rstd_try(product_known_fields(value,
+                                  context,
+                                  { "arguments"_str,
+                                    "runpath-position"_str,
+                                    "working-directory"_str,
+                                    "inputs"_str,
+                                    "configured-runpath"_str,
+                                    "runpath"_str,
+                                    "stripper"_str,
+                                    "strip"_str }));
+    auto arguments = rstd_try(parse_link_arguments(value, "arguments"_str, context));
+    auto position  = rstd_try(product_member(value, "runpath-position"_str, context))->as_u64();
+    if (position.is_none() || *position == u64 {} ||
+        *position > rstd::as_cast<u64>(arguments.len()) ||
+        ! PathBuf::from(arguments[usize {}].as_str()).as_path().is_absolute()) {
+        return Err(BuildProductError::Message("invalid recorded ELF link invocation"_Str));
+    }
+    auto directory = rstd_try(product_required_path(value, "working-directory"_str, context));
+    if (! directory.as_path().is_absolute()) {
+        return Err(BuildProductError::Message("recorded ELF link directory must be absolute"_Str));
+    }
+    auto input_text = rstd_try(parse_link_arguments(value, "inputs"_str, context));
+    auto inputs     = Vec<PathBuf>::with_capacity(input_text.len());
+    for (auto& input : input_text) {
+        auto path = PathBuf::from(rstd::move(input));
+        if (! path.as_path().is_absolute()) {
+            return Err(BuildProductError::Message("recorded ELF link inputs must be absolute"_Str));
+        }
+        inputs.push(rstd::move(path));
+    }
+    auto stripper = Option<PathBuf> {};
+    auto mode     = lito::artifact::StripMode::None;
+    if (value.get("stripper"_str).is_some() || value.get("strip"_str).is_some()) {
+        auto path = rstd_try(product_required_path(value, "stripper"_str, context));
+        auto name = rstd_try(product_required_string(value, "strip"_str, context));
+        if (! path.as_path().is_absolute() || (name != "debuginfo"_str && name != "symbols"_str)) {
+            return Err(BuildProductError::Message("invalid recorded ELF strip invocation"_Str));
+        }
+        mode     = name == "debuginfo"_str ? lito::artifact::StripMode::DebugInfo
+                                           : lito::artifact::StripMode::Symbols;
+        stripper = Some(rstd::move(path));
+    }
+    return Ok(RecordedElfLink {
+        .invocation =
+            ClangLinkInvocation {
+                .arguments               = rstd::move(arguments),
+                .runtime_search_position = rstd::as_cast<usize>(*position),
+                .working_directory       = rstd::move(directory),
+            },
+        .inputs = rstd::move(inputs),
+        .configured_runpath =
+            rstd_try(parse_link_arguments(value, "configured-runpath"_str, context)),
+        .runpath  = rstd_try(parse_link_arguments(value, "runpath"_str, context)),
+        .stripper = rstd::move(stripper),
+        .strip    = mode,
+    });
+}
+
 auto artifact_json(const CompletedBuildProduct& product, const BuiltArtifact& artifact)
     -> BuildProductResult<Json> {
     auto result = JsonMap::make();
@@ -312,6 +416,8 @@ auto artifact_json(const CompletedBuildProduct& product, const BuiltArtifact& ar
     result.insert("companions"_Str, Json::Array(rstd::move(companions)));
     result.insert("package-root"_Str, rstd_try(product_path(artifact.package_root.as_path())));
     result.insert("link-identity"_Str, product_string(artifact.link_identity.as_str()));
+    if (artifact.elf_link.is_some())
+        result.insert("elf-link"_Str, rstd_try(elf_link_json(*artifact.elf_link)));
     if (artifact.has_build_runpath) result.insert("has-build-runpath"_Str, Json::Bool(true));
     if (artifact.install_link.is_some()) {
         auto link = JsonMap::make();
@@ -341,6 +447,7 @@ auto parse_artifact(const Json& value, ref<rstd::path::Path> base, ref<str> cont
                                     "companions"_str,
                                     "package-root"_str,
                                     "link-identity"_str,
+                                    "elf-link"_str,
                                     "has-build-runpath"_str,
                                     "install-link"_str }));
     auto target_value     = rstd_try(product_member(value, "target"_str, context));
@@ -385,6 +492,9 @@ auto parse_artifact(const Json& value, ref<rstd::path::Path> base, ref<str> cont
                 parse_runpath(**runpath_value, "build product artifact runtime-search"_str));
         install_link = Some(rstd::move(policy));
     }
+    auto elf_link = Option<RecordedElfLink> {};
+    if (auto recorded = value.get("elf-link"_str); recorded.is_some())
+        elf_link = Some(rstd_try(parse_elf_link(**recorded)));
     return Ok(BuiltArtifact {
         .target  = rstd_try(parse_target(*target_value, "build product artifact.target"_str)),
         .kind    = rstd_try(parse_artifact_kind(kind_text.as_str())),
@@ -396,6 +506,7 @@ auto parse_artifact(const Json& value, ref<rstd::path::Path> base, ref<str> cont
         .install_link      = rstd::move(install_link),
         .has_build_runpath = has_build_runpath,
         .link_identity     = rstd_try(product_required_text(value, "link-identity"_str, context)),
+        .elf_link          = rstd::move(elf_link),
     });
 }
 
@@ -675,6 +786,31 @@ auto parse_file_stamp(const Json& value, ref<rstd::path::Path> base, ref<str> co
     });
 }
 
+auto file_stamps_json(const CompletedBuildProduct&      product,
+                      const Vec<BuildProductFileStamp>& stamps) -> BuildProductResult<Json> {
+    auto result = JsonArray::with_capacity(stamps.len());
+    for (const auto& stamp : stamps) result.push(rstd_try(file_stamp_json(product, stamp)));
+    return Ok(Json::Array(rstd::move(result)));
+}
+
+auto parse_file_stamps(const Json& value, ref<str> key, ref<rstd::path::Path> base)
+    -> BuildProductResult<Vec<BuildProductFileStamp>> {
+    auto values  = rstd_try(product_required_array(value, key, "build product"_str));
+    auto files   = Vec<BuildProductFileStamp>::with_capacity(values->len());
+    auto context = rstd::format("build product.{}", key);
+    for (const auto& file : *values) {
+        auto stamp = rstd_try(parse_file_stamp(file, base, context.as_str()));
+        for (const auto& existing : files) {
+            if (existing.path.as_path() == stamp.path.as_path()) {
+                return Err(BuildProductError::Message(
+                    rstd::format("{} repeats file '{}'", context.as_str(), stamp.path.as_path())));
+            }
+        }
+        files.push(rstd::move(stamp));
+    }
+    return Ok(rstd::move(files));
+}
+
 auto condition_context_json(const lito::condition::Context& context) -> Json {
     auto result = JsonMap::make();
     for (auto key : context.entries().keys()) {
@@ -752,11 +888,9 @@ auto product_payload_json(const CompletedBuildProduct& product) -> BuildProductR
     root.insert("external-assets"_Str,
                 rstd_try(external_assets_json(product, product.external_assets)));
 
-    auto files = JsonArray::with_capacity(product.install_files.len());
-    for (const auto& file : product.install_files) {
-        files.push(rstd_try(file_stamp_json(product, file)));
-    }
-    root.insert("install-files"_Str, Json::Array(rstd::move(files)));
+    root.insert("install-files"_Str, rstd_try(file_stamps_json(product, product.install_files)));
+    if (! product.link_files.is_empty())
+        root.insert("link-files"_Str, rstd_try(file_stamps_json(product, product.link_files)));
     return Ok(Json::Object(rstd::move(root)));
 }
 
@@ -782,7 +916,8 @@ auto parse_product(const Json& value, ref<rstd::path::Path> base)
                                     "proc-macro-aggregates"_str,
                                     "target-runtimes"_str,
                                     "external-assets"_str,
-                                    "install-files"_str }));
+                                    "install-files"_str,
+                                    "link-files"_str }));
     auto android_api_value =
         rstd_try(product_member(value, "android-minimum-api"_str, "build product"_str));
     auto android_api = android_api_value->as_u64();
@@ -832,19 +967,10 @@ auto parse_product(const Json& value, ref<rstd::path::Path> base)
     }
 
     auto asset_value = rstd_try(product_member(value, "external-assets"_str, "build product"_str));
-    auto file_values =
-        rstd_try(product_required_array(value, "install-files"_str, "build product"_str));
-    auto files = Vec<BuildProductFileStamp>::with_capacity(file_values->len());
-    for (const auto& file : *file_values) {
-        auto stamp = rstd_try(parse_file_stamp(file, base, "build product install file"_str));
-        for (const auto& existing : files) {
-            if (existing.path.as_path() == stamp.path.as_path()) {
-                return Err(BuildProductError::Message(
-                    rstd::format("build product repeats install file '{}'", stamp.path.as_path())));
-            }
-        }
-        files.push(rstd::move(stamp));
-    }
+    auto files       = rstd_try(parse_file_stamps(value, "install-files"_str, base));
+    auto link_files  = value.get("link-files"_str).is_some()
+                           ? rstd_try(parse_file_stamps(value, "link-files"_str, base))
+                           : Vec<BuildProductFileStamp>::make();
 
     auto result = CompletedBuildProduct {
         .conditions = {
@@ -869,6 +995,7 @@ auto parse_product(const Json& value, ref<rstd::path::Path> base)
         .external_assets       = rstd_try(
             parse_external_assets(*asset_value, base, "build product external-assets"_str)),
         .install_files = rstd::move(files),
+        .link_files    = rstd::move(link_files),
     };
     if (result.target_kind != "default"_str && result.target_kind != "android"_str) {
         return Err(BuildProductError::Message(rstd::format(
@@ -1146,8 +1273,8 @@ auto validate_product_layout(const CompletedBuildProduct& product) -> BuildProdu
     return Ok(empty {});
 }
 
-auto validate_product_file_stamp(const CompletedBuildProduct& product,
-                                 ref<rstd::path::Path>        path,
+auto validate_product_file_stamp(const Vec<BuildProductFileStamp>& stamps,
+                                 ref<rstd::path::Path>             path,
                                  ref<str> context) -> BuildProductResult<empty> {
     auto metadata = rstd::fs::symlink_metadata(path);
     if (metadata.is_err()) {
@@ -1166,7 +1293,7 @@ auto validate_product_file_stamp(const CompletedBuildProduct& product,
                                          rstd::move(canonical).unwrap_err()));
     }
     const BuildProductFileStamp* stamp = nullptr;
-    for (const auto& candidate : product.install_files) {
+    for (const auto& candidate : stamps) {
         if (candidate.path.as_path() != canonical->as_path()) continue;
         if (stamp != nullptr) {
             return Err(BuildProductError::Message(
@@ -1297,6 +1424,21 @@ auto finalize_completed_build_product(CompletedBuildProduct result)
                                        file.path.as_path(),
                                        "completed build artifact companion"_str,
                                        BuildProductFileOwner::Build));
+        }
+        if (artifact.elf_link.is_some()) {
+            for (const auto& input : artifact.elf_link->inputs) {
+                auto resolved = rstd::fs::canonicalize(input.as_path());
+                if (resolved.is_err()) {
+                    return Err(BuildProductError::Io("resolve recorded ELF link input"_Str,
+                                                     input.clone(),
+                                                     rstd::move(resolved).unwrap_err()));
+                }
+                rstd_try(append_file_stamp(result,
+                                           result.link_files,
+                                           resolved->as_path(),
+                                           "recorded ELF link input"_str,
+                                           BuildProductFileOwner::External));
+            }
         }
     }
     for (const auto& plugin : result.compiler_plugins) {
@@ -1468,7 +1610,31 @@ auto validate_completed_build_product(const CompletedBuildProduct& product,
 auto validate_completed_build_product_file(const CompletedBuildProduct& product,
                                            ref<rstd::path::Path>        path,
                                            ref<str> context) -> BuildProductResult<empty> {
-    return validate_product_file_stamp(product, path, context);
+    return validate_product_file_stamp(product.install_files, path, context);
+}
+
+auto record_relinked_build_product_file(CompletedBuildProduct& product,
+                                        ref<rstd::path::Path> output) -> BuildProductResult<empty> {
+    return append_file_stamp(product,
+                             product.install_files,
+                             output,
+                             "relinked install artifact"_str,
+                             BuildProductFileOwner::Build);
+}
+
+auto validate_recorded_elf_link_inputs(const CompletedBuildProduct& product,
+                                       const RecordedElfLink& link) -> BuildProductResult<empty> {
+    for (const auto& input : link.inputs) {
+        auto resolved = rstd::fs::canonicalize(input.as_path());
+        if (resolved.is_err()) {
+            return Err(BuildProductError::Io("resolve recorded ELF link input"_Str,
+                                             input.clone(),
+                                             rstd::move(resolved).unwrap_err()));
+        }
+        rstd_try(validate_product_file_stamp(
+            product.link_files, resolved->as_path(), "recorded ELF link input"_str));
+    }
+    return Ok(empty {});
 }
 
 } // namespace lito

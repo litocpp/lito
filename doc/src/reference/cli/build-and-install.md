@@ -119,6 +119,8 @@ Additional options:
 - repeated `--bin NAME` installs only selected binaries;
 - `--root DIRECTORY` selects the Lito-managed install root;
 - `--prefix DIRECTORY` writes an untracked prefix tree;
+- `--no-build` installs artifacts from a completed build. When the ELF runtime search paths differ
+  from the install policy, it relinks with the recorded build inputs;
 - `--force` replaces conflicting files where supported.
 
 `--root` and `--prefix` conflict. Project config `[install].root` can provide the managed default.
@@ -134,6 +136,13 @@ Examples:
 lito install --root .local-install
 lito install --prefix package-root --bin viewer
 lito install --profile release --prefix package-root --force
+```
+
+For a separate build and package workflow, use the same profile and build directory for both commands.
+
+```sh
+lito build --profile release --build-dir packaging-build
+lito install --no-build --profile release --build-dir packaging-build --prefix "$pkgdir/usr"
 ```
 
 See [Install and runtime resources](../../guide/install-and-runtime-resources.md).

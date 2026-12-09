@@ -88,7 +88,7 @@ void observe(void* raw_context, const lito::BuildEvent& event) noexcept {
         event.kind != lito::BuildEventKind::CMakeQueryBuild &&
         event.kind != lito::BuildEventKind::CMakeSnapshot &&
         event.kind != lito::BuildEventKind::Archive && event.kind != lito::BuildEventKind::Link &&
-        event.kind != lito::BuildEventKind::Strip) {
+        event.kind != lito::BuildEventKind::Relink && event.kind != lito::BuildEventKind::Strip) {
         return;
     }
     context.interrupt_progress();

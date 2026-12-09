@@ -12,10 +12,15 @@ import :install.materialize_error;
 import :install.recipe;
 import :install.package;
 import :build.artifact;
+import :build.error;
+import :build.event;
+import :build.layout;
 import :build.product;
 import :dependency.preparation;
 import :dependency.cmake;
 import lito.cpp;
+import lito.system;
+import lito.toolchain;
 import :install.source;
 
 using namespace rstd::prelude;
@@ -74,11 +79,9 @@ auto append_entry(Vec<InstallEntry>& entries, InstallEntry entry)
     return Ok(empty {});
 }
 
-auto artifact_for(const CompletedBuildProduct&          product,
-                  const InstallBuildRequirements&       requirements,
-                  const lito::package::PackageTargetId& target,
-                  bool                                  require_installable = true)
-    -> InstallMaterializeResult<const BuiltArtifact*> {
+auto requested_install_link(const InstallBuildRequirements&       requirements,
+                            const lito::package::PackageTargetId& target)
+    -> InstallMaterializeResult<const RequestedArtifactLinkVariant*> {
     const RequestedArtifactLinkVariant* expected = nullptr;
     for (const auto& variant : requirements.artifact_link_variants) {
         if (variant.target != target) continue;
@@ -89,7 +92,16 @@ auto artifact_for(const CompletedBuildProduct&          product,
         }
         expected = rstd::addressof(variant);
     }
-    const BuiltArtifact* result                = nullptr;
+    return Ok(expected);
+}
+
+auto artifact_for(const CompletedBuildProduct&          product,
+                  const InstallBuildRequirements&       requirements,
+                  const lito::package::PackageTargetId& target,
+                  bool                                  require_installable = true,
+                  bool match_link = true) -> InstallMaterializeResult<const BuiltArtifact*> {
+    auto                 expected = rstd_try(requested_install_link(requirements, target));
+    const BuiltArtifact* result   = nullptr;
     auto                 has_incompatible_link = false;
     for (const auto& artifact : product.artifacts) {
         if (artifact.target != target) continue;
@@ -99,7 +111,7 @@ auto artifact_for(const CompletedBuildProduct&          product,
                       (! require_installable || ! artifact.has_build_runpath)
                 : artifact.install_link.is_some() &&
                       artifact.install_link->identity == expected->policy.identity.as_str();
-        if (! matches_link) {
+        if (match_link && ! matches_link) {
             has_incompatible_link = true;
             continue;
         }
@@ -124,6 +136,105 @@ auto artifact_for(const CompletedBuildProduct&          product,
                          lito::package::package_target_id_text(target))));
     }
     return Ok(result);
+}
+
+auto relink_install_artifact(CompletedBuildProduct&                          product,
+                             BuiltArtifact&                                  artifact,
+                             const RequestedArtifactLinkVariant*             requested,
+                             const BuildOutputLock&                          output_lock,
+                             const lito::system::ResolvedProcessEnvironment& environment,
+                             const Option<BuildEventSink>& observer) -> InstallResult<empty> {
+    auto target = lito::package::package_target_id_text(artifact.target);
+    if (artifact.format != lito::artifact::Format::Elf || artifact.elf_link.is_none()) {
+        return Err(InstallError::Message(rstd::format(
+            "'{}' requires a different install RUNPATH but has no recorded ELF link invocation; "
+            "run 'lito build' with this version of Lito or install without --no-build",
+            target.as_str())));
+    }
+    const auto& recorded = *artifact.elf_link;
+    auto        paths    = recorded.configured_runpath.clone();
+    auto        reason   = "install layout requires removing build-only RUNPATH"_str;
+    if (requested != nullptr) {
+        paths.clear();
+        if (requested->policy.profile_runpath.is_some()) {
+            paths  = requested->policy.profile_runpath->paths().clone();
+            reason = "install profile requests a different RUNPATH"_str;
+        } else {
+            for (const auto& path : requested->policy.runtime_search.paths)
+                paths.push(lito::link::origin_relative_runtime_search_path(path));
+            reason = "install recipe requests a different RUNPATH"_str;
+        }
+    } else if (artifact.install_link.is_some()) {
+        reason = "install policy reverted to the configured linker paths"_str;
+    }
+
+    if (paths != recorded.runpath) {
+        rstd_try(validate_recorded_elf_link_inputs(product, recorded));
+        auto name     = artifact.primary.path.as_path().file_name();
+        auto filename = name.is_some() ? name->to_str() : Option<ref<str>> {};
+        if (filename.is_none())
+            return Err(InstallError::Message("recorded ELF artifact has no UTF-8 filename"_Str));
+
+        auto identity = rstd::format(
+            "lito-install-relink-v1\n{}\n{}\n", product.generation.as_str(), target.as_str());
+        if (requested != nullptr) identity.push_str(requested->policy.identity.as_str());
+        for (const auto& path : paths)
+            identity.push_str(rstd::format("{}:{}\n", path.len(), path.as_str()).as_str());
+        auto layout      = BuildLayout::resolve(product.build_directory.as_path(),
+                                                product.build_directory.as_path(),
+                                                product.profile.as_str());
+        auto destination = layout.install_artifact(artifact.target, *filename, identity.as_str());
+        if (destination.is_err())
+            return Err(
+                InstallError::Build(BuildError::Layout(rstd::move(destination).unwrap_err())));
+        auto checked = output_lock.check_output(destination->as_path());
+        if (checked.is_err())
+            return Err(InstallError::Build(BuildError::Layout(rstd::move(checked).unwrap_err())));
+
+        auto scratch =
+            rstd::fs::TempDir::make_in(product.build_directory.as_path(), "install-link"_str);
+        if (scratch.is_err())
+            return Err(InstallError::Message(
+                rstd::format("cannot create install link temporary directory: {}",
+                             rstd::move(scratch).unwrap_err())));
+        auto output = PathBuf::from(scratch->path()).join(PathBuf::from(*filename).as_path());
+        if (observer.is_some() && observer->notify != nullptr) {
+            observer->notify(observer->context,
+                             BuildEvent {
+                                 .kind   = BuildEventKind::Relink,
+                                 .target = target.as_str(),
+                                 .path   = destination->as_path(),
+                                 .detail = reason,
+                             });
+        }
+        auto linked = execute_clang_link(recorded.invocation, output.as_path(), paths, environment);
+        if (linked.is_err())
+            return Err(
+                InstallError::Build(rstd::into<BuildError>(rstd::move(linked).unwrap_err())));
+        if (recorded.stripper.is_some()) {
+            auto stripper = LlvmStrip(recorded.stripper->clone(), environment);
+            auto stripped = stripper.strip_in_place(
+                output.as_path(), recorded.strip, recorded.invocation.working_directory.as_path());
+            if (stripped.is_err())
+                return Err(
+                    InstallError::Build(rstd::into<BuildError>(rstd::move(stripped).unwrap_err())));
+        }
+        auto parent = rstd::fs::create_dir_all(*destination->as_path().parent());
+        if (parent.is_err())
+            return Err(InstallError::Message(
+                rstd::format("cannot create install link output directory: {}",
+                             rstd::move(parent).unwrap_err())));
+        auto renamed = rstd::fs::rename(output.as_path(), destination->as_path());
+        if (renamed.is_err())
+            return Err(InstallError::Message(rstd::format(
+                "cannot publish relinked install artifact: {}", rstd::move(renamed).unwrap_err())));
+        rstd_try(record_relinked_build_product_file(product, destination->as_path()));
+        artifact.primary.path = rstd::move(destination).unwrap();
+        artifact.link_identity.push_str(identity.as_str());
+    }
+    artifact.install_link      = requested != nullptr ? Some(requested->policy.clone()) : None();
+    artifact.has_build_runpath = false;
+    return Ok(empty {});
 }
 
 auto relative_text(ref<rstd::path::Path> destination, ref<rstd::path::Path> base) -> String {
@@ -235,6 +346,31 @@ auto render_pkg_config(const ResolvedInstallPkgConfigFile& file, ref<str> versio
 
 export namespace lito
 {
+
+auto relink_install_artifacts(CompletedBuildProduct&                          product,
+                              const Vec<InstallRecipe>&                       recipes,
+                              const InstallBuildRequirements&                 requirements,
+                              const BuildOutputLock&                          output_lock,
+                              const lito::system::ResolvedProcessEnvironment& environment,
+                              const Option<BuildEventSink>& observer) -> InstallResult<empty> {
+    for (const auto& recipe : recipes) {
+        for (const auto& entry : recipe.artifacts) {
+            if (artifact_for(product, requirements, entry.target).is_ok()) continue;
+            auto original =
+                rstd_try(artifact_for(product, requirements, entry.target, true, false));
+            auto requested = rstd_try(requested_install_link(requirements, entry.target));
+            rstd_try(validate_completed_build_product_file(
+                product, original->primary.path.as_path(), "completed build artifact"_str));
+            for (auto& artifact : product.artifacts) {
+                if (rstd::addressof(artifact) != original) continue;
+                rstd_try(relink_install_artifact(
+                    product, artifact, requested, output_lock, environment, observer));
+                break;
+            }
+        }
+    }
+    return Ok(empty {});
+}
 
 auto materialize_install_plan(Vec<InstallRecipe>              recipes,
                               const InstallBuildRequirements& requirements,

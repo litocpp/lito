@@ -318,7 +318,13 @@ auto build_link_target(const BuildRequest&                 request,
         lito::artifact::product_format(shared ? lito::artifact::ProductKind::SharedLibrary
                                               : lito::artifact::ProductKind::Executable,
                                        platform.effective_target);
-    auto link_requirements = plan.link_requirements[target].clone();
+    auto       link_requirements = plan.link_requirements[target].clone();
+    const auto record_link = format == lito::artifact::Format::Elf &&
+                             (shared || target_spec.artifact_kind == cpp::ArtifactKind::Executable);
+    auto       configured_runpath = Vec<String>::make();
+    if (record_link)
+        for (const auto& path : link_requirements.runtime_search_paths)
+            configured_runpath.push(path.path.clone());
     auto executable_path =
         shared ? layout.shared_library(target_spec.id, target_spec.artifact_name.as_str())
                : layout.executable(target_spec.id, target_spec.artifact_name.as_str());
@@ -383,7 +389,9 @@ auto build_link_target(const BuildRequest&                 request,
         .wasm = configuration.toolchain.wasm.is_some() ? Some(configuration.toolchain.wasm->clone())
                                                        : Option<lito::config::WasmToolchainSpec> {},
     };
-    auto linked = [&] {
+    auto invocation = ClangLinkInvocation {};
+    auto recorded   = record_link ? rstd::addressof(invocation) : nullptr;
+    auto linked     = [&] {
         if (shared) {
             link_context.soname = Some(target_spec.artifact_name.clone());
             return toolchain.link_shared_library(executable_path.as_path(),
@@ -393,7 +401,8 @@ auto build_link_target(const BuildRequest&                 request,
                                                  link_lto,
                                                  link_requirements,
                                                  plan.linker_options[target],
-                                                 target_spec.root.as_path());
+                                                 target_spec.root.as_path(),
+                                                 recorded);
         }
         return toolchain.link_executable(executable_path.as_path(),
                                          objects,
@@ -402,7 +411,8 @@ auto build_link_target(const BuildRequest&                 request,
                                          link_lto,
                                          link_requirements,
                                          plan.linker_options[target],
-                                         target_spec.root.as_path());
+                                         target_spec.root.as_path(),
+                                         recorded);
     }();
     if (linked.is_err()) {
         return Err(rstd::into<BuildError>(rstd::move(linked).unwrap_err()));
@@ -458,6 +468,32 @@ auto build_link_target(const BuildRequest&                 request,
     link_identity.push_str(lito::link::requirements_identity(link_requirements).as_str());
     auto install_link = Option<InstallArtifactLinkPolicy> {};
     if (install_variant != nullptr) install_link = Some(install_variant->policy.clone());
+    auto elf_link = Option<RecordedElfLink> {};
+    if (record_link) {
+        auto files = rstd::move(objects);
+        for (const auto& input : link_inputs) {
+            if (input.is_Archive()) files.push(input.as_Archive().archive.path.clone());
+            if (input.is_SharedLibrary()) files.push(input.as_SharedLibrary().library.clone());
+        }
+        files.push(PathBuf::from(invocation.arguments[usize {}].as_str()));
+        files.push(toolchain.linker_identity().executable.clone());
+        auto strip_tool = Option<PathBuf> {};
+        if (plan.profile->strip != lito::artifact::StripMode::None) {
+            strip_tool = Some(stripper->clone());
+            files.push(stripper->clone());
+        }
+        auto runpath = Vec<String>::make();
+        for (const auto& path : link_requirements.runtime_search_paths)
+            runpath.push(path.path.clone());
+        elf_link = Some(RecordedElfLink {
+            .invocation         = rstd::move(invocation),
+            .inputs             = rstd::move(files),
+            .configured_runpath = rstd::move(configured_runpath),
+            .runpath            = rstd::move(runpath),
+            .stripper           = rstd::move(strip_tool),
+            .strip              = plan.profile->strip,
+        });
+    }
     return Ok(BuiltArtifact {
         .target = target_spec.id.clone(),
         .kind   = target_spec.artifact_kind,
@@ -475,6 +511,7 @@ auto build_link_target(const BuildRequest&                 request,
         .install_link      = rstd::move(install_link),
         .has_build_runpath = has_build_runpath,
         .link_identity     = rstd::move(link_identity),
+        .elf_link          = rstd::move(elf_link),
     });
 }
 

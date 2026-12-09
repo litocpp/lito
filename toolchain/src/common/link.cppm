@@ -48,6 +48,20 @@ struct LinkTargetContext {
     Option<String>                                  soname;
 };
 
+struct ClangLinkInvocation {
+    Vec<String> arguments;
+    usize       runtime_search_position {};
+    PathBuf     working_directory;
+
+    auto clone() const -> ClangLinkInvocation {
+        return ClangLinkInvocation {
+            .arguments               = arguments.clone(),
+            .runtime_search_position = runtime_search_position,
+            .working_directory       = working_directory.clone(),
+        };
+    }
+};
+
 struct ElfSharedLibraryLinkRequest {
     PathBuf     output;
     LinkArchive archive;

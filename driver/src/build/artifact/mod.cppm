@@ -7,6 +7,7 @@ import rstd;
 import licrypto;
 import lito.core;
 import lito.cpp;
+import lito.toolchain.common;
 import :build.request;
 
 using namespace rstd::prelude;
@@ -71,6 +72,26 @@ struct BuiltArtifactFile {
     }
 };
 
+struct RecordedElfLink : DefaultInClass<RecordedElfLink, Clone> {
+    ClangLinkInvocation       invocation;
+    Vec<PathBuf>              inputs;
+    Vec<String>               configured_runpath;
+    Vec<String>               runpath;
+    Option<PathBuf>           stripper;
+    lito::artifact::StripMode strip { lito::artifact::StripMode::None };
+
+    auto clone() const -> RecordedElfLink {
+        return RecordedElfLink {
+            .invocation         = invocation.clone(),
+            .inputs             = inputs.clone(),
+            .configured_runpath = configured_runpath.clone(),
+            .runpath            = runpath.clone(),
+            .stripper           = as<Clone>(stripper).clone(),
+            .strip              = strip,
+        };
+    }
+};
+
 struct BuiltArtifact {
     lito::package::PackageTargetId    target;
     cpp::ArtifactKind                 kind { cpp::ArtifactKind::StaticLibrary };
@@ -81,6 +102,7 @@ struct BuiltArtifact {
     Option<InstallArtifactLinkPolicy> install_link;
     bool                              has_build_runpath { false };
     String                            link_identity;
+    Option<RecordedElfLink>           elf_link;
 
     auto clone() const -> BuiltArtifact {
         auto copied = companions.iter()
@@ -98,6 +120,7 @@ struct BuiltArtifact {
             .install_link      = as<Clone>(install_link).clone(),
             .has_build_runpath = has_build_runpath,
             .link_identity     = link_identity.clone(),
+            .elf_link          = as<Clone>(elf_link).clone(),
         };
     }
 };

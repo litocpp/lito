@@ -61,8 +61,10 @@ An explicitly configured list takes precedence over paths derived from the insta
 ordinary build's linker arguments. With the field omitted, Lito uses the paths derived from the
 recipe when available, followed by the existing linker behavior when the recipe supplies no paths.
 Paths automatically derived for Lito-built shared libraries in the build directory apply to
-ordinary build artifacts. With `--no-build`, installation selects an existing artifact that matches
-the requested install link policy.
+ordinary build artifacts. With `--no-build`, installation reuses artifacts that already match the
+requested install link policy. If an ELF artifact needs a different RUNPATH, Lito prints the reason
+and relinks an install variant with the command and inputs recorded by `lito build`. The recorded
+link tools and inputs must still be available. Compilation and archiving are skipped.
 
 ## `install.lua`
 

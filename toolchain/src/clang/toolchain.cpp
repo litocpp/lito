@@ -1620,7 +1620,8 @@ auto ClangToolchain::link_executable(ref<rstd::path::Path>              output_p
                                      const Option<lito::manifest::Lto>& lto,
                                      const lito::link::Requirements&    link_requirements,
                                      const Vec<String>&                 linker_options,
-                                     ref<rstd::path::Path>              working_directory) const
+                                     ref<rstd::path::Path>              working_directory,
+                                     ClangLinkInvocation*               recorded) const
     -> ToolchainResult<rstd::time::Duration> {
     const auto& target = context.platform.effective_target;
     const auto  wasm_target =
@@ -1643,8 +1644,6 @@ auto ClangToolchain::link_executable(ref<rstd::path::Path>              output_p
             compiler_identity_.target,
             target.triple)));
     }
-    auto parent = create_parent(output_path);
-    if (parent.is_err()) return Err(rstd::move(parent).unwrap_err());
     auto command = Vec<String>::make();
     auto pushed  = toolchain::command::push_path(command,
                                                  language == lito::manifest::PackageLanguage::C
@@ -1739,17 +1738,7 @@ auto ClangToolchain::link_executable(ref<rstd::path::Path>              output_p
     }
     auto lto_option = cpp::cpp_lto_option(lto);
     if (! lto_option.is_empty()) toolchain::command::push_option(command, lto_option);
-    if (lito::artifact::product_format(lito::artifact::ProductKind::Executable, target) ==
-            lito::artifact::Format::Elf &&
-        ! link_requirements.runtime_search_paths.is_empty()) {
-        toolchain::command::push_option(command, "-Wl,--enable-new-dtags"_str);
-        for (const auto& requirement : link_requirements.runtime_search_paths) {
-            toolchain::command::push_option(command, toolchain::clang_options::LINKER_ARGUMENT);
-            toolchain::command::push_option(command, "--rpath"_str);
-            toolchain::command::push_option(command, toolchain::clang_options::LINKER_ARGUMENT);
-            command.push(requirement.path.clone());
-        }
-    }
+    const auto runtime_search_position = command.len();
     for (const auto& option : linker_options) command.push(option.clone());
     for (const auto& object : objects) {
         pushed = toolchain::command::push_path(command, object.as_path());
@@ -1837,22 +1826,60 @@ auto ClangToolchain::link_executable(ref<rstd::path::Path>              output_p
         toolchain::command::push_option(command, "-framework"_str);
         command.push(requirement.name.clone());
     }
-    toolchain::command::push_option(command, toolchain::clang_options::OUTPUT);
-    pushed = toolchain::command::push_path(command, output_path);
-    if (pushed.is_err()) return Err(rstd::move(pushed).unwrap_err());
+    auto invocation = ClangLinkInvocation {
+        .arguments               = rstd::move(command),
+        .runtime_search_position = runtime_search_position,
+        .working_directory       = PathBuf::from(working_directory),
+    };
+    auto paths = Vec<String>::make();
+    if (lito::artifact::product_format(lito::artifact::ProductKind::Executable, target) ==
+        lito::artifact::Format::Elf) {
+        for (const auto& path : link_requirements.runtime_search_paths)
+            paths.push(path.path.clone());
+    }
+    auto result = execute_clang_link(invocation, output_path, paths, environment_);
+    if (result.is_ok() && recorded != nullptr) *recorded = rstd::move(invocation);
+    return result;
+}
 
-    auto output = run_command(command, environment_, Some(working_directory));
+auto execute_clang_link(const ClangLinkInvocation&        invocation,
+                        ref<rstd::path::Path>             output_path,
+                        const Vec<String>&                runtime_search,
+                        const ResolvedProcessEnvironment& environment)
+    -> ToolchainResult<rstd::time::Duration> {
+    if (invocation.arguments.is_empty() || invocation.runtime_search_position == usize {} ||
+        invocation.runtime_search_position > invocation.arguments.len()) {
+        return Err(ToolchainError::Message("invalid Clang link invocation"_Str));
+    }
+    auto parent = create_parent(output_path);
+    if (parent.is_err()) return Err(rstd::move(parent).unwrap_err());
+    auto command = Vec<String>::make();
+    for (usize i {}; i < invocation.runtime_search_position; ++i)
+        command.push(invocation.arguments[i].clone());
+    if (! runtime_search.is_empty()) {
+        toolchain::command::push_option(command, "-Wl,--enable-new-dtags"_str);
+        for (const auto& path : runtime_search) {
+            toolchain::command::push_option(command, toolchain::clang_options::LINKER_ARGUMENT);
+            toolchain::command::push_option(command, "--rpath"_str);
+            toolchain::command::push_option(command, toolchain::clang_options::LINKER_ARGUMENT);
+            command.push(path.clone());
+        }
+    }
+    for (auto i = invocation.runtime_search_position; i < invocation.arguments.len(); ++i)
+        command.push(invocation.arguments[i].clone());
+    toolchain::command::push_option(command, toolchain::clang_options::OUTPUT);
+    auto pushed = toolchain::command::push_path(command, output_path);
+    if (pushed.is_err()) return Err(rstd::move(pushed).unwrap_err());
+    auto output = run_command(command, environment, Some(invocation.working_directory.as_path()));
     if (output.is_err()) {
         return Err(rstd::into<ToolchainError>(rstd::move(output).unwrap_err()));
     }
     auto command_output = rstd::move(output).unwrap();
     if (command_output.exit_code != i32 {}) {
-        return Err(ToolchainError::Message(rstd::format(
-            "{} failed to link '{}'\n{}\n{}",
-            language == lito::manifest::PackageLanguage::C ? "clang"_str : "clang++"_str,
-            output_path,
-            command_text(command).as_str(),
-            command_output.standard_error.as_str())));
+        return Err(ToolchainError::Message(rstd::format("Clang failed to link '{}'\n{}\n{}",
+                                                        output_path,
+                                                        command_text(command).as_str(),
+                                                        command_output.standard_error.as_str())));
     }
     return Ok(command_output.elapsed);
 }
@@ -1864,7 +1891,8 @@ auto ClangToolchain::link_shared_library(ref<rstd::path::Path>              outp
                                          const Option<lito::manifest::Lto>& lto,
                                          const lito::link::Requirements&    link_requirements,
                                          const Vec<String>&                 linker_options,
-                                         ref<rstd::path::Path>              working_directory) const
+                                         ref<rstd::path::Path>              working_directory,
+                                         ClangLinkInvocation*               recorded) const
     -> ToolchainResult<rstd::time::Duration> {
     context.output = LinkOutputKind::SharedLibrary;
     return link_executable(output_path,
@@ -1874,7 +1902,8 @@ auto ClangToolchain::link_shared_library(ref<rstd::path::Path>              outp
                            lto,
                            link_requirements,
                            linker_options,
-                           working_directory);
+                           working_directory,
+                           recorded);
 }
 
 auto ClangToolchain::link_loadable_module(ref<rstd::path::Path>              output_path,

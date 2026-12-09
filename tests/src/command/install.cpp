@@ -449,7 +449,7 @@ Cflags: -I${includedir}
 )pc"_str);
 }
 
-TEST_F(InstallCommand, ProfileRunpathSelectsAnIndependentInstallProduct) {
+TEST_F(InstallCommand, ProfileRunpathRelinksCompletedBuildWhenNeeded) {
 #if ! RSTD_OS_LINUX
     GTEST_SKIP() << "requires ELF shared-library linking";
 #else
@@ -494,6 +494,11 @@ int main(void) { return fixture_install_runpath(); }
                              strings("fixture-install-runpath"_str),
                              build_profile("release"_str));
     };
+    struct InstallEvents {
+        Vec<String> reasons;
+        bool        compiled {};
+    };
+    auto       events = InstallEvents {};
     const auto install_into =
         [&](lito::InstallBuildMode mode,
             ref<str>               destination) -> lito::InstallResult<lito::InstallSummary> {
@@ -507,6 +512,22 @@ int main(void) { return fixture_install_runpath(); }
         auto build = make_request();
         build.configuration.global_options.profile_runpaths =
             rstd::move(config->build_options.profile_runpaths);
+        if (mode == lito::InstallBuildMode::ReuseCompleted) {
+            auto missing = fixture.join(PathBuf::from("missing-tool"_str).as_path());
+            build.configuration.toolchain.cc  = missing.clone();
+            build.configuration.toolchain.cxx = missing.clone();
+            build.configuration.toolchain.ld  = rstd::move(missing);
+        }
+        build.observer = Some(lito::BuildEventSink {
+            .context = rstd::addressof(events),
+            .notify =
+                [](void* context, const lito::BuildEvent& event) noexcept {
+                    auto& captured = *static_cast<InstallEvents*>(context);
+                    if (event.kind == lito::BuildEventKind::Relink)
+                        captured.reasons.push(String::make(event.detail));
+                    if (event.kind == lito::BuildEventKind::Compile) captured.compiled = true;
+                },
+        });
         return lito::install(lito::InstallRequest {
             .source      = rstd::move(source).unwrap(),
             .build       = rstd::move(build),
@@ -521,12 +542,24 @@ int main(void) { return fixture_install_runpath(); }
     ASSERT_EQ(ordinary->product.artifacts.len(), usize(2));
     for (const auto& artifact : ordinary->product.artifacts) {
         EXPECT_TRUE(artifact.install_link.is_none());
+        EXPECT_TRUE(artifact.elf_link.is_some());
         EXPECT_EQ(artifact.has_build_runpath,
                   artifact.target.kind == lito::package::PackageTargetKind::Binary);
     }
-    auto wrong = install_into(lito::InstallBuildMode::ReuseCompleted, "runpath-wrong"_str);
-    ASSERT_TRUE(wrong.is_err());
-    EXPECT_TRUE(error_chain_text(wrong.unwrap_err()).as_str().contains("install link policy"_str));
+    auto relinked = install_into(lito::InstallBuildMode::ReuseCompleted, "runpath-relinked"_str);
+    if (relinked.is_err()) {
+        rstd::io::eprintln("{}", error_chain_text(relinked.unwrap_err()));
+        FAIL();
+        return;
+    }
+    ASSERT_TRUE(relinked->build.is_Reused());
+    ASSERT_EQ(events.reasons.len(), usize(2));
+    EXPECT_TRUE(events.reasons[usize {}].as_str().contains("install profile"_str));
+    EXPECT_FALSE(events.compiled);
+    for (const auto& artifact : ordinary->product.artifacts)
+        EXPECT_TRUE(lito::validate_completed_build_product_file(
+                        ordinary->product, artifact.primary.path.as_path(), "original artifact"_str)
+                        .is_ok());
 
     auto installed = install_into(lito::InstallBuildMode::Build, "runpath-installed"_str);
     if (installed.is_err()) {
@@ -535,9 +568,11 @@ int main(void) { return fixture_install_runpath(); }
         return;
     }
     ASSERT_TRUE(installed->build.is_Built());
+    events.reasons.clear();
     auto reused = install_into(lito::InstallBuildMode::ReuseCompleted, "runpath-reused"_str);
     ASSERT_TRUE(reused.is_ok());
     ASSERT_TRUE(reused->build.is_Reused());
+    EXPECT_TRUE(events.reasons.is_empty());
     ASSERT_EQ(reused->build.as_Reused().product.artifacts.len(), usize(2));
     for (const auto& artifact : reused->build.as_Reused().product.artifacts) {
         ASSERT_TRUE(artifact.install_link.is_some());
@@ -551,23 +586,27 @@ int main(void) { return fixture_install_runpath(); }
     ASSERT_TRUE(lito::config::set_persisted_config(
                     fixture.as_path(), "profile.release.runpath"_str, "[]"_str)
                     .is_ok());
-    auto stale = install_into(lito::InstallBuildMode::ReuseCompleted, "runpath-stale"_str);
-    ASSERT_TRUE(stale.is_err());
-    EXPECT_TRUE(error_chain_text(stale.unwrap_err()).as_str().contains("install link policy"_str));
-    auto cleared = install_into(lito::InstallBuildMode::Build, "runpath-cleared"_str);
-    ASSERT_TRUE(cleared.is_ok());
-    ASSERT_TRUE(cleared->build.is_Built());
-    EXPECT_EQ(cleared->build.as_Built().summary.compiled, usize {});
+    events.compiled = false;
     auto cleared_reuse =
         install_into(lito::InstallBuildMode::ReuseCompleted, "runpath-cleared-reused"_str);
     ASSERT_TRUE(cleared_reuse.is_ok());
     ASSERT_TRUE(cleared_reuse->build.is_Reused());
+    EXPECT_FALSE(events.compiled);
+    EXPECT_EQ(events.reasons.len(), usize(2));
     ASSERT_EQ(cleared_reuse->build.as_Reused().product.artifacts.len(), usize(2));
     for (const auto& artifact : cleared_reuse->build.as_Reused().product.artifacts) {
         ASSERT_TRUE(artifact.install_link.is_some());
         ASSERT_TRUE(artifact.install_link->profile_runpath.is_some());
         EXPECT_TRUE(artifact.install_link->profile_runpath->paths().is_empty());
     }
+    const auto& recorded = reused->build.as_Reused().product.artifacts[usize {}].elf_link;
+    ASSERT_TRUE(recorded.is_some() && ! recorded->inputs.is_empty());
+    ASSERT_TRUE(rstd::fs::remove_file(recorded->inputs[usize {}].as_path()).is_ok());
+    auto missing =
+        install_into(lito::InstallBuildMode::ReuseCompleted, "runpath-missing-input"_str);
+    ASSERT_TRUE(missing.is_err());
+    EXPECT_TRUE(
+        error_chain_text(missing.unwrap_err()).as_str().contains("recorded ELF link input"_str));
 #endif
 }
 

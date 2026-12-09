@@ -26,6 +26,12 @@ using namespace rstd::literals;
 export namespace lito
 {
 
+auto execute_clang_link(const ClangLinkInvocation&        invocation,
+                        ref<rstd::path::Path>             output_path,
+                        const Vec<String>&                runtime_search,
+                        const ResolvedProcessEnvironment& environment)
+    -> ToolchainResult<rstd::time::Duration>;
+
 class ClangToolchain {
 public:
     static auto create(const lito::config::ToolchainSpec& specification)
@@ -283,7 +289,8 @@ public:
                          const Option<lito::manifest::Lto>& lto,
                          const lito::link::Requirements&    link_requirements,
                          const Vec<String>&                 linker_options,
-                         ref<rstd::path::Path>              working_directory) const
+                         ref<rstd::path::Path>              working_directory,
+                         ClangLinkInvocation*               invocation = nullptr) const
         -> ToolchainResult<rstd::time::Duration>;
 
     auto link_shared_library(ref<rstd::path::Path>              output_path,
@@ -293,7 +300,8 @@ public:
                              const Option<lito::manifest::Lto>& lto,
                              const lito::link::Requirements&    link_requirements,
                              const Vec<String>&                 linker_options,
-                             ref<rstd::path::Path>              working_directory) const
+                             ref<rstd::path::Path>              working_directory,
+                             ClangLinkInvocation*               invocation = nullptr) const
         -> ToolchainResult<rstd::time::Duration>;
 
     auto link_loadable_module(ref<rstd::path::Path>              output_path,
