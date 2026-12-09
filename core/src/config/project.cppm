@@ -4,6 +4,7 @@ module;
 export module lito.core:config.project;
 
 import rstd;
+import :manifest.profile;
 
 using namespace rstd::prelude;
 
@@ -30,10 +31,11 @@ struct BuildOptionInput {
 };
 
 struct ProjectBuildOptions {
-    Vec<BuildOptionInput> cpp;
-    Vec<BuildOptionInput> c;
-    Vec<BuildOptionInput> linker;
-    Option<bool>          safety;
+    Vec<BuildOptionInput>                   cpp;
+    Vec<BuildOptionInput>                   c;
+    Vec<BuildOptionInput>                   linker;
+    Option<bool>                            safety;
+    lito::manifest::ProfileRunpathOverrides profile_runpaths;
 
     auto clone() const -> ProjectBuildOptions {
         auto clone_inputs = [](const Vec<BuildOptionInput>& inputs) {
@@ -44,10 +46,11 @@ struct ProjectBuildOptions {
                 .collect<Vec<BuildOptionInput>>();
         };
         return ProjectBuildOptions {
-            .cpp    = clone_inputs(cpp),
-            .c      = clone_inputs(c),
-            .linker = clone_inputs(linker),
-            .safety = safety,
+            .cpp              = clone_inputs(cpp),
+            .c                = clone_inputs(c),
+            .linker           = clone_inputs(linker),
+            .safety           = safety,
+            .profile_runpaths = profile_runpaths.clone(),
         };
     }
 };

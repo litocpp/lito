@@ -802,10 +802,13 @@ auto prepare_project_profile(ResolvedProjectSession&                 session,
         effective.language_standard =
             String::make(lito::manifest::cpp_standard_name(*standards.cpp));
     effective.c_standard = standards.c;
-    auto resolved        = rstd_try(cpp::make_profile_spec(effective,
+    const auto format    = lito::artifact::product_format(lito::artifact::ProductKind::Executable,
+                                                          session.platform.effective_target);
+    auto       resolved  = rstd_try(cpp::make_profile_spec(effective,
                                                            session.project.selection.graph.profile,
                                                            profile,
-                                                           rstd::move(session.build_arguments)));
+                                                           rstd::move(session.build_arguments),
+                                                           format));
     rstd_try(cpp::apply_build_platform(resolved, session.platform));
     session.prepared_profile = Some(rstd::move(resolved));
     return Ok(empty {});
@@ -1262,7 +1265,10 @@ auto prepare_project_environment(const config::BuildConfigurationRequest& config
                          toolchain.target_info().triple.as_str())));
     }
     host_request.global_options = rstd_try(cpp::project_host_profile_options(
-        configuration.global_options, toolchain.argument_parser()));
+        configuration.global_options,
+        toolchain.argument_parser(),
+        lito::artifact::product_format(lito::artifact::ProductKind::Executable,
+                                       toolchain.target_info())));
     auto platform               = Option<BuildPlatform> {};
     auto cmake_projection       = Option<AndroidCmakeProjection> {};
     if (selected.android.is_some()) {

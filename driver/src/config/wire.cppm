@@ -96,6 +96,12 @@ struct Build {
     Option<bool>        safety;
 };
 
+struct Profile {
+    Option<Vec<String>> runpath;
+};
+
+using Profiles = rstd::collections::BTreeMap<String, Profile>;
+
 struct Package {
     Option<Vec<String>> features;
 };
@@ -139,6 +145,7 @@ struct Document {
     Option<Lock>                                         lock;
     Option<Install>                                      install;
     Option<Build>                                        build;
+    Option<Profiles>                                     profile;
     Option<rstd::collections::BTreeMap<String, Package>> packages;
     Option<Doc>                                          doc;
     Option<Builtin>                                      builtin;
@@ -152,6 +159,7 @@ struct HostDocument {
     Option<rstd::serde::Ignored> lock;
     Option<rstd::serde::Ignored> install;
     Option<rstd::serde::Ignored> build;
+    Option<rstd::serde::Ignored> profile;
     Option<rstd::serde::Ignored> packages;
     Option<rstd::serde::Ignored> doc;
     Option<rstd::serde::Ignored> builtin;
@@ -541,6 +549,18 @@ struct Impl<serde::Deserialize, lito::config::wire::Builtin> {
 };
 
 template<>
+struct Impl<serde::Deserialize, lito::config::wire::Profile> {
+    template<typename Deserializer>
+    static auto deserialize(Deserializer& deserializer)
+        -> Result<lito::config::wire::Profile, typename Deserializer::error_type> {
+        auto runpath = serde::OptionalField<Vec<String>>("runpath"_str);
+        rstd_try(
+            serde::deserialize_record(deserializer, serde::UnknownFieldPolicy::Reject, runpath));
+        return Ok(lito::config::wire::Profile { .runpath = runpath.take() });
+    }
+};
+
+template<>
 struct Impl<serde::Deserialize, lito::config::wire::Document> {
     template<typename Deserializer>
     static auto deserialize(Deserializer& deserializer)
@@ -552,6 +572,7 @@ struct Impl<serde::Deserialize, lito::config::wire::Document> {
         auto lock        = serde::OptionalField<lito::config::wire::Lock>("lock"_str);
         auto install     = serde::OptionalField<lito::config::wire::Install>("install"_str);
         auto build       = serde::OptionalField<lito::config::wire::Build>("build"_str);
+        auto profile     = serde::OptionalField<lito::config::wire::Profiles>("profile"_str);
         auto packages =
             serde::OptionalField<rstd::collections::BTreeMap<String, lito::config::wire::Package>>(
                 "packages"_str);
@@ -566,6 +587,7 @@ struct Impl<serde::Deserialize, lito::config::wire::Document> {
                                            lock,
                                            install,
                                            build,
+                                           profile,
                                            packages,
                                            doc,
                                            builtin));
@@ -577,6 +599,7 @@ struct Impl<serde::Deserialize, lito::config::wire::Document> {
             .lock        = lock.take(),
             .install     = install.take(),
             .build       = build.take(),
+            .profile     = profile.take(),
             .packages    = packages.take(),
             .doc         = doc.take(),
             .builtin     = builtin.take(),
@@ -596,6 +619,7 @@ struct Impl<serde::Deserialize, lito::config::wire::HostDocument> {
         auto lock        = serde::OptionalField<serde::Ignored>("lock"_str);
         auto install     = serde::OptionalField<serde::Ignored>("install"_str);
         auto build       = serde::OptionalField<serde::Ignored>("build"_str);
+        auto profile     = serde::OptionalField<serde::Ignored>("profile"_str);
         auto packages    = serde::OptionalField<serde::Ignored>("packages"_str);
         auto doc         = serde::OptionalField<serde::Ignored>("doc"_str);
         auto builtin     = serde::OptionalField<serde::Ignored>("builtin"_str);
@@ -608,6 +632,7 @@ struct Impl<serde::Deserialize, lito::config::wire::HostDocument> {
                                            lock,
                                            install,
                                            build,
+                                           profile,
                                            packages,
                                            doc,
                                            builtin));
@@ -619,6 +644,7 @@ struct Impl<serde::Deserialize, lito::config::wire::HostDocument> {
             .lock        = lock.take(),
             .install     = install.take(),
             .build       = build.take(),
+            .profile     = profile.take(),
             .packages    = packages.take(),
             .doc         = doc.take(),
             .builtin     = builtin.take(),

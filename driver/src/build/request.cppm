@@ -38,13 +38,15 @@ struct BuildResultProjection {
 };
 
 struct InstallArtifactLinkPolicy : DefaultInClass<InstallArtifactLinkPolicy, Clone> {
-    lito::artifact::ElfRunpath runtime_search;
-    String                     identity;
+    lito::artifact::ElfRunpath             runtime_search;
+    Option<lito::manifest::ProfileRunpath> profile_runpath;
+    String                                 identity;
 
     auto clone() const -> InstallArtifactLinkPolicy {
         return InstallArtifactLinkPolicy {
-            .runtime_search = runtime_search.clone(),
-            .identity       = identity.clone(),
+            .runtime_search  = runtime_search.clone(),
+            .profile_runpath = as<Clone>(profile_runpath).clone(),
+            .identity        = identity.clone(),
         };
     }
 };

@@ -29,10 +29,11 @@ enum class InstallOwnedProductionKind
 };
 
 struct InstallOwnedProduction {
-    InstallOwnedProductionKind         kind { InstallOwnedProductionKind::Copy };
-    String                             variant_identity;
-    String                             link_identity;
-    Option<lito::artifact::ElfRunpath> runtime_search;
+    InstallOwnedProductionKind             kind { InstallOwnedProductionKind::Copy };
+    String                                 variant_identity;
+    String                                 link_identity;
+    Option<lito::artifact::ElfRunpath>     runtime_search;
+    Option<lito::manifest::ProfileRunpath> profile_runpath;
 
     auto clone() const -> InstallOwnedProduction {
         return InstallOwnedProduction {
@@ -40,6 +41,7 @@ struct InstallOwnedProduction {
             .variant_identity = variant_identity.clone(),
             .link_identity    = link_identity.clone(),
             .runtime_search   = runtime_search.is_some() ? Some(runtime_search->clone()) : None(),
+            .profile_runpath  = as<Clone>(profile_runpath).clone(),
         };
     }
 };

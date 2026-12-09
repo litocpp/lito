@@ -99,6 +99,25 @@ auto resolve_install_recipes(const lito::package::ResolvedPackageSelection& sele
     return Ok(rstd::move(recipes));
 }
 
+auto resolve_install_requirements(const lito::package::ResolvedPackageSelection& selection,
+                                  const Vec<InstallRecipe>&                      recipes,
+                                  const TargetInfo&                              target,
+                                  const BuildRequest&                            build)
+    -> InstallResult<InstallBuildRequirements> {
+    if (lito::artifact::product_format(lito::artifact::ProductKind::Executable, target) !=
+        lito::artifact::Format::Elf)
+        return resolve_install_build_requirements(selection, recipes, target);
+    auto profile =
+        lito::manifest::resolve_build_profile(selection.graph.profile,
+                                              *build.profile,
+                                              build.configuration.global_options.profile_runpaths);
+    if (profile.is_err()) {
+        return Err(InstallError::Build(
+            BuildError::Project(ProjectError::Profile(rstd::move(profile).unwrap_err()))));
+    }
+    return resolve_install_build_requirements(selection, recipes, target, profile->runpath);
+}
+
 auto publish_install(InstallRequest&                   request,
                      InstallPlan                       plan,
                      InstallBuildOutcome               build,
@@ -254,8 +273,8 @@ auto install(InstallRequest request) -> InstallResult<InstallSummary> {
             rstd::addressof(product.conditions))));
         auto recipes   = rstd_try(
             resolve_install_recipes(selection, effective_target, request.binaries, profile));
-        auto requirements =
-            rstd_try(resolve_install_build_requirements(selection, recipes, effective_target));
+        auto requirements = rstd_try(
+            resolve_install_requirements(selection, recipes, effective_target, request.build));
         rstd_try(resolve_install_artifact_link_variants(requirements, product.external_assets));
         auto plan = rstd_try(materialize_install_plan(rstd::move(recipes),
                                                       requirements,
@@ -303,8 +322,8 @@ auto install(InstallRequest request) -> InstallResult<InstallSummary> {
     auto effective_target = resolved.session.platform.effective_target.clone();
     auto recipes          = rstd_try(resolve_install_recipes(
         resolved.session.project.selection, effective_target, request.binaries, profile));
-    auto requirements     = rstd_try(resolve_install_build_requirements(
-        resolved.session.project.selection, recipes, effective_target));
+    auto requirements     = rstd_try(resolve_install_requirements(
+        resolved.session.project.selection, recipes, effective_target, request.build));
     for (const auto& target : requirements.targets) {
         request.build.exact_targets.push(target.clone());
         auto& effective = resolved.session.project.selection.effective_targets;
@@ -342,12 +361,18 @@ auto install(InstallRequest request) -> InstallResult<InstallSummary> {
         request.build.artifact_link_variants.push(variant.clone());
     }
     auto output_lock = prepared.layout.output_lock()->clone();
+    auto publication =
+        rstd_try(begin_build_product_publication(request.build.selection.root.as_path(),
+                                                 request.build.build_directory.as_path(),
+                                                 profile,
+                                                 request.build.configuration.target));
     auto summary = rstd_try(build_prepared_project(request.build, resolver, rstd::move(prepared)));
-    auto plan    = rstd_try(materialize_install_plan(rstd::move(recipes),
-                                                     requirements,
-                                                     summary.product,
-                                                     summary.product.profile.as_str(),
-                                                     summary.product.target.as_str()));
+    rstd_try(complete_build_product_publication(publication, summary.product));
+    auto plan = rstd_try(materialize_install_plan(rstd::move(recipes),
+                                                  requirements,
+                                                  summary.product,
+                                                  summary.product.profile.as_str(),
+                                                  summary.product.target.as_str()));
     return publish_install(
         request, rstd::move(plan), InstallBuildOutcome::Built(rstd::move(summary)), *environment);
 }

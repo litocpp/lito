@@ -155,7 +155,10 @@ auto resolve_pkg_config_dependencies(
                 .source   = rstd::move(source),
                 .identity = snapshot.identity.clone(),
             };
-            auto normalized = normalize_clang_link_arguments(rstd::move(link_arguments));
+            auto normalized = normalize_clang_link_arguments(
+                rstd::move(link_arguments),
+                lito::artifact::product_format(lito::artifact::ProductKind::Executable,
+                                               platform.effective_target));
             if (normalized.is_err()) {
                 return Err(lito::dependency::DependencyError::Message(
                     rstd::format("{}", rstd::move(normalized).unwrap_err())));

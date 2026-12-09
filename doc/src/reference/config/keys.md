@@ -249,6 +249,20 @@ Use `lito build -c build.safety=true` to enable checks for one invocation or
 compiles, including dependencies. Compiler extensions and targets built only for them are exempt.
 The selected Clang compiler needs a matching SDK to load the checker.
 
+## `[profile.NAME]`
+
+`runpath` overrides the named built-in or manifest profile's ordered ELF runtime search path for
+installed artifacts. For example, set a machine-specific runtime directory in `.lito/config.toml`.
+
+```toml
+[profile.release]
+runpath = ["/opt/runtime/lib", "$ORIGIN/../lib"]
+```
+
+The override participates in profile inheritance. Each entry is an absolute path, `$ORIGIN`, or a
+path starting with `$ORIGIN/`. An empty array explicitly clears the installed artifact's runtime
+search path. See [Profiles, features, and conditions](../lito-toml/profiles-features-and-conditions.md#profilename).
+
 ## `[lock]`
 
 `path` is a non-empty file path and defaults to `lito.lock` in the project root. A relative path is

@@ -133,6 +133,13 @@ auto parse_build_profile(ref<str> name, wire::BuildProfile value)
     if (value.lto.is_some())
         result.lto = Some(rstd_try(
             parse_profile_lto(*value.lto, rstd::format("{}.lto", context.as_str()).as_str())));
+    if (value.runpath.is_some()) {
+        auto field   = rstd::format("{}.runpath", context.as_str());
+        auto runpath = ProfileRunpath::parse(rstd::move(value.runpath).unwrap(), field.as_str());
+        if (runpath.is_err())
+            return Err(ManifestSchemaError::Domain(rstd::move(runpath).unwrap_err()));
+        result.runpath = Some(rstd::move(runpath).unwrap());
+    }
     return Ok(rstd::move(result));
 }
 

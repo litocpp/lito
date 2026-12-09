@@ -79,6 +79,7 @@ struct BuiltArtifact {
     Vec<BuiltArtifactFile>            companions;
     PathBuf                           package_root;
     Option<InstallArtifactLinkPolicy> install_link;
+    bool                              has_build_runpath { false };
     String                            link_identity;
 
     auto clone() const -> BuiltArtifact {
@@ -88,14 +89,15 @@ struct BuiltArtifact {
                           })
                           .collect<Vec<BuiltArtifactFile>>();
         return BuiltArtifact {
-            .target        = target.clone(),
-            .kind          = kind,
-            .format        = format,
-            .primary       = primary.clone(),
-            .companions    = rstd::move(copied),
-            .package_root  = package_root.clone(),
-            .install_link  = as<Clone>(install_link).clone(),
-            .link_identity = link_identity.clone(),
+            .target            = target.clone(),
+            .kind              = kind,
+            .format            = format,
+            .primary           = primary.clone(),
+            .companions        = rstd::move(copied),
+            .package_root      = package_root.clone(),
+            .install_link      = as<Clone>(install_link).clone(),
+            .has_build_runpath = has_build_runpath,
+            .link_identity     = link_identity.clone(),
         };
     }
 };

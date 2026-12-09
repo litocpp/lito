@@ -2262,6 +2262,14 @@
           "type": "boolean",
           "description": "Enable C++ safety checks when this profile is selected by the build root. An explicit build.safety setting takes precedence."
         },
+        "runpath": {
+          "type": "array",
+          "description": "Ordered ELF RUNPATH for installed artifacts. An empty array clears it.",
+          "items": {
+            "type": "string",
+            "pattern": "^(?:/[^:\\u0000]*|\\$ORIGIN(?:/[^:\\u0000]*)?)(?![\\s\\S])"
+          }
+        },
         "opt-level": {
           "oneOf": [
             {

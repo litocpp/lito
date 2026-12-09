@@ -121,7 +121,10 @@ auto owned_production(const InstallEntry& entry) -> InstallOwnedProduction {
         .kind             = InstallOwnedProductionKind::LitoLink,
         .variant_identity = entry.link_production->variant_identity.clone(),
         .link_identity    = entry.link_production->link_identity.clone(),
-        .runtime_search   = Some(entry.link_production->runtime_search.clone()),
+        .runtime_search   = entry.link_production->profile_runpath.is_none()
+                                ? Some(entry.link_production->runtime_search.clone())
+                                : None(),
+        .profile_runpath  = as<Clone>(entry.link_production->profile_runpath).clone(),
     };
 }
 

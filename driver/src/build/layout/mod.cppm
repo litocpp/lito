@@ -801,9 +801,9 @@ public:
         return directory.join(PathBuf::from(artifact_name).as_path());
     }
 
-    auto install_executable(const lito::package::PackageTargetId& target,
-                            ref<str>                              artifact_name,
-                            ref<str> variant_identity) const -> BuildLayoutResult<PathBuf> {
+    auto install_artifact(const lito::package::PackageTargetId& target,
+                          ref<str>                              artifact_name,
+                          ref<str> variant_identity) const -> BuildLayoutResult<PathBuf> {
         auto install_root = join(output_.as_path(), "install-artifacts"_str);
         auto package      = join(install_root.as_path(), target.package.as_str());
         auto variant =

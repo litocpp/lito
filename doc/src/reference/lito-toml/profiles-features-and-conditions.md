@@ -31,9 +31,16 @@ package graph and participates in compiler, BMI, and artifact identities.
   `"line-tables-only"`, `"limited"`, or `"full"`.
 - `strip` is boolean or `"none"`, `"debuginfo"`, or `"symbols"`.
 - `lto` is boolean or `"off"`, `"thin"`, or `"fat"`.
+- `runpath` is an ordered array of absolute or `$ORIGIN` paths for installed ELF artifacts.
 
 Boolean `debug = true` means full debug information. Boolean `strip = true` strips symbols. Boolean
 `lto = true` means fat LTO.
+
+When a profile omits `runpath`, it inherits the parent's value. An explicit array replaces the
+inherited array, and `runpath = []` clears the installed ELF's runtime search path. Ordinary build
+outputs use their build layout. Project configuration can override a named profile's install
+paths. See [Install and resources](install-and-resources.md) and
+[Configuration keys](../config/keys.md#profilename).
 
 The built-in `plain` profile delegates exceptions, RTTI, optimization, debug information, strip,
 LTO, and `NDEBUG`. Custom profiles may use `inherits = "plain"` and fix only selected fields. For

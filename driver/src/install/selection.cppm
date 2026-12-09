@@ -280,11 +280,17 @@ auto resolve_install_packages(const lito::package::ResolvedPackageSelection& sel
     return Ok(rstd::move(result));
 }
 
-auto resolve_install_build_requirements(const lito::package::ResolvedPackageSelection& selection,
-                                        const Vec<InstallRecipe>&                      recipes,
-                                        const TargetInfo&                              target)
+auto resolve_install_build_requirements(
+    const lito::package::ResolvedPackageSelection& selection,
+    const Vec<InstallRecipe>&                      recipes,
+    const TargetInfo&                              target,
+    const Option<lito::manifest::ProfileRunpath>&  profile_runpath = {})
     -> InstallResult<InstallBuildRequirements> {
-    auto requirements = InstallBuildRequirements {};
+    auto       requirements = InstallBuildRequirements {};
+    const auto use_profile_runpath =
+        profile_runpath.is_some() &&
+        lito::artifact::product_format(lito::artifact::ProductKind::Executable, target) ==
+            lito::artifact::Format::Elf;
     for (const auto& recipe : recipes) {
         const auto* owner = rstd_try(resolved_package(selection.graph, recipe.owner.as_str()));
         if (! owner->manifest.target.matches(target)) {
@@ -341,7 +347,7 @@ auto resolve_install_build_requirements(const lito::package::ResolvedPackageSele
                                      lito::package::package_target_id_text(artifact.target))));
                 }
             }
-            auto found = false;
+            const lito::manifest::PackageTargetManifest* declared = nullptr;
             for (const auto& candidate : owner->manifest.targets) {
                 if (lito::manifest::package_target_kind(candidate) == artifact.target.kind &&
                     lito::manifest::package_target_name(candidate) ==
@@ -353,16 +359,26 @@ auto resolve_install_build_requirements(const lito::package::ResolvedPackageSele
                             lito::package::package_target_id_text(artifact.target),
                             target.triple.as_str())));
                     }
-                    found = true;
+                    declared = rstd::addressof(candidate);
                     break;
                 }
             }
-            if (! found) {
+            if (declared == nullptr) {
                 return Err(InstallError::Message(
                     rstd::format("unknown install artifact target '{}'",
                                  lito::package::package_target_id_text(artifact.target))));
             }
-            if (! artifact.runtime_search.is_empty()) {
+            const auto installable = declared->is_Binary() ||
+                                     lito::manifest::package_target_is_cdylib(*declared) ||
+                                     lito::manifest::package_library_is_shared(*declared);
+            if (use_profile_runpath && installable) {
+                requirements.runtime_search.push(InstallArtifactRuntimeSearchRequirement {
+                    .target                  = artifact.target.clone(),
+                    .package_source_identity = owner->source_identity.clone(),
+                    .destination             = artifact.destination.clone(),
+                    .profile_runpath         = Some(profile_runpath->clone()),
+                });
+            } else if (! artifact.runtime_search.is_empty()) {
                 if (artifact.target.kind != lito::package::PackageTargetKind::Binary) {
                     return Err(InstallError::Message(rstd::format(
                         "install runtime search is only supported for binary target '{}'",
@@ -451,6 +467,28 @@ auto resolve_install_artifact_link_variants(InstallBuildRequirements&   requirem
             InstallError::Message("install artifact link variants were already resolved"_Str));
     }
     for (const auto& requirement : requirements.runtime_search) {
+        auto identity = "lito-install-link-v3\n"_Str;
+        identity.push_str(lito::package::package_target_id_text(requirement.target).as_str());
+        identity.push_ascii('\n');
+        identity.push_str(rstd::format("package-source={}:{}\n",
+                                       requirement.package_source_identity.len(),
+                                       requirement.package_source_identity.as_str())
+                              .as_str());
+        if (requirement.profile_runpath.is_some()) {
+            identity.push_str("profile-runpath\n"_str);
+            for (const auto& path : requirement.profile_runpath->paths()) {
+                identity.push_str(rstd::format("{}:{}\n", path.len(), path.as_str()).as_str());
+            }
+            requirements.artifact_link_variants.push(RequestedArtifactLinkVariant {
+                .target = requirement.target.clone(),
+                .policy =
+                    InstallArtifactLinkPolicy {
+                        .profile_runpath = Some(requirement.profile_runpath->clone()),
+                        .identity        = rstd::move(identity),
+                    },
+            });
+            continue;
+        }
         auto paths        = Vec<lito::artifact::OriginRelativeRuntimePath>::make();
         auto materialized = false;
         auto provided     = false;
@@ -489,13 +527,6 @@ auto resolve_install_artifact_link_variants(InstallBuildRequirements&   requirem
                              lito::package::package_target_id_text(requirement.target),
                              rstd::move(runpath).unwrap_err())));
         }
-        auto identity = "lito-install-link-v3\n"_Str;
-        identity.push_str(lito::package::package_target_id_text(requirement.target).as_str());
-        identity.push_ascii('\n');
-        identity.push_str(rstd::format("package-source={}:{}\n",
-                                       requirement.package_source_identity.len(),
-                                       requirement.package_source_identity.as_str())
-                              .as_str());
         identity.push_str(lito::artifact::elf_runpath_identity(*runpath).as_str());
         requirements.artifact_link_variants.push(RequestedArtifactLinkVariant {
             .target = requirement.target.clone(),

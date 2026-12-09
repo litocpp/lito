@@ -125,9 +125,16 @@ struct NormalizedArguments {
 };
 
 auto requirements_identity(const Requirements& requirements) -> String;
-auto normalize_arguments(ArgumentSequence input) -> ArgumentResult<NormalizedArguments>;
+auto normalize_arguments(ArgumentSequence       input,
+                         lito::artifact::Format format = lito::artifact::Format::Elf)
+    -> ArgumentResult<NormalizedArguments>;
 auto append_system_library(Requirements& output, ref<str> name, ref<str> source) -> void;
 auto append_requirements(Requirements& output, const Requirements& input) -> void;
+auto append_runtime_search(Requirements& output, ref<str> path, ref<str> source) -> void;
+auto origin_relative_runtime_search_path(const lito::artifact::OriginRelativeRuntimePath& path)
+    -> String;
+auto replace_runtime_search_paths(Requirements& output, const Vec<String>& paths, ref<str> source)
+    -> void;
 auto replace_runtime_search_paths(Requirements&                     output,
                                   const lito::artifact::ElfRunpath& runpath,
                                   ref<str>                          source) -> void;
@@ -199,18 +206,25 @@ auto append_runtime_search(Requirements& output, ref<str> path, ref<str> source)
     });
 }
 
-auto runtime_search_value(ref<str> token) -> Option<ref<str>> {
-    constexpr ref<str> prefixes[] = {
-        "-Wl,--rpath,"_str,
-        "-Wl,-rpath,"_str,
-        "-Wl,--rpath="_str,
-        "-Wl,-rpath="_str,
-    };
-    for (auto prefix : prefixes) {
-        auto value = token.strip_prefix(prefix);
-        if (value.is_some()) return value;
-    }
-    return None();
+auto joined_runtime_search_value(ref<str> token) -> Option<ref<str>> {
+    auto value = token.strip_prefix("--rpath="_str);
+    return value.is_some() ? value : token.strip_prefix("-rpath="_str);
+}
+
+auto runtime_search_option(ref<str> token) -> bool {
+    return token == "--rpath"_str || token == "-rpath"_str;
+}
+
+auto runtime_link_option(ref<str> token) -> bool {
+    return token == "--rpath-link"_str || token == "-rpath-link"_str;
+}
+
+auto enable_new_dtags(ref<str> token) -> bool {
+    return token == "--enable-new-dtags"_str || token == "-enable-new-dtags"_str;
+}
+
+auto disable_new_dtags(ref<str> token) -> bool {
+    return token == "--disable-new-dtags"_str || token == "-disable-new-dtags"_str;
 }
 
 auto validate_runtime_search(ref<str> value, ref<str> source, ref<str> token)
@@ -242,6 +256,77 @@ auto append_runtime_search(Requirements& output, ref<str> value, ref<str> source
     return Ok(empty {});
 }
 
+auto take_linker_group_argument(Option<ref<str>>& remaining) -> ref<str> {
+    auto text      = **remaining;
+    auto separated = text.split_once(","_str);
+    remaining      = separated.is_some() ? Some(separated->get<1>()) : None();
+    return separated.is_some() ? separated->get<0>() : text;
+}
+
+auto take_forwarded_linker_argument(ArgumentSequence& input, usize& index) -> Option<String> {
+    auto next = index + usize(1);
+    if (next == input.tokens.len()) return None();
+    auto token = input.tokens[next].as_str();
+    if (token == "-Xlinker"_str && next + usize(1) < input.tokens.len()) {
+        index = next + usize(1);
+        return Some(input.tokens[index].clone());
+    }
+    auto remaining = token.strip_prefix("-Wl,"_str);
+    if (remaining.is_none()) return None();
+    auto value = String::make(take_linker_group_argument(remaining));
+    if (remaining.is_some()) {
+        auto group = "-Wl,"_Str;
+        group.push_str(**remaining);
+        input.tokens[next] = rstd::move(group);
+    } else {
+        index = next;
+    }
+    return Some(rstd::move(value));
+}
+
+auto normalize_elf_linker_group(Requirements&     output,
+                                ArgumentSequence& input,
+                                usize&            index,
+                                ref<str>          group,
+                                ref<str>          token) -> ArgumentResult<String> {
+    auto       retained  = String::make();
+    auto       remaining = Some(group);
+    auto       source    = input.source.as_str();
+    const auto keep      = [&](ref<str> argument) {
+        retained.push_str(retained.is_empty() ? "-Wl,"_str : ","_str);
+        retained.push_str(argument);
+    };
+    while (remaining.is_some()) {
+        auto argument = take_linker_group_argument(remaining);
+        if (disable_new_dtags(argument)) {
+            return Err(ArgumentError::LegacyRpath(source.into(), token.into()));
+        }
+        if (enable_new_dtags(argument)) continue;
+        auto value = joined_runtime_search_value(argument);
+        if (value.is_some()) {
+            rstd_try(append_runtime_search(output, **value, source, token));
+        } else if (runtime_search_option(argument)) {
+            if (remaining.is_some()) {
+                auto path = take_linker_group_argument(remaining);
+                rstd_try(append_runtime_search(output, path, source, token));
+                continue;
+            }
+            auto path = take_forwarded_linker_argument(input, index);
+            if (path.is_none()) {
+                return Err(ArgumentError::InvalidRuntimeSearchPath(
+                    source.into(), token.into(), "path is missing"_Str));
+            }
+            rstd_try(append_runtime_search(output, path->as_str(), source, token));
+        } else {
+            keep(argument);
+            if (runtime_link_option(argument) && remaining.is_some()) {
+                keep(take_linker_group_argument(remaining));
+            }
+        }
+    }
+    return Ok(rstd::move(retained));
+}
+
 auto requirements_identity(const Requirements& requirements) -> String {
     auto result = "lito-link-requirements-v2\n"_Str;
     result.push_str(requirements.posix_threads ? "posix-threads=true\n"_str
@@ -257,9 +342,10 @@ auto requirements_identity(const Requirements& requirements) -> String {
         result.push_ascii('\n');
     }
     for (const auto& requirement : requirements.runtime_search_paths) {
-        result.push_str("runtime-search="_str);
-        result.push_str(requirement.path.as_str());
-        result.push_ascii('\n');
+        result.push_str(rstd::format("runtime-search={}:{}\n",
+                                     requirement.path.len(),
+                                     requirement.path.as_str())
+                            .as_str());
     }
     return result;
 }
@@ -304,11 +390,24 @@ auto profile_argument_tokens(ref<str> first, Option<ref<str>> second = None()) -
     return result;
 }
 
-auto normalize_arguments(ArgumentSequence input) -> ArgumentResult<NormalizedArguments> {
-    auto tokens            = Vec<String>::make();
-    auto requirements      = Requirements {};
-    auto profile_arguments = Vec<ProfileArgumentOccurrence>::make();
+auto normalize_arguments(ArgumentSequence input, lito::artifact::Format format)
+    -> ArgumentResult<NormalizedArguments> {
+    auto       tokens            = Vec<String>::make();
+    auto       requirements      = Requirements {};
+    auto       profile_arguments = Vec<ProfileArgumentOccurrence>::make();
+    const auto native_runtime_search =
+        format == lito::artifact::Format::Elf || format == lito::artifact::Format::WebAssembly;
     for (auto index = usize {}; index < input.tokens.len(); ++index) {
+        if (native_runtime_search) {
+            auto token = input.tokens[index].as_str();
+            auto group = token.strip_prefix("-Wl,"_str);
+            if (group.is_some()) {
+                auto retained = rstd_try(
+                    normalize_elf_linker_group(requirements, input, index, **group, token));
+                if (retained.is_empty()) continue;
+                input.tokens[index] = rstd::move(retained);
+            }
+        }
         auto token = input.tokens[index].as_str();
         auto lto   = lto_argument(token);
         if (lto.is_some()) {
@@ -358,16 +457,15 @@ auto normalize_arguments(ArgumentSequence input) -> ArgumentResult<NormalizedArg
             if (token == "-l"_str) ++index;
             continue;
         }
-        if (token == "-Wl,--disable-new-dtags"_str || token == "--disable-new-dtags"_str) {
+        if (native_runtime_search && disable_new_dtags(token)) {
             return Err(
                 ArgumentError::LegacyRpath(input.source.clone(), input.tokens[index].clone()));
         }
-        if (token == "-Wl,--enable-new-dtags"_str || token == "--enable-new-dtags"_str) {
-            continue;
-        }
-        auto runtime = runtime_search_value(token);
-        if (runtime.is_some()) {
-            rstd_try(append_runtime_search(requirements, **runtime, input.source.as_str(), token));
+        if (native_runtime_search && enable_new_dtags(token)) continue;
+        if (native_runtime_search && token == "-rpath"_str &&
+            index + usize(1) < input.tokens.len()) {
+            auto value = input.tokens[++index].as_str();
+            rstd_try(append_runtime_search(requirements, value, input.source.as_str(), token));
             continue;
         }
         if (token == "-Xlinker"_str && index + usize(1) < input.tokens.len()) {
@@ -386,28 +484,30 @@ auto normalize_arguments(ArgumentSequence input) -> ArgumentResult<NormalizedArg
                 ++index;
                 continue;
             }
-            if (linker == "--disable-new-dtags"_str) {
+            if (native_runtime_search && disable_new_dtags(linker)) {
                 return Err(ArgumentError::LegacyRpath(input.source.clone(),
                                                       input.tokens[index + usize(1)].clone()));
             }
-            if (linker == "--enable-new-dtags"_str) {
+            if (native_runtime_search && enable_new_dtags(linker)) {
                 ++index;
                 continue;
             }
-            auto equals = linker.strip_prefix("--rpath="_str);
-            if (equals.is_none()) equals = linker.strip_prefix("-rpath="_str);
+            auto equals = native_runtime_search ? joined_runtime_search_value(linker) : None();
             if (equals.is_some()) {
                 rstd_try(
                     append_runtime_search(requirements, **equals, input.source.as_str(), linker));
                 ++index;
                 continue;
             }
-            if ((linker == "--rpath"_str || linker == "-rpath"_str) &&
-                index + usize(3) < input.tokens.len() &&
-                input.tokens[index + usize(2)].as_str() == "-Xlinker"_str) {
-                auto value = input.tokens[index + usize(3)].as_str();
-                rstd_try(append_runtime_search(requirements, value, input.source.as_str(), linker));
-                index += usize(3);
+            if (native_runtime_search && runtime_search_option(linker)) {
+                ++index;
+                auto value = take_forwarded_linker_argument(input, index);
+                if (value.is_none()) {
+                    return Err(ArgumentError::InvalidRuntimeSearchPath(
+                        input.source.clone(), linker.into(), "path is missing"_Str));
+                }
+                rstd_try(append_runtime_search(
+                    requirements, value->as_str(), input.source.as_str(), linker));
                 continue;
             }
         }
@@ -451,17 +551,35 @@ auto append_requirements(Requirements& output, const Requirements& input) -> voi
     }
 }
 
+auto replace_runtime_search_paths(Requirements& output, const Vec<String>& paths, ref<str> source)
+    -> void {
+    output.runtime_search_paths.clear();
+    for (const auto& path : paths) {
+        output.runtime_search_paths.push(RuntimeSearchRequirement {
+            .path   = path.clone(),
+            .source = String::make(source),
+        });
+    }
+}
+
+auto origin_relative_runtime_search_path(const lito::artifact::OriginRelativeRuntimePath& path)
+    -> String {
+    auto value = "$ORIGIN"_Str;
+    for (auto component : path.path.as_path().components()) {
+        if (component.is_cur_dir()) continue;
+        auto name = component.as_os_str().to_string_lossy();
+        value.push_ascii('/');
+        value.push_str(name.as_str());
+    }
+    return value;
+}
+
 auto replace_runtime_search_paths(Requirements&                     output,
                                   const lito::artifact::ElfRunpath& runpath,
                                   ref<str>                          source) -> void {
     output.runtime_search_paths.clear();
     for (const auto& path : runpath.paths) {
-        auto value = "$ORIGIN"_Str;
-        auto text  = path.path.as_path().to_string_lossy();
-        if (text.as_str() != "."_str) {
-            value.push_ascii('/');
-            value.push_str(text.as_str());
-        }
+        auto value = origin_relative_runtime_search_path(path);
         append_runtime_search(output, value.as_str(), source);
     }
 }

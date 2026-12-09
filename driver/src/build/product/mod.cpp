@@ -240,6 +240,21 @@ auto parse_runpath(const Json& value, ref<str> context)
     return Ok(rstd::move(runpath).unwrap());
 }
 
+auto parse_product_profile_runpath(const Json& value, ref<str> context)
+    -> BuildProductResult<lito::manifest::ProfileRunpath> {
+    const auto name  = rstd::format("{}.profile-runpath", context);
+    const auto node  = lito::parse::NodePath::root(name.as_str());
+    const auto array = rstd_try(lito::parse::json::array(value, node));
+    auto       paths = Vec<String>::with_capacity(array->len());
+    for (usize index {}; index < array->len(); ++index) {
+        paths.push(
+            String::make(rstd_try(lito::parse::json::string((*array)[index], node.index(index)))));
+    }
+    auto parsed = lito::manifest::ProfileRunpath::parse(rstd::move(paths), name.as_str());
+    if (parsed.is_err()) return Err(BuildProductError::Message(rstd::move(parsed).unwrap_err()));
+    return Ok(rstd::move(parsed).unwrap());
+}
+
 auto artifact_file_json(const CompletedBuildProduct& product,
                         const BuiltArtifactFile&     file,
                         ref<str>                     context) -> BuildProductResult<Json> {
@@ -297,11 +312,19 @@ auto artifact_json(const CompletedBuildProduct& product, const BuiltArtifact& ar
     result.insert("companions"_Str, Json::Array(rstd::move(companions)));
     result.insert("package-root"_Str, rstd_try(product_path(artifact.package_root.as_path())));
     result.insert("link-identity"_Str, product_string(artifact.link_identity.as_str()));
+    if (artifact.has_build_runpath) result.insert("has-build-runpath"_Str, Json::Bool(true));
     if (artifact.install_link.is_some()) {
         auto link = JsonMap::make();
         link.insert("identity"_Str, product_string(artifact.install_link->identity.as_str()));
-        link.insert("runtime-search"_Str,
-                    rstd_try(runpath_json(artifact.install_link->runtime_search)));
+        if (artifact.install_link->profile_runpath.is_some()) {
+            const auto& runpath = artifact.install_link->profile_runpath->paths();
+            auto        values  = JsonArray::with_capacity(runpath.len());
+            for (const auto& path : runpath) values.push(product_string(path.as_str()));
+            link.insert("profile-runpath"_Str, Json::Array(rstd::move(values)));
+        } else {
+            link.insert("runtime-search"_Str,
+                        rstd_try(runpath_json(artifact.install_link->runtime_search)));
+        }
         result.insert("install-link"_Str, Json::Object(rstd::move(link)));
     }
     return Ok(Json::Object(rstd::move(result)));
@@ -318,6 +341,7 @@ auto parse_artifact(const Json& value, ref<rstd::path::Path> base, ref<str> cont
                                     "companions"_str,
                                     "package-root"_str,
                                     "link-identity"_str,
+                                    "has-build-runpath"_str,
                                     "install-link"_str }));
     auto target_value     = rstd_try(product_member(value, "target"_str, context));
     auto kind_text        = rstd_try(product_required_string(value, "kind"_str, context));
@@ -329,20 +353,37 @@ auto parse_artifact(const Json& value, ref<rstd::path::Path> base, ref<str> cont
         companions.push(
             rstd_try(parse_artifact_file(file, base, "build product artifact companion"_str)));
     }
+    auto has_build_runpath   = false;
+    auto build_runpath_value = value.get("has-build-runpath"_str);
+    if (build_runpath_value.is_some())
+        has_build_runpath = rstd_try(lito::parse::json::boolean(
+            **build_runpath_value,
+            lito::parse::NodePath::root(context).field("has-build-runpath"_str)));
     auto install_link = Option<InstallArtifactLinkPolicy> {};
     auto link_value   = value.get("install-link"_str);
     if (link_value.is_some()) {
         auto link_context = rstd::format("{}.install-link", context);
-        rstd_try(product_known_fields(
-            **link_value, link_context.as_str(), { "identity"_str, "runtime-search"_str }));
-        auto runpath_value =
-            rstd_try(product_member(**link_value, "runtime-search"_str, link_context.as_str()));
-        install_link = Some(InstallArtifactLinkPolicy {
-            .runtime_search = rstd_try(
-                parse_runpath(*runpath_value, "build product artifact runtime-search"_str)),
+        rstd_try(
+            product_known_fields(**link_value,
+                                 link_context.as_str(),
+                                 { "identity"_str, "runtime-search"_str, "profile-runpath"_str }));
+        auto runpath_value = (**link_value).get("runtime-search"_str);
+        auto profile_value = (**link_value).get("profile-runpath"_str);
+        if (runpath_value.is_some() == profile_value.is_some()) {
+            return Err(BuildProductError::Message(rstd::format(
+                "{} must contain exactly one runtime-search or profile-runpath", link_context)));
+        }
+        auto policy = InstallArtifactLinkPolicy {
             .identity = rstd_try(
                 product_required_string(**link_value, "identity"_str, link_context.as_str())),
-        });
+        };
+        if (profile_value.is_some())
+            policy.profile_runpath = Some(
+                rstd_try(parse_product_profile_runpath(**profile_value, link_context.as_str())));
+        else
+            policy.runtime_search = rstd_try(
+                parse_runpath(**runpath_value, "build product artifact runtime-search"_str));
+        install_link = Some(rstd::move(policy));
     }
     return Ok(BuiltArtifact {
         .target  = rstd_try(parse_target(*target_value, "build product artifact.target"_str)),
@@ -350,10 +391,11 @@ auto parse_artifact(const Json& value, ref<rstd::path::Path> base, ref<str> cont
         .format  = rstd_try(parse_artifact_format(format_text.as_str())),
         .primary = rstd_try(
             parse_artifact_file(*primary_value, base, "build product artifact primary"_str)),
-        .companions    = rstd::move(companions),
-        .package_root  = rstd_try(product_required_path(value, "package-root"_str, context)),
-        .install_link  = rstd::move(install_link),
-        .link_identity = rstd_try(product_required_text(value, "link-identity"_str, context)),
+        .companions        = rstd::move(companions),
+        .package_root      = rstd_try(product_required_path(value, "package-root"_str, context)),
+        .install_link      = rstd::move(install_link),
+        .has_build_runpath = has_build_runpath,
+        .link_identity     = rstd_try(product_required_text(value, "link-identity"_str, context)),
     });
 }
 

@@ -27,6 +27,9 @@
     "build": {
       "$ref": "#/definitions/build"
     },
+    "profile": {
+      "$ref": "#/definitions/profileRunpathOverrides"
+    },
     "packages": {
       "$ref": "#/definitions/packages"
     },
@@ -248,6 +251,27 @@
       "properties": {
         "options": {
           "$ref": "#/definitions/stringArray"
+        }
+      },
+      "additionalProperties": false
+    },
+    "profileRunpathOverrides": {
+      "type": "object",
+      "description": "Overrides of the installed ELF RUNPATH by named profile.",
+      "patternProperties": {
+        "^(?!base$|exceptions$|rtti$)[A-Za-z0-9_-]+$": {
+          "type": "object",
+          "properties": {
+            "runpath": {
+              "type": "array",
+              "description": "Replaces the profile's ordered ELF RUNPATH. An empty array clears it.",
+              "items": {
+                "type": "string",
+                "pattern": "^(?:/[^:\\u0000]*|\\$ORIGIN(?:/[^:\\u0000]*)?)(?![\\s\\S])"
+              }
+            }
+          },
+          "additionalProperties": false
         }
       },
       "additionalProperties": false

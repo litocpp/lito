@@ -1,4 +1,5 @@
 #include <rstd/test/gtest.hpp>
+#include <rstd/macro.hpp>
 
 import rstd;
 import rstd.test;
@@ -446,6 +447,128 @@ Version: 1.0.0
 Libs: -L${libdir} -lfixture-install-library
 Cflags: -I${includedir}
 )pc"_str);
+}
+
+TEST_F(InstallCommand, ProfileRunpathSelectsAnIndependentInstallProduct) {
+#if ! RSTD_OS_LINUX
+    GTEST_SKIP() << "requires ELF shared-library linking";
+#else
+    constexpr ProjectFile files[] = {
+        { "lito.toml"_str, R"toml([package]
+name = "fixture-install-runpath"
+version = "1.0.0"
+standard = "c99"
+
+[profile.release]
+runpath = ["$ORIGIN/../lib", "/opt/fixture/lib"]
+
+[lib]
+name = "fixture-install-runpath"
+kind = "shared"
+sources = ["library.c"]
+
+[[bin]]
+name = "tool"
+link-stdlib = false
+sources = ["main.c"]
+)toml"_str },
+        { "install.lua"_str, R"lua(lito.install({ artifacts = {
+    { target = { kind = "bin", name = "tool" }, directory = "bin" },
+    { target = { kind = "lib", name = "fixture-install-runpath" }, directory = "lib" },
+} })
+)lua"_str },
+        { "library.c"_str, R"c(__attribute__((visibility("default")))
+int fixture_install_runpath(void) { return 0; }
+)c"_str },
+        { "main.c"_str, R"c(int fixture_install_runpath(void);
+int main(void) { return fixture_install_runpath(); }
+)c"_str },
+    };
+    auto project = materialize("install-runpath"_str, files);
+    ASSERT_TRUE(project.is_ok());
+    auto       fixture      = project->root.clone();
+    auto       output       = build_root("install-runpath"_str);
+    const auto make_request = [&] {
+        return build_request(fixture.as_path(),
+                             output.as_path(),
+                             strings("fixture-install-runpath"_str),
+                             build_profile("release"_str));
+    };
+    const auto install_into =
+        [&](lito::InstallBuildMode mode,
+            ref<str>               destination) -> lito::InstallResult<lito::InstallSummary> {
+        auto source = lito::resolve_install_source(
+            lito::InstallSourceRequirement::LocalProject(fixture.clone()));
+        if (source.is_err())
+            return Err(lito::InstallError::Message(error_chain_text(source.unwrap_err())));
+        auto config = lito::config::load_project_config(fixture.as_path());
+        if (config.is_err())
+            return Err(lito::InstallError::Message(error_chain_text(config.unwrap_err())));
+        auto build = make_request();
+        build.configuration.global_options.profile_runpaths =
+            rstd::move(config->build_options.profile_runpaths);
+        return lito::install(lito::InstallRequest {
+            .source      = rstd::move(source).unwrap(),
+            .build       = rstd::move(build),
+            .destination = lito::InstallDestination::Prefix(
+                lito::InstallPrefix { .path = install_root(destination) }),
+            .build_mode = mode,
+        });
+    };
+
+    auto ordinary = lito::build(make_request());
+    ASSERT_TRUE(ordinary.is_ok());
+    ASSERT_EQ(ordinary->product.artifacts.len(), usize(2));
+    for (const auto& artifact : ordinary->product.artifacts) {
+        EXPECT_TRUE(artifact.install_link.is_none());
+        EXPECT_EQ(artifact.has_build_runpath,
+                  artifact.target.kind == lito::package::PackageTargetKind::Binary);
+    }
+    auto wrong = install_into(lito::InstallBuildMode::ReuseCompleted, "runpath-wrong"_str);
+    ASSERT_TRUE(wrong.is_err());
+    EXPECT_TRUE(error_chain_text(wrong.unwrap_err()).as_str().contains("install link policy"_str));
+
+    auto installed = install_into(lito::InstallBuildMode::Build, "runpath-installed"_str);
+    if (installed.is_err()) {
+        rstd::io::eprintln("{}", error_chain_text(installed.unwrap_err()));
+        FAIL();
+        return;
+    }
+    ASSERT_TRUE(installed->build.is_Built());
+    auto reused = install_into(lito::InstallBuildMode::ReuseCompleted, "runpath-reused"_str);
+    ASSERT_TRUE(reused.is_ok());
+    ASSERT_TRUE(reused->build.is_Reused());
+    ASSERT_EQ(reused->build.as_Reused().product.artifacts.len(), usize(2));
+    for (const auto& artifact : reused->build.as_Reused().product.artifacts) {
+        ASSERT_TRUE(artifact.install_link.is_some());
+        ASSERT_TRUE(artifact.install_link->profile_runpath.is_some());
+        const auto& paths = artifact.install_link->profile_runpath->paths();
+        ASSERT_EQ(paths.len(), usize(2));
+        EXPECT_EQ(paths[usize {}].as_str(), "$ORIGIN/../lib"_str);
+        EXPECT_EQ(paths[usize(1)].as_str(), "/opt/fixture/lib"_str);
+    }
+
+    ASSERT_TRUE(lito::config::set_persisted_config(
+                    fixture.as_path(), "profile.release.runpath"_str, "[]"_str)
+                    .is_ok());
+    auto stale = install_into(lito::InstallBuildMode::ReuseCompleted, "runpath-stale"_str);
+    ASSERT_TRUE(stale.is_err());
+    EXPECT_TRUE(error_chain_text(stale.unwrap_err()).as_str().contains("install link policy"_str));
+    auto cleared = install_into(lito::InstallBuildMode::Build, "runpath-cleared"_str);
+    ASSERT_TRUE(cleared.is_ok());
+    ASSERT_TRUE(cleared->build.is_Built());
+    EXPECT_EQ(cleared->build.as_Built().summary.compiled, usize {});
+    auto cleared_reuse =
+        install_into(lito::InstallBuildMode::ReuseCompleted, "runpath-cleared-reused"_str);
+    ASSERT_TRUE(cleared_reuse.is_ok());
+    ASSERT_TRUE(cleared_reuse->build.is_Reused());
+    ASSERT_EQ(cleared_reuse->build.as_Reused().product.artifacts.len(), usize(2));
+    for (const auto& artifact : cleared_reuse->build.as_Reused().product.artifacts) {
+        ASSERT_TRUE(artifact.install_link.is_some());
+        ASSERT_TRUE(artifact.install_link->profile_runpath.is_some());
+        EXPECT_TRUE(artifact.install_link->profile_runpath->paths().is_empty());
+    }
+#endif
 }
 
 TEST_F(InstallCommand, NoBuildInstallsPublishedProductWithoutCompilerTools) {

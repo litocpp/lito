@@ -529,7 +529,8 @@ struct UsageLinkResolution {
 };
 
 auto resolve_usage_link(const lito::manifest::PackageManifest& package,
-                        const LanguageArgumentLayer&           arguments)
+                        const LanguageArgumentLayer&           arguments,
+                        lito::artifact::Format                 format)
     -> lito::package::PackageResult<UsageLinkResolution> {
     const auto& usage  = package.usage;
     auto        result = lito::link::Requirements {};
@@ -581,11 +582,13 @@ auto resolve_usage_link(const lito::manifest::PackageManifest& package,
                                    framework.source.as_str()),
         });
     }
-    auto normalized = lito::link::normalize_arguments(lito::link::ArgumentSequence {
-        .tokens   = as<Clone>(usage.linker_options).clone(),
-        .source   = usage_source(package, "usage.linker-options"_str),
-        .identity = usage_source(package, "usage.linker-options"_str),
-    });
+    auto normalized = lito::link::normalize_arguments(
+        lito::link::ArgumentSequence {
+            .tokens   = as<Clone>(usage.linker_options).clone(),
+            .source   = usage_source(package, "usage.linker-options"_str),
+            .identity = usage_source(package, "usage.linker-options"_str),
+        },
+        format);
     if (normalized.is_err()) {
         return Err(lito::package::PackageError::Message(
             rstd::format("{}", rstd::move(normalized).unwrap_err())));
@@ -606,7 +609,8 @@ auto resolve_usage_link(const lito::manifest::PackageManifest& package,
 
 auto resolve_target_link(const lito::manifest::PackageManifest&       package,
                          const lito::manifest::PackageTargetManifest& target,
-                         const UsageLinkResolution&                   package_link)
+                         const UsageLinkResolution&                   package_link,
+                         lito::artifact::Format                       format)
     -> lito::package::PackageResult<UsageLinkResolution> {
     auto result = UsageLinkResolution {
         .requirements = package_link.requirements.clone(),
@@ -618,11 +622,13 @@ auto resolve_target_link(const lito::manifest::PackageManifest&       package,
                                    package.name.as_str(),
                                    package.manifest_path.as_path(),
                                    lito::manifest::package_target_name(target));
-    auto normalized = lito::link::normalize_arguments(lito::link::ArgumentSequence {
-        .tokens   = as<Clone>(**declared).clone(),
-        .source   = source.clone(),
-        .identity = source.clone(),
-    });
+    auto normalized = lito::link::normalize_arguments(
+        lito::link::ArgumentSequence {
+            .tokens   = as<Clone>(**declared).clone(),
+            .source   = source.clone(),
+            .identity = source.clone(),
+        },
+        format);
     if (normalized.is_err()) {
         return Err(lito::package::PackageError::Message(
             rstd::format("{}", rstd::move(normalized).unwrap_err())));
@@ -1154,6 +1160,8 @@ auto adapt_package_graph_metadata(lito::package::ResolvedPackageGraph        gra
 
     auto targets     = Vec<ResolvedTarget>::make();
     auto build_tools = Vec<PackageBuildToolRequirement>::make();
+    auto format      = lito::artifact::product_format(lito::artifact::ProductKind::Executable,
+                                                      platform.effective_target);
     for (usize package_index {}; package_index < graph.packages.len(); ++package_index) {
         auto& package = graph.packages[package_index];
         if (! selected.contains_key(package.manifest.name.as_str())) continue;
@@ -1217,8 +1225,8 @@ auto adapt_package_graph_metadata(lito::package::ResolvedPackageGraph        gra
             }
         }
         auto interface_arguments = promoted_arguments(arguments);
-        auto link                = rstd_try(resolve_usage_link(package.manifest, arguments));
-        auto compile_metadata    = package_compile_metadata(package);
+        auto link             = rstd_try(resolve_usage_link(package.manifest, arguments, format));
+        auto compile_metadata = package_compile_metadata(package);
         auto compile_tests =
             Vec<ResolvedCompileTestCase>::with_capacity(package.manifest.compile_tests.len());
         for (const auto& test : package.manifest.compile_tests) {
@@ -1409,7 +1417,7 @@ auto adapt_package_graph_metadata(lito::package::ResolvedPackageGraph        gra
                 });
             }
             auto target_link =
-                rstd_try(resolve_target_link(package.manifest, manifest_target, link));
+                rstd_try(resolve_target_link(package.manifest, manifest_target, link, format));
             auto target_usage = clone_usage(package.manifest.usage,
                                             arguments,
                                             interface_arguments,

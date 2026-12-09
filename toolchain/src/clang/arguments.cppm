@@ -1,6 +1,7 @@
 export module lito.toolchain.clang:arguments;
 
 import rstd;
+import lito.core;
 import lito.cpp;
 
 using namespace rstd::prelude;
@@ -83,9 +84,10 @@ export namespace lito
 
 using NormalizedClangLinkArguments = lito::link::NormalizedArguments;
 
-auto normalize_clang_link_arguments(lito::link::ArgumentSequence input)
+auto normalize_clang_link_arguments(lito::link::ArgumentSequence input,
+                                    lito::artifact::Format format = lito::artifact::Format::Elf)
     -> lito::link::ArgumentResult<NormalizedClangLinkArguments> {
-    return lito::link::normalize_arguments(rstd::move(input));
+    return lito::link::normalize_arguments(rstd::move(input), format);
 }
 
 auto make_clang_cpp_argument_parser() -> cpp::CppOptionResult<cpp::CppArgumentParser> {

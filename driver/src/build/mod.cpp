@@ -228,6 +228,49 @@ auto append_target_link_inputs(const cpp::PackageSpec&     package,
     return Ok(empty {});
 }
 
+auto build_runtime_search_paths(ref<rstd::path::Path>           output,
+                                const Vec<ResolvedLinkInput>&   inputs,
+                                const lito::link::Requirements& requirements)
+    -> BuildResult<Option<Vec<lito::link::RuntimeSearchRequirement>>> {
+    auto paths = lito::link::Requirements {};
+    for (const auto& input : inputs) {
+        if (! input.is_SharedLibrary()) continue;
+        auto library  = input.as_SharedLibrary().library.as_path();
+        auto relative = rstd::path::lexically_relative(*output.parent(), *library.parent());
+        if (relative.is_none()) {
+            return Err(BuildError::Message(rstd::format(
+                "cannot derive runtime search path from '{}' to '{}'", output, library)));
+        }
+        auto path =
+            lito::artifact::make_origin_relative_runtime_path(rstd::move(relative).unwrap());
+        if (path.is_err()) {
+            return Err(BuildError::Message(
+                rstd::format("invalid runtime search path from '{}' to '{}': {}",
+                             output,
+                             library,
+                             rstd::move(path).unwrap_err())));
+        }
+        auto origin = lito::link::origin_relative_runtime_search_path(*path);
+        lito::link::append_runtime_search(paths, origin.as_str(), "Lito shared library"_str);
+    }
+    if (paths.runtime_search_paths.is_empty()) return Ok(None());
+    for (const auto& path : requirements.runtime_search_paths) {
+        lito::link::append_runtime_search(paths, path.path.as_str(), path.source.as_str());
+    }
+    const auto& previous = requirements.runtime_search_paths;
+    if (paths.runtime_search_paths.len() == previous.len()) {
+        auto equal = true;
+        for (usize index {}; index < previous.len(); ++index) {
+            if (paths.runtime_search_paths[index].path != previous[index].path) {
+                equal = false;
+                break;
+            }
+        }
+        if (equal) return Ok(None());
+    }
+    return Ok(Some(rstd::move(paths.runtime_search_paths)));
+}
+
 auto build_link_target(const BuildRequest&                 request,
                        const BuildLayout&                  layout,
                        const ClangToolchain&               toolchain,
@@ -242,7 +285,8 @@ auto build_link_target(const BuildRequest&                 request,
                        const Option<PathBuf>&              stripper,
                        BuildTimingReport&                  timing,
                        const RequestedArtifactLinkVariant* install_variant = nullptr,
-                       Option<PathBuf> output_override = None()) -> BuildResult<BuiltArtifact> {
+                       Option<PathBuf>                     output_override = None(),
+                       bool install_output = false) -> BuildResult<BuiltArtifact> {
     const auto& target_spec = package.targets[target];
     auto        objects     = Vec<PathBuf>::with_capacity(target_units[target].len());
     for (auto unit : target_units[target]) objects.push(units[unit].unit.object.clone());
@@ -269,19 +313,30 @@ auto build_link_target(const BuildRequest&                 request,
         }
     }
     rstd_try(append_target_link_inputs(package, plan, target, library_paths, link_inputs));
+    const auto shared = target_spec.artifact_kind == cpp::ArtifactKind::SharedLibrary;
+    const auto format =
+        lito::artifact::product_format(shared ? lito::artifact::ProductKind::SharedLibrary
+                                              : lito::artifact::ProductKind::Executable,
+                                       platform.effective_target);
     auto link_requirements = plan.link_requirements[target].clone();
     auto executable_path =
-        target_spec.artifact_kind == cpp::ArtifactKind::SharedLibrary
-            ? layout.shared_library(target_spec.id, target_spec.artifact_name.as_str())
-            : layout.executable(target_spec.id, target_spec.artifact_name.as_str());
+        shared ? layout.shared_library(target_spec.id, target_spec.artifact_name.as_str())
+               : layout.executable(target_spec.id, target_spec.artifact_name.as_str());
     if (install_variant != nullptr) {
-        lito::link::replace_runtime_search_paths(link_requirements,
-                                                 install_variant->policy.runtime_search,
-                                                 "install artifact policy"_str);
+        if (install_variant->policy.profile_runpath.is_some()) {
+            lito::link::replace_runtime_search_paths(
+                link_requirements,
+                install_variant->policy.profile_runpath->paths(),
+                "install profile"_str);
+        } else {
+            lito::link::replace_runtime_search_paths(link_requirements,
+                                                     install_variant->policy.runtime_search,
+                                                     "install artifact policy"_str);
+        }
         executable_path =
-            rstd_try(layout.install_executable(target_spec.id,
-                                               target_spec.artifact_name.as_str(),
-                                               install_variant->policy.identity.as_str()));
+            rstd_try(layout.install_artifact(target_spec.id,
+                                             target_spec.artifact_name.as_str(),
+                                             install_variant->policy.identity.as_str()));
     } else if (target_spec.artifact_kind == cpp::ArtifactKind::TestExecutable) {
         executable_path = layout.test(target_spec.id, target_spec.artifact_name.as_str());
     } else if (target_spec.artifact_kind == cpp::ArtifactKind::BenchmarkExecutable) {
@@ -290,6 +345,22 @@ auto build_link_target(const BuildRequest&                 request,
         executable_path = layout.example(target_spec.id, target_spec.artifact_name.as_str());
     }
     if (output_override.is_some()) executable_path = rstd::move(output_override).unwrap();
+    auto has_build_runpath = false;
+    if (format == lito::artifact::Format::Elf && install_variant == nullptr) {
+        auto build_paths = rstd_try(
+            build_runtime_search_paths(executable_path.as_path(), link_inputs, link_requirements));
+        if (build_paths.is_some() && install_output) {
+            auto identity =
+                rstd::format("lito-compatible-install-link-v1\n{}\n",
+                             lito::package::package_target_id_text(target_spec.id).as_str());
+            identity.push_str(lito::link::requirements_identity(link_requirements).as_str());
+            executable_path = rstd_try(layout.install_artifact(
+                target_spec.id, target_spec.artifact_name.as_str(), identity.as_str()));
+        } else if (build_paths.is_some()) {
+            link_requirements.runtime_search_paths = rstd::move(build_paths).unwrap();
+            has_build_runpath                      = true;
+        }
+    }
 
     auto target_identity = lito::package::package_target_id_text(target_spec.id);
     emit(request, BuildEventKind::Link, target_identity.as_str(), executable_path.as_path());
@@ -313,7 +384,7 @@ auto build_link_target(const BuildRequest&                 request,
                                                        : Option<lito::config::WasmToolchainSpec> {},
     };
     auto linked = [&] {
-        if (target_spec.artifact_kind == cpp::ArtifactKind::SharedLibrary) {
+        if (shared) {
             link_context.soname = Some(target_spec.artifact_name.clone());
             return toolchain.link_shared_library(executable_path.as_path(),
                                                  objects,
@@ -337,7 +408,7 @@ auto build_link_target(const BuildRequest&                 request,
         return Err(rstd::into<BuildError>(rstd::move(linked).unwrap_err()));
     }
     timing.record(BuildOperation::Link, *linked);
-    if (target_spec.artifact_kind == cpp::ArtifactKind::SharedLibrary) {
+    if (shared) {
         library_paths[target] = Some(executable_path.clone());
     }
     if (plan.profile->strip != lito::artifact::StripMode::None) {
@@ -390,11 +461,7 @@ auto build_link_target(const BuildRequest&                 request,
     return Ok(BuiltArtifact {
         .target = target_spec.id.clone(),
         .kind   = target_spec.artifact_kind,
-        .format = lito::artifact::product_format(target_spec.artifact_kind ==
-                                                         cpp::ArtifactKind::SharedLibrary
-                                                     ? lito::artifact::ProductKind::SharedLibrary
-                                                     : lito::artifact::ProductKind::Executable,
-                                                 platform.effective_target),
+        .format = format,
         .primary =
             BuiltArtifactFile {
                 .role = target_spec.id.kind == lito::package::PackageTargetKind::Library &&
@@ -404,9 +471,10 @@ auto build_link_target(const BuildRequest&                 request,
                 .path = rstd::move(executable_path),
                 .content_type = "application/octet-stream"_Str,
             },
-        .package_root  = target_spec.root.clone(),
-        .install_link  = rstd::move(install_link),
-        .link_identity = rstd::move(link_identity),
+        .package_root      = target_spec.root.clone(),
+        .install_link      = rstd::move(install_link),
+        .has_build_runpath = has_build_runpath,
+        .link_identity     = rstd::move(link_identity),
     });
 }
 
@@ -797,9 +865,14 @@ auto execute_build(const BuildRequest&                       request,
                     "requested install link variant target '{}' is not selected",
                     lito::package::package_target_id_text(requested.target).as_str())));
             }
-            if (target->artifact_kind != cpp::ArtifactKind::Executable) {
+            if ((target->artifact_kind != cpp::ArtifactKind::Executable &&
+                 target->artifact_kind != cpp::ArtifactKind::SharedLibrary) ||
+                lito::artifact::product_format(lito::artifact::ProductKind::Executable,
+                                               project.platform.effective_target) !=
+                    lito::artifact::Format::Elf) {
                 return Err(BuildError::Message(rstd::format(
-                    "requested install link variant target '{}' is not an executable",
+                    "requested install link variant target '{}' is not an ELF executable or shared "
+                    "library",
                     lito::package::package_target_id_text(requested.target).as_str())));
             }
         }
@@ -1758,8 +1831,12 @@ auto execute_build(const BuildRequest&                       request,
                                                request.observer);
     if (extended.is_err()) return Err(rstd::move(extended).unwrap_err());
 
-    auto execute_target =
-        [&](BuildActionId, cpp::TargetId target, BuildActionKind kind) -> BuildResult<empty> {
+    const auto installing =
+        ! prepared_defaults && request.purpose == lito::package::PackageSelectionPurpose::Install;
+    auto execute_target = [&](BuildActionId,
+                              cpp::TargetId   target,
+                              BuildActionKind kind,
+                              BuiltArtifact*  previous = nullptr) -> BuildResult<empty> {
         const auto& target_spec = package.targets[target];
         if (kind == BuildActionKind::Archive) {
             auto archive_scope = stage_timing.scope(BuildStage::Archive);
@@ -1825,7 +1902,8 @@ auto execute_build(const BuildRequest&                       request,
                                                  stripper,
                                                  build_timing,
                                                  install_variant,
-                                                 rstd::move(output_override));
+                                                 rstd::move(output_override),
+                                                 installing && selected_product(target_spec.id));
         if (linked.is_err()) return Err(rstd::move(linked).unwrap_err());
         auto artifact = rstd::move(linked).unwrap();
         link_scope.finish();
@@ -1857,7 +1935,11 @@ auto execute_build(const BuildRequest&                       request,
             }
             artifact = rstd::move(processed).unwrap().artifact;
         }
-        artifacts.push(rstd::move(artifact));
+        if (previous != nullptr) {
+            *previous = rstd::move(artifact);
+        } else {
+            artifacts.push(rstd::move(artifact));
+        }
         return Ok(empty {});
     };
     auto complete_execution_targets = Vec<cpp::TargetId>::make();
@@ -1876,6 +1958,27 @@ auto execute_build(const BuildRequest&                       request,
                                                                   execute_target,
                                                                   stage_timing);
     if (native_execution.is_err()) return Err(rstd::move(native_execution).unwrap_err());
+    if (installing || (artifact_link_variants != nullptr && ! artifact_link_variants->is_empty())) {
+        for (auto target : package_plan.target_order) {
+            if (completed_targets[target] == u8 {}) continue;
+            const auto& target_id = package.targets[target].id;
+            if (! selected_product(target_id)) continue;
+            const auto requested = artifact_link_variants != nullptr &&
+                                   artifact_link_variants->iter().any([&](auto variant) {
+                                       return variant->target == target_id;
+                                   });
+            for (auto& artifact : artifacts) {
+                if (artifact.target != target_id) continue;
+                if (requested || (installing && artifact.has_build_runpath)) {
+                    rstd_try(execute_target(BuildActionId {},
+                                            target,
+                                            BuildActionKind::Link,
+                                            rstd::addressof(artifact)));
+                }
+                break;
+            }
+        }
+    }
     compiled += native_execution->compiled;
     reused += native_execution->reused;
     for (auto& test : native_execution->compile_tests) compile_tests.push(rstd::move(test));

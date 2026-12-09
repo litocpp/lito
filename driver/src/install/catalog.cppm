@@ -64,6 +64,13 @@ auto production_json(const InstallOwnedProduction& production) -> Json {
     value.insert("variant"_Str, rstd::into<Json>("install"_str));
     value.insert("variant-identity"_Str, rstd::into<Json>(production.variant_identity.as_str()));
     value.insert("link-identity"_Str, rstd::into<Json>(production.link_identity.as_str()));
+    if (production.profile_runpath.is_some()) {
+        const auto& runpath = production.profile_runpath->paths();
+        auto        values  = JsonArray::with_capacity(runpath.len());
+        for (const auto& path : runpath) values.push(rstd::into<Json>(path.as_str()));
+        value.insert("profile-runpath"_Str, Json::Array(rstd::move(values)));
+        return Json::Object(rstd::move(value));
+    }
     auto runtime_search = JsonArray::make();
     if (production.runtime_search.is_some()) {
         runtime_search.reserve(production.runtime_search->paths.len());
@@ -76,6 +83,59 @@ auto production_json(const InstallOwnedProduction& production) -> Json {
     }
     value.insert("runtime-search"_Str, Json::Array(rstd::move(runtime_search)));
     return Json::Object(rstd::move(value));
+}
+
+auto parse_installed_runtime_search(const Json& value)
+    -> InstallStoreResult<lito::artifact::ElfRunpath> {
+    auto runtime_array = value.as_array();
+    if (runtime_array.is_none() || (**runtime_array).is_empty()) {
+        return Err(InstallStoreError::Cause(InstallStoreCause::Message(
+            "lito-link production runtime-search must be a non-empty array"_Str)));
+    }
+    auto paths = Vec<lito::artifact::OriginRelativeRuntimePath>::make();
+    for (const auto& runtime : **runtime_array) {
+        rstd_try(known_fields(runtime,
+                              "installed entry.production.runtime-search"_str,
+                              { "anchor"_str, "path"_str }));
+        auto anchor = rstd_try(required_string(
+            runtime, "anchor"_str, "installed entry.production.runtime-search"_str));
+        if (anchor != "origin"_str) {
+            return Err(InstallStoreError::Cause(
+                InstallStoreCause::Message("runtime search anchor must be 'origin'"_Str)));
+        }
+        auto parsed_path = lito::artifact::make_origin_relative_runtime_path(
+            PathBuf::from(rstd_try(required_string(
+                runtime, "path"_str, "installed entry.production.runtime-search"_str))));
+        if (parsed_path.is_err()) {
+            return Err(InstallStoreError::Cause(InstallStoreCause::Message(
+                rstd::format("installed runtime search path is invalid: {}",
+                             rstd::move(parsed_path).unwrap_err()))));
+        }
+        paths.push(rstd::move(parsed_path).unwrap());
+    }
+    auto runpath = lito::artifact::make_elf_runpath(rstd::move(paths));
+    if (runpath.is_err()) {
+        return Err(InstallStoreError::Cause(InstallStoreCause::Message(rstd::format(
+            "installed runtime search policy is invalid: {}", rstd::move(runpath).unwrap_err()))));
+    }
+    return Ok(rstd::move(runpath).unwrap());
+}
+
+auto parse_installed_profile_runpath(const Json& value)
+    -> InstallStoreResult<lito::manifest::ProfileRunpath> {
+    const auto context = "installed entry.production.profile-runpath"_str;
+    const auto node    = lito::parse::NodePath::root(context);
+    const auto array   = rstd_try(lito::parse::json::array(value, node));
+    auto       paths   = Vec<String>::with_capacity(array->len());
+    for (usize index {}; index < array->len(); ++index) {
+        paths.push(
+            String::make(rstd_try(lito::parse::json::string((*array)[index], node.index(index)))));
+    }
+    auto runpath = lito::manifest::ProfileRunpath::parse(rstd::move(paths), context);
+    if (runpath.is_err())
+        return Err(
+            InstallStoreError::Cause(InstallStoreCause::Message(rstd::move(runpath).unwrap_err())));
+    return Ok(rstd::move(runpath).unwrap());
 }
 
 auto transforms_json(const Vec<lito::artifact::StripMode>& transforms) -> Json {
@@ -252,7 +312,8 @@ auto parse_package_info(const Json& value, ref<rstd::path::Path> path)
                                 "variant"_str,
                                 "variant-identity"_str,
                                 "link-identity"_str,
-                                "runtime-search"_str }));
+                                "runtime-search"_str,
+                                "profile-runpath"_str }));
         auto production_kind = rstd_try(
             required_string(*production_value, "kind"_str, "installed entry.production"_str));
         auto production = InstallOwnedProduction {};
@@ -274,41 +335,18 @@ auto parse_package_info(const Json& value, ref<rstd::path::Path> path)
                 *production_value, "variant-identity"_str, "installed entry.production"_str));
             production.link_identity    = rstd_try(required_string(
                 *production_value, "link-identity"_str, "installed entry.production"_str));
-            auto runtime_value          = rstd_try(required_member(
-                *production_value, "runtime-search"_str, "installed entry.production"_str));
-            auto runtime_array          = runtime_value->as_array();
-            if (runtime_array.is_none() || (**runtime_array).is_empty()) {
+            auto runtime_value          = production_value->get("runtime-search"_str);
+            auto profile_value          = production_value->get("profile-runpath"_str);
+            if (runtime_value.is_some() == profile_value.is_some()) {
                 return Err(InstallStoreError::Cause(InstallStoreCause::Message(
-                    "lito-link production runtime-search must be a non-empty array"_Str)));
+                    "lito-link production must contain exactly one runtime-search or profile-runpath"_Str)));
             }
-            auto paths = Vec<lito::artifact::OriginRelativeRuntimePath>::make();
-            for (const auto& runtime : **runtime_array) {
-                rstd_try(known_fields(runtime,
-                                      "installed entry.production.runtime-search"_str,
-                                      { "anchor"_str, "path"_str }));
-                auto anchor = rstd_try(required_string(
-                    runtime, "anchor"_str, "installed entry.production.runtime-search"_str));
-                if (anchor != "origin"_str) {
-                    return Err(InstallStoreError::Cause(
-                        InstallStoreCause::Message("runtime search anchor must be 'origin'"_Str)));
-                }
-                auto parsed_path = lito::artifact::make_origin_relative_runtime_path(
-                    PathBuf::from(rstd_try(required_string(
-                        runtime, "path"_str, "installed entry.production.runtime-search"_str))));
-                if (parsed_path.is_err()) {
-                    return Err(InstallStoreError::Cause(InstallStoreCause::Message(
-                        rstd::format("installed runtime search path is invalid: {}",
-                                     rstd::move(parsed_path).unwrap_err()))));
-                }
-                paths.push(rstd::move(parsed_path).unwrap());
-            }
-            auto runpath = lito::artifact::make_elf_runpath(rstd::move(paths));
-            if (runpath.is_err()) {
-                return Err(InstallStoreError::Cause(InstallStoreCause::Message(
-                    rstd::format("installed runtime search policy is invalid: {}",
-                                 rstd::move(runpath).unwrap_err()))));
-            }
-            production.runtime_search = Some(rstd::move(runpath).unwrap());
+            if (profile_value.is_some())
+                production.profile_runpath =
+                    Some(rstd_try(parse_installed_profile_runpath(**profile_value)));
+            else
+                production.runtime_search =
+                    Some(rstd_try(parse_installed_runtime_search(**runtime_value)));
         } else if (production_kind == "copy"_str) {
             if ((**production_value->as_object()).len() != usize(1)) {
                 return Err(InstallStoreError::Cause(
@@ -435,7 +473,8 @@ auto validate_catalog(const InstallLayout& layout, const InstallCatalog& catalog
                                  entry.physical_destination.as_path()))));
             }
             if (entry.production.kind == InstallOwnedProductionKind::LitoLink &&
-                entry.production.runtime_search.is_none()) {
+                entry.production.runtime_search.is_some() ==
+                    entry.production.profile_runpath.is_some()) {
                 return Err(InstallStoreError::Cause(InstallStoreCause::Message(
                     rstd::format("installed file '{}' has incomplete Lito link metadata",
                                  entry.physical_destination.as_path()))));

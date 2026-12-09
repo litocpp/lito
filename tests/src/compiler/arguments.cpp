@@ -259,22 +259,32 @@ TEST(CompilerArguments, ClassifiesExternalDataAccessAsCodegen) {
 TEST(CompilerArguments, NormalizesRuntimeSearchRequirements) {
     auto normalized = normalize_clang_link_arguments(lito::link::ArgumentSequence {
         .tokens   = strings("-Wl,-rpath,$ORIGIN"_str,
-                            "-Wl,--rpath,/tmp/build-lib"_str,
-                            "-Wl,-rpath,$ORIGIN"_str,
+                            "-Wl,--push-state,--as-needed,--rpath,/tmp/build-lib,--pop-state"_str,
+                            "-Wl,-rpath-link,/tmp/link-lib,-rpath=$ORIGIN"_str,
+                            "-Xlinker"_str,
+                            "-rpath"_str,
+                            "-Wl,/tmp/local,--no-as-needed"_str,
                             "-lm"_str),
         .source   = "runtime search test"_Str,
         .identity = "runtime-search-v1"_Str,
     });
     ASSERT_TRUE(normalized.is_ok());
-    ASSERT_EQ(normalized->requirements.runtime_search_paths.len(), usize(2));
+    ASSERT_EQ(normalized->requirements.runtime_search_paths.len(), usize(3));
     EXPECT_EQ(normalized->requirements.runtime_search_paths[usize {}].path.as_str(), "$ORIGIN"_str);
     EXPECT_EQ(normalized->requirements.runtime_search_paths[usize(1)].path.as_str(),
               "/tmp/build-lib"_str);
-    ASSERT_EQ(normalized->arguments.tokens.len(), usize(1));
-    EXPECT_EQ(normalized->arguments.tokens[usize {}].as_str(), "-lm"_str);
+    EXPECT_EQ(normalized->requirements.runtime_search_paths[usize(2)].path.as_str(),
+              "/tmp/local"_str);
+    auto retained = strings("-Wl,--push-state,--as-needed,--pop-state"_str,
+                            "-Wl,-rpath-link,/tmp/link-lib"_str,
+                            "-Wl,--no-as-needed"_str,
+                            "-lm"_str);
+    ASSERT_EQ(normalized->arguments.tokens.len(), retained.len());
+    for (usize index {}; index < retained.len(); ++index)
+        EXPECT_EQ(normalized->arguments.tokens[index].as_str(), retained[index].as_str());
 
     auto legacy = normalize_clang_link_arguments(lito::link::ArgumentSequence {
-        .tokens   = strings("-Wl,--disable-new-dtags"_str),
+        .tokens   = strings("-Wl,--disable-new-dtags,-rpath,$ORIGIN"_str),
         .source   = "legacy runtime search test"_Str,
         .identity = "runtime-search-v1"_Str,
     });
@@ -284,6 +294,46 @@ TEST(CompilerArguments, NormalizesRuntimeSearchRequirements) {
     auto invalid =
         lito::artifact::make_origin_relative_runtime_path(PathBuf::from("../lib:other"_str));
     ASSERT_TRUE(invalid.is_err());
+}
+
+TEST(CompilerArguments, PreservesNativeMachORpathArguments) {
+    auto arguments  = strings("-Wl,-dead_strip,-rpath,@loader_path/../lib"_str,
+                              "-Xlinker"_str,
+                              "-rpath"_str,
+                              "-Xlinker"_str,
+                              "@loader_path"_str);
+    auto normalized = normalize_clang_link_arguments(
+        lito::link::ArgumentSequence {
+            .tokens   = as<Clone>(arguments).clone(),
+            .source   = "Mach-O runtime search test"_Str,
+            .identity = "runtime-search-v1"_Str,
+        },
+        lito::artifact::Format::MachO);
+    ASSERT_TRUE(normalized.is_ok());
+    EXPECT_TRUE(normalized->requirements.runtime_search_paths.is_empty());
+    ASSERT_EQ(normalized->arguments.tokens.len(), arguments.len());
+    for (usize index {}; index < arguments.len(); ++index)
+        EXPECT_EQ(normalized->arguments.tokens[index].as_str(), arguments[index].as_str());
+}
+
+TEST(CompilerArguments, ExplicitRuntimeSearchPathsKeepOrderAndIdentity) {
+    auto layout = lito::link::Requirements {};
+    lito::link::append_runtime_search(layout, "/build/lib"_str, "test"_str);
+    lito::link::replace_runtime_search_paths(
+        layout, strings("/runtime/lib,extra"_str, "$ORIGIN"_str, "$ORIGIN"_str), "test"_str);
+    ASSERT_EQ(layout.runtime_search_paths.len(), usize(3));
+    EXPECT_EQ(layout.runtime_search_paths[usize {}].path.as_str(), "/runtime/lib,extra"_str);
+    EXPECT_EQ(layout.runtime_search_paths[usize(1)].path.as_str(), "$ORIGIN"_str);
+    EXPECT_EQ(layout.runtime_search_paths[usize(2)].path.as_str(), "$ORIGIN"_str);
+
+    auto single = lito::link::Requirements {};
+    lito::link::replace_runtime_search_paths(
+        single, strings("/runtime/lib\nruntime-search=/other"_str), "test"_str);
+    auto multiple = lito::link::Requirements {};
+    lito::link::replace_runtime_search_paths(
+        multiple, strings("/runtime/lib"_str, "/other"_str), "test"_str);
+    EXPECT_NE(lito::link::requirements_identity(single),
+              lito::link::requirements_identity(multiple));
 }
 
 TEST(CompilerArguments, PreservesTypedLinkProfileArguments) {

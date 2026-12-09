@@ -165,6 +165,79 @@ safety = true
     EXPECT_FALSE(dependency_profile->safety);
 }
 
+TEST_F(BuildProfile, InstallRunpathPreservesInheritanceAndExplicitEmpty) {
+    auto project = manifest_project("install-runpath"_str, R"toml([package]
+name = "fixture-install-runpath"
+version = "0.1.0"
+
+[[bin]]
+name = "fixture-install-runpath"
+link-stdlib = false
+sources = ["main.cpp"]
+
+[profile.release]
+runpath = ["$ORIGIN/../lib", "/opt/project/lib", "$ORIGIN"]
+
+[profile.inherited]
+inherits = "release"
+
+[profile.own]
+inherits = "release"
+runpath = ["/opt/own"]
+
+[profile.cleared]
+inherits = "release"
+runpath = []
+)toml"_str);
+    ASSERT_TRUE(project.is_ok());
+    auto graph = lito::package::resolve_package_graph(project->root.as_path());
+    ASSERT_TRUE(graph.is_ok());
+    auto inherited =
+        lito::manifest::resolve_build_profile(graph->profile, build_profile("inherited"_str));
+    ASSERT_TRUE(inherited.is_ok() && inherited->runpath.is_some());
+    auto& paths = inherited->runpath->paths();
+    ASSERT_EQ(paths.len(), usize(3));
+    EXPECT_EQ(paths[usize {}], "$ORIGIN/../lib"_str);
+    EXPECT_EQ(paths[usize(1)], "/opt/project/lib"_str);
+    EXPECT_EQ(paths[usize(2)], "$ORIGIN"_str);
+
+    auto own = lito::manifest::resolve_build_profile(graph->profile, build_profile("own"_str));
+    ASSERT_TRUE(own.is_ok() && own->runpath.is_some());
+    ASSERT_EQ(own->runpath->paths().len(), usize(1));
+    EXPECT_EQ(own->runpath->paths()[usize {}], "/opt/own"_str);
+
+    auto cleared =
+        lito::manifest::resolve_build_profile(graph->profile, build_profile("cleared"_str));
+    ASSERT_TRUE(cleared.is_ok() && cleared->runpath.is_some());
+    EXPECT_TRUE(cleared->runpath->paths().is_empty());
+
+    auto omitted =
+        lito::manifest::resolve_build_profile(graph->profile, build_profile("debug"_str));
+    ASSERT_TRUE(omitted.is_ok());
+    EXPECT_TRUE(omitted->runpath.is_none());
+}
+
+TEST_F(BuildProfile, ManifestDiagnosesInvalidInstallRunpathEntries) {
+    auto project = manifest_project("invalid-install-runpath"_str, R"toml([package]
+name = "fixture-invalid-install-runpath"
+version = "0.1.0"
+
+[[bin]]
+name = "fixture-invalid-install-runpath"
+link-stdlib = false
+sources = ["main.cpp"]
+
+[profile.release]
+runpath = ["$ORIGIN", "relative/lib"]
+)toml"_str);
+    ASSERT_TRUE(project.is_ok());
+    auto result = lito::manifest::load_package_manifest(project->root.as_path());
+    ASSERT_TRUE(result.is_err());
+    EXPECT_TRUE(error_chain_text(result.unwrap_err())
+                    .as_str()
+                    .contains("manifest.profile.release.runpath[1]"_str));
+}
+
 TEST_F(BuildProfile, SafetyIsInheritedAndProjectConfigurationCanOverrideIt) {
     auto project = manifest_project("profile-safety"_str, R"toml([package]
 name = "fixture-profile-safety"

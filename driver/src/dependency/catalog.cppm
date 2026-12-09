@@ -351,7 +351,10 @@ auto resolve_external_usage_catalog(const lito::package::ResolvedPackageGraph& g
             auto usage = materialize_cmake_usage(*plan, *snapshot, requirements[index - left]);
             if (usage.is_err()) return Err(contextualize(rstd::move(usage).unwrap_err()));
             auto dependency = rstd::move(usage).unwrap();
-            auto normalized = normalize_clang_link_arguments(rstd::move(dependency.link_arguments));
+            auto normalized = normalize_clang_link_arguments(
+                rstd::move(dependency.link_arguments),
+                lito::artifact::product_format(lito::artifact::ProductKind::Executable,
+                                               platform.effective_target));
             if (normalized.is_err()) {
                 return Err(lito::dependency::DependencyError::Message(
                     rstd::format("{}", rstd::move(normalized).unwrap_err())));

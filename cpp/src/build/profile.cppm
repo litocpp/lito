@@ -540,7 +540,8 @@ auto parse_build_arguments(const BuildConfiguration& configuration, const CppArg
 }
 
 auto project_host_profile_options(const lito::config::ProjectBuildOptions& options,
-                                  const CppArgumentParser&                 parser)
+                                  const CppArgumentParser&                 parser,
+                                  lito::artifact::Format format = lito::artifact::Format::Elf)
     -> lito::manifest::BuildProfileResult<lito::config::ProjectBuildOptions> {
     auto       result = lito::config::ProjectBuildOptions { .safety = options.safety };
     const auto append = [](Vec<lito::config::BuildOptionInput>& output,
@@ -588,11 +589,13 @@ auto project_host_profile_options(const lito::config::ProjectBuildOptions& optio
         }
     }
     for (const auto& input : options.linker) {
-        auto normalized = lito::link::normalize_arguments(lito::link::ArgumentSequence {
-            .tokens   = input.arguments.clone(),
-            .source   = input.source.clone(),
-            .identity = input.source.clone(),
-        });
+        auto normalized = lito::link::normalize_arguments(
+            lito::link::ArgumentSequence {
+                .tokens   = input.arguments.clone(),
+                .source   = input.source.clone(),
+                .identity = input.source.clone(),
+            },
+            format);
         if (normalized.is_err()) {
             return Err(lito::manifest::BuildProfileError::Options(
                 erase_error(rstd::move(normalized).unwrap_err())));
@@ -607,7 +610,8 @@ auto project_host_profile_options(const lito::config::ProjectBuildOptions& optio
 auto make_profile_spec(const BuildConfiguration&               configuration,
                        const lito::manifest::ProjectProfile&   project_profile,
                        const lito::manifest::BuildProfileName& selected_profile,
-                       ParsedGlobalBuildOptions                arguments)
+                       ParsedGlobalBuildOptions                arguments,
+                       lito::artifact::Format                  format = lito::artifact::Format::Elf)
     -> lito::manifest::BuildProfileResult<ProfileSpec> {
     auto selected =
         rstd_try(lito::manifest::resolve_build_profile(project_profile, selected_profile));
@@ -756,11 +760,13 @@ auto make_profile_spec(const BuildConfiguration&               configuration,
     auto link_lto_source     = Option<String> {};
     auto linker_strip_source = Option<String> {};
     for (const auto& input : arguments.linker) {
-        auto normalized = lito::link::normalize_arguments(lito::link::ArgumentSequence {
-            .tokens   = input.arguments.clone(),
-            .source   = input.source.clone(),
-            .identity = input.source.clone(),
-        });
+        auto normalized = lito::link::normalize_arguments(
+            lito::link::ArgumentSequence {
+                .tokens   = input.arguments.clone(),
+                .source   = input.source.clone(),
+                .identity = input.source.clone(),
+            },
+            format);
         if (normalized.is_err()) {
             return Err(lito::manifest::BuildProfileError::Options(
                 erase_error(rstd::move(normalized).unwrap_err())));

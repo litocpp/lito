@@ -547,6 +547,19 @@ TEST_F(InstallStore, ManagedCatalogRecordsInstallLinkProduction) {
         }),
         .relative_destination = PathBuf::from("bin/renderer"_str),
     });
+    auto explicit_runpath = lito::manifest::ProfileRunpath::parse(
+        strings("$ORIGIN/../lib"_str, "/opt/renderer/lib"_str), "profile.release.runpath"_str);
+    ASSERT_TRUE(explicit_runpath.is_ok());
+    entries.push(lito::InstallEntry {
+        .origin               = lito::InstallEntryOrigin::BuildArtifact(target.clone()),
+        .payload              = lito::InstallEntryPayload::CopyFile(source.clone()),
+        .link_production      = Some(lito::InstallLinkProduction {
+            .variant_identity = "install-profile-variant-v1"_Str,
+            .link_identity    = "link-profile-identity-v1"_Str,
+            .profile_runpath  = Some(rstd::move(explicit_runpath).unwrap()),
+        }),
+        .relative_destination = PathBuf::from("bin/renderer-profile"_str),
+    });
     auto packages = Vec<lito::InstallPackageRecord>::make();
     packages.push(lito::InstallPackageRecord {
         .name       = "fixture-link-production"_Str,
@@ -565,7 +578,7 @@ TEST_F(InstallStore, ManagedCatalogRecordsInstallLinkProduction) {
     auto catalog = lito::load_managed_install_catalog(*installed->managed_layout);
     ASSERT_TRUE(catalog.is_ok());
     ASSERT_EQ(catalog->packages.len(), usize(1));
-    ASSERT_EQ(catalog->packages[usize {}].entries.len(), usize(1));
+    ASSERT_EQ(catalog->packages[usize {}].entries.len(), usize(2));
     const auto& production = catalog->packages[usize {}].entries[usize {}].production;
     EXPECT_EQ(production.kind, lito::InstallOwnedProductionKind::LitoLink);
     EXPECT_EQ(production.variant_identity.as_str(), "install-variant-v1"_str);
@@ -574,4 +587,11 @@ TEST_F(InstallStore, ManagedCatalogRecordsInstallLinkProduction) {
     ASSERT_EQ(production.runtime_search->paths.len(), usize(1));
     EXPECT_EQ(production.runtime_search->paths[usize {}].path.as_path(),
               PathBuf::from("."_str).as_path());
+    const auto& profile = catalog->packages[usize {}].entries[usize(1)].production;
+    EXPECT_EQ(profile.kind, lito::InstallOwnedProductionKind::LitoLink);
+    EXPECT_EQ(profile.variant_identity.as_str(), "install-profile-variant-v1"_str);
+    ASSERT_TRUE(profile.profile_runpath.is_some());
+    ASSERT_EQ(profile.profile_runpath->paths().len(), usize(2));
+    EXPECT_EQ(profile.profile_runpath->paths()[usize {}].as_str(), "$ORIGIN/../lib"_str);
+    EXPECT_EQ(profile.profile_runpath->paths()[usize(1)].as_str(), "/opt/renderer/lib"_str);
 }

@@ -89,14 +89,20 @@ auto artifact_for(const CompletedBuildProduct&          product,
         }
         expected = rstd::addressof(variant);
     }
-    const BuiltArtifact* result = nullptr;
+    const BuiltArtifact* result                = nullptr;
+    auto                 has_incompatible_link = false;
     for (const auto& artifact : product.artifacts) {
         if (artifact.target != target) continue;
-        if (expected == nullptr && artifact.install_link.is_some()) continue;
-        if (expected != nullptr &&
-            (artifact.install_link.is_none() ||
-             artifact.install_link->identity != expected->policy.identity.as_str()))
+        const auto matches_link =
+            expected == nullptr
+                ? artifact.install_link.is_none() &&
+                      (! require_installable || ! artifact.has_build_runpath)
+                : artifact.install_link.is_some() &&
+                      artifact.install_link->identity == expected->policy.identity.as_str();
+        if (! matches_link) {
+            has_incompatible_link = true;
             continue;
+        }
         if (result != nullptr) {
             return Err(InstallMaterializeError::Message(
                 rstd::format("build returned duplicate artifact for '{}'",
@@ -108,6 +114,11 @@ auto artifact_for(const CompletedBuildProduct&          product,
                                    ? cpp::ArtifactKind::Executable
                                    : cpp::ArtifactKind::SharedLibrary;
     if (result == nullptr || (require_installable && result->kind != expected_kind)) {
+        if (require_installable && has_incompatible_link)
+            return Err(InstallMaterializeError::Message(rstd::format(
+                "build did not return an artifact with the required install link policy for "
+                "'{}'; run 'lito install' without --no-build",
+                lito::package::package_target_id_text(target))));
         return Err(InstallMaterializeError::Message(
             rstd::format("build did not return the installable artifact for '{}'",
                          lito::package::package_target_id_text(target))));
@@ -282,6 +293,7 @@ auto materialize_install_plan(Vec<InstallRecipe>              recipes,
                     .variant_identity = built->install_link->identity.clone(),
                     .link_identity    = built->link_identity.clone(),
                     .runtime_search   = built->install_link->runtime_search.clone(),
+                    .profile_runpath  = as<Clone>(built->install_link->profile_runpath).clone(),
                 });
             }
             rstd_try(append_entry(

@@ -215,6 +215,26 @@ auto configured_build_options(const Option<lito::config::wire::Build>& build)
     return Ok(rstd::move(result));
 }
 
+auto configured_profile_runpaths(Option<lito::config::wire::Profiles> profiles)
+    -> ConfigResult<lito::manifest::ProfileRunpathOverrides> {
+    auto result = lito::manifest::ProfileRunpathOverrides::make();
+    if (profiles.is_none()) return Ok(rstd::move(result));
+    for (auto key : profiles->keys()) {
+        auto name = key->as_str();
+        if (! lito::manifest::valid_build_profile_name(name))
+            return Err(ConfigError::Schema(
+                rstd::format("config.profile.{} must be a valid build profile name", name)));
+        auto profile = profiles->get_mut(name).unwrap();
+        if (profile->runpath.is_none()) continue;
+        auto context = rstd::format("config.profile.{}.runpath", name);
+        auto runpath = lito::manifest::ProfileRunpath::parse(rstd::move(profile->runpath).unwrap(),
+                                                             context.as_str());
+        if (runpath.is_err()) return Err(ConfigError::Schema(rstd::move(runpath).unwrap_err()));
+        result.insert(key->clone(), rstd::move(runpath).unwrap());
+    }
+    return Ok(rstd::move(result));
+}
+
 auto configured_package_features(
     const Option<rstd::collections::BTreeMap<String, lito::config::wire::Package>>& packages)
     -> ConfigResult<Vec<lito::package::PackageFeatureRequest>> {
@@ -934,9 +954,11 @@ auto decode_project_config(PathBuf                       root,
     auto lock        = rstd_try(configured_lock(wire.lock, root.as_path()));
     auto sources =
         rstd_try(configured_sources(document.get("patch"_str), wire.builtin, root.as_path()));
-    auto install          = rstd_try(configured_install(wire.install, root.as_path()));
-    auto doc              = rstd_try(configured_doc(wire.doc, root.as_path()));
-    auto build_options    = rstd_try(configured_build_options(wire.build));
+    auto install       = rstd_try(configured_install(wire.install, root.as_path()));
+    auto doc           = rstd_try(configured_doc(wire.doc, root.as_path()));
+    auto build_options = rstd_try(configured_build_options(wire.build));
+    build_options.profile_runpaths =
+        rstd_try(configured_profile_runpaths(rstd::move(wire.profile)));
     auto package_features = rstd_try(configured_package_features(wire.packages));
     auto build_target     = rstd_try(configured_build_target(wire.build));
     rstd_try(append_environment_build_options(build_options, environment_flags));

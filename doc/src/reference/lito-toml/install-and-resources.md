@@ -42,6 +42,28 @@ filters binary targets only for directly selected packages using this default re
 Every installable package must resolve a package version. A package without an install script must
 also have at least one binary target.
 
+## ELF RUNPATH
+
+The selected build profile can declare the runtime library search paths for installed ELF binaries
+and shared libraries.
+
+```toml
+[profile.release]
+runpath = ["$ORIGIN/../lib"]
+```
+
+Lito passes the paths in order to the linker for a separate install artifact. Absolute paths and
+`$ORIGIN` paths are accepted. The runtime loader expands `$ORIGIN` relative to each installed
+executable or shared library. Use the same profile entry in `.lito/config.toml` to replace the list
+with machine-specific paths. An empty list clears the install RUNPATH.
+
+An explicitly configured list takes precedence over paths derived from the install recipe and the
+ordinary build's linker arguments. With the field omitted, Lito uses the paths derived from the
+recipe when available, followed by the existing linker behavior when the recipe supplies no paths.
+Paths automatically derived for Lito-built shared libraries in the build directory apply to
+ordinary build artifacts. With `--no-build`, installation selects an existing artifact that matches
+the requested install link policy.
+
 ## `install.lua`
 
 An `install.lua` regular non-symlink file at the package root is discovered automatically. It

@@ -1739,12 +1739,15 @@ auto ClangToolchain::link_executable(ref<rstd::path::Path>              output_p
     }
     auto lto_option = cpp::cpp_lto_option(lto);
     if (! lto_option.is_empty()) toolchain::command::push_option(command, lto_option);
-    if (! link_requirements.runtime_search_paths.is_empty()) {
+    if (lito::artifact::product_format(lito::artifact::ProductKind::Executable, target) ==
+            lito::artifact::Format::Elf &&
+        ! link_requirements.runtime_search_paths.is_empty()) {
         toolchain::command::push_option(command, "-Wl,--enable-new-dtags"_str);
         for (const auto& requirement : link_requirements.runtime_search_paths) {
-            auto option = "-Wl,--rpath,"_Str;
-            option.push_str(requirement.path.as_str());
-            command.push(rstd::move(option));
+            toolchain::command::push_option(command, toolchain::clang_options::LINKER_ARGUMENT);
+            toolchain::command::push_option(command, "--rpath"_str);
+            toolchain::command::push_option(command, toolchain::clang_options::LINKER_ARGUMENT);
+            command.push(requirement.path.clone());
         }
     }
     for (const auto& option : linker_options) command.push(option.clone());

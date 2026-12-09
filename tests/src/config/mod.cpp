@@ -202,6 +202,99 @@ features = ["vendored"]
     EXPECT_EQ(invoked->package_features[usize {}].features[usize {}].as_str(), "invocation"_str);
 }
 
+TEST_F(Config, InstallRunpathOverridesUseProfileInheritanceAndConfigPrecedence) {
+    const ProjectFile files[] = {
+        { "lito.toml"_str, R"toml([package]
+name = "fixture-runpath-override"
+version = "0.1.0"
+
+[[bin]]
+name = "fixture-runpath-override"
+link-stdlib = false
+sources = ["main.cpp"]
+
+[profile.release]
+runpath = ["/opt/manifest"]
+
+[profile.ship]
+inherits = "release"
+)toml"_str },
+        { "main.cpp"_str, "int main() { return 0; }\n"_str },
+        { "lito-config.toml"_str, R"toml([profile.release]
+runpath = ["/opt/shared"]
+[profile.debug]
+runpath = ["/opt/debug"]
+[profile.unknown]
+runpath = ["/opt/unknown"]
+)toml"_str },
+        { ".lito/config.toml"_str, "[profile.release]\nrunpath = ['/opt/local']\n"_str },
+    };
+    auto project = materialize("install-runpath-override"_str, files);
+    ASSERT_TRUE(project.is_ok());
+    auto graph = lito::package::resolve_package_graph(project->root.as_path());
+    ASSERT_TRUE(graph.is_ok());
+    auto root = project->root.as_path();
+
+    auto local = lito::config::load_project_config(root);
+    ASSERT_TRUE(local.is_ok());
+    auto options   = local->build_options.clone();
+    auto inherited = lito::manifest::resolve_build_profile(
+        graph->profile, build_profile("ship"_str), options.profile_runpaths);
+    ASSERT_TRUE(inherited.is_ok() && inherited->runpath.is_some());
+    ASSERT_EQ(inherited->runpath->paths().len(), usize(1));
+    EXPECT_EQ(inherited->runpath->paths()[usize {}], "/opt/local"_str);
+
+    auto shared =
+        lito::config::load_project_config(root, lito::config::ConfigLoadMode::LocalDisabled);
+    ASSERT_TRUE(shared.is_ok());
+    auto shared_profile = lito::manifest::resolve_build_profile(
+        graph->profile, build_profile("ship"_str), shared->build_options.profile_runpaths);
+    ASSERT_TRUE(shared_profile.is_ok() && shared_profile->runpath.is_some());
+    ASSERT_EQ(shared_profile->runpath->paths().len(), usize(1));
+    EXPECT_EQ(shared_profile->runpath->paths()[usize {}], "/opt/shared"_str);
+
+    auto debug = lito::manifest::resolve_build_profile(
+        graph->profile, build_profile("debug"_str), shared->build_options.profile_runpaths);
+    ASSERT_TRUE(debug.is_ok() && debug->runpath.is_some());
+    ASSERT_EQ(debug->runpath->paths().len(), usize(1));
+    EXPECT_EQ(debug->runpath->paths()[usize {}], "/opt/debug"_str);
+    EXPECT_TRUE(lito::manifest::resolve_build_profile(graph->profile,
+                                                      build_profile("unknown"_str),
+                                                      shared->build_options.profile_runpaths)
+                    .is_err());
+
+    auto cleared =
+        lito::config::load_project_config(root,
+                                          lito::config::ProjectConfigRequest {
+                                              .overrides = strings("profile.ship.runpath=[]"_str),
+                                          });
+    ASSERT_TRUE(cleared.is_ok());
+    auto cleared_profile = lito::manifest::resolve_build_profile(
+        graph->profile, build_profile("ship"_str), cleared->build_options.profile_runpaths);
+    ASSERT_TRUE(cleared_profile.is_ok() && cleared_profile->runpath.is_some());
+    EXPECT_TRUE(cleared_profile->runpath->paths().is_empty());
+}
+
+TEST_F(Config, InstallRunpathRejectsInvalidEntries) {
+    const ref<str> invalid[] = {
+        "''"_str,
+        "'relative/lib'"_str,
+        "'$ORIGIN_extra'"_str,
+        "'/opt/path:/opt/other'"_str,
+        R"toml("/opt/\u0000lib")toml"_str,
+    };
+    auto index = usize {};
+    for (auto item : invalid) {
+        auto name     = rstd::format("invalid-install-runpath-{}", index++);
+        auto contents = rstd::format("[profile.release]\nrunpath = [{}]\n", item);
+        auto project  = config(name.as_str(), contents.as_str());
+        ASSERT_TRUE(project.is_ok());
+        auto result = lito::config::load_project_config(project->root.as_path());
+        ASSERT_TRUE(result.is_err());
+        EXPECT_TRUE(error_chain_text(result.unwrap_err()).as_str().contains("runpath"_str));
+    }
+}
+
 TEST_F(Config, PersistedPackageFeaturesValidateBeforeWriting) {
     auto project = empty_project("package-features-persisted"_str);
     ASSERT_TRUE(project.is_ok());

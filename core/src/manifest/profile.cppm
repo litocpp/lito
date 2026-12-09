@@ -99,6 +99,34 @@ struct BooleanProfileSetting {
     auto default_value() const noexcept -> bool { return value; }
 };
 
+class ProfileRunpath : public DefaultInClass<ProfileRunpath, Clone> {
+    Vec<String> paths_;
+
+    explicit ProfileRunpath(Vec<String> paths): paths_(rstd::move(paths)) {}
+
+public:
+    static auto parse(Vec<String> paths, ref<str> context) -> Result<ProfileRunpath, String> {
+        for (usize index {}; index < paths.len(); ++index) {
+            auto path = paths[index].as_str();
+            if (! path.starts_with("/"_str) && path != "$ORIGIN"_str &&
+                ! path.starts_with("$ORIGIN/"_str)) {
+                return Err(rstd::format(
+                    "{}[{}] must be an absolute path or start with '$ORIGIN/'", context, index));
+            }
+            if (path.contains(":"_str) || path.contains("\0"_str)) {
+                return Err(rstd::format("{}[{}] must not contain ':' or NUL", context, index));
+            }
+        }
+        return Ok(ProfileRunpath(rstd::move(paths)));
+    }
+
+    auto paths() const noexcept -> const Vec<String>& { return paths_; }
+
+    auto clone() const -> ProfileRunpath { return ProfileRunpath(paths_.clone()); }
+};
+
+using ProfileRunpathOverrides = rstd::collections::BTreeMap<String, ProfileRunpath>;
+
 struct BuildProfileDefinition {
     BuildProfileName                  name;
     Option<BuildProfileName>          inherits;
@@ -109,6 +137,7 @@ struct BuildProfileDefinition {
     Option<DebugInfo>                 debug_info;
     Option<lito::artifact::StripMode> strip;
     Option<Lto>                       lto;
+    Option<ProfileRunpath>            runpath;
 
     auto clone() const -> BuildProfileDefinition {
         auto result = BuildProfileDefinition {
@@ -122,6 +151,7 @@ struct BuildProfileDefinition {
             .lto          = lto,
         };
         if (inherits.is_some()) result.inherits = Some(inherits->clone());
+        if (runpath.is_some()) result.runpath = Some(runpath->clone());
         return result;
     }
 };
@@ -143,6 +173,7 @@ struct ResolvedBuildProfile {
     ProfileSetting<lito::artifact::StripMode> strip;
     ProfileSetting<Lto>                       lto;
     ProfileSetting<bool>                      ndebug;
+    Option<ProfileRunpath>                    runpath;
 };
 
 struct ProjectProfile {
@@ -276,6 +307,14 @@ auto apply_definition(ResolvedBuildProfile profile, const BuildProfileDefinition
         profile.strip = ProfileSetting<lito::artifact::StripMode>::with_value(*value.strip);
     }
     if (value.lto.is_some()) profile.lto = ProfileSetting<Lto>::with_value(*value.lto);
+    if (value.runpath.is_some()) profile.runpath = Some(value.runpath->clone());
+    return profile;
+}
+
+auto apply_runpath_override(ResolvedBuildProfile profile, const ProfileRunpathOverrides& overrides)
+    -> ResolvedBuildProfile {
+    auto configured = overrides.get(profile.name.as_str());
+    if (configured.is_some()) profile.runpath = Some((*configured)->clone());
     return profile;
 }
 
@@ -293,7 +332,10 @@ auto resolve_base_profile(const ProjectProfile& project) -> ResolvedBaseProfile 
     return profile;
 }
 
-auto resolve_profile(const ProjectProfile& project, ref<str> name, Vec<String> path)
+auto resolve_profile(const ProjectProfile&          project,
+                     ref<str>                       name,
+                     Vec<String>                    path,
+                     const ProfileRunpathOverrides& overrides = {})
     -> BuildProfileResult<ResolvedBuildProfile> {
     if (name == "base"_str) {
         return Err(BuildProfileError::Message(
@@ -336,7 +378,7 @@ auto resolve_profile(const ProjectProfile& project, ref<str> name, Vec<String> p
             profile.rtti       = BooleanProfileSetting::delegated_with_fallback(base.rtti);
         }
         if (declared.is_some()) profile = apply_definition(rstd::move(profile), **declared);
-        return Ok(rstd::move(profile));
+        return Ok(apply_runpath_override(rstd::move(profile), overrides));
     }
 
     if (declared.is_none()) {
@@ -353,9 +395,10 @@ auto resolve_profile(const ProjectProfile& project, ref<str> name, Vec<String> p
         return Err(BuildProfileError::Message(
             rstd::format("custom profile '{}' must declare inherits", name)));
     }
-    auto inherited =
-        rstd_try(resolve_profile(project, (**declared).inherits->as_str(), rstd::move(path)));
-    return Ok(apply_definition(rstd::move(inherited), **declared));
+    auto inherited = rstd_try(
+        resolve_profile(project, (**declared).inherits->as_str(), rstd::move(path), overrides));
+    return Ok(
+        apply_runpath_override(apply_definition(rstd::move(inherited), **declared), overrides));
 }
 
 export namespace rstd
@@ -420,14 +463,16 @@ auto validate_build_profiles(const ProjectProfile& project) -> BuildProfileResul
     return Ok(empty {});
 }
 
-auto resolve_build_profile(const ProjectProfile& project, const BuildProfileName& name)
+auto resolve_build_profile(const ProjectProfile&          project,
+                           const BuildProfileName&        name,
+                           const ProfileRunpathOverrides& overrides = {})
     -> BuildProfileResult<ResolvedBuildProfile> {
     if (name.as_str() == "base"_str) {
         return Err(BuildProfileError::Message(
             "profile 'base' is the common profile root and cannot be selected"_Str));
     }
     rstd_try(validate_build_profiles(project));
-    return resolve_profile(project, name.as_str(), Vec<String>::make());
+    return resolve_profile(project, name.as_str(), Vec<String>::make(), overrides);
 }
 
 } // namespace lito::manifest

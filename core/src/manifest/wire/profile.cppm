@@ -18,6 +18,7 @@ struct BuildProfile {
     Option<String>       inherits;
     Option<ProfileValue> optimization, debug, strip, lto;
     Option<bool>         exceptions, rtti, safety;
+    Option<Vec<String>>  runpath;
 };
 struct Profiles {
     Option<BaseProfile>                               base;
@@ -54,6 +55,7 @@ struct Impl<serde::Deserialize, lito::manifest::wire::BuildProfile> {
         auto exceptions   = serde::OptionalField<bool>("exceptions"_str);
         auto rtti         = serde::OptionalField<bool>("rtti"_str);
         auto safety       = serde::OptionalField<bool>("safety"_str);
+        auto runpath      = serde::OptionalField<Vec<String>>("runpath"_str);
         rstd_try(serde::deserialize_record(d,
                                            serde::UnknownFieldPolicy::Reject,
                                            inherits,
@@ -63,7 +65,8 @@ struct Impl<serde::Deserialize, lito::manifest::wire::BuildProfile> {
                                            lto,
                                            exceptions,
                                            rtti,
-                                           safety));
+                                           safety,
+                                           runpath));
         return Ok(BuildProfile { .inherits     = inherits.take(),
                                  .optimization = optimization.take(),
                                  .debug        = debug.take(),
@@ -71,7 +74,8 @@ struct Impl<serde::Deserialize, lito::manifest::wire::BuildProfile> {
                                  .lto          = lto.take(),
                                  .exceptions   = exceptions.take(),
                                  .rtti         = rtti.take(),
-                                 .safety       = safety.take() });
+                                 .safety       = safety.take(),
+                                 .runpath      = runpath.take() });
     }
 };
 template<>

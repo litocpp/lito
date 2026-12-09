@@ -70,10 +70,14 @@ because the final linker must resolve archive members.
 Raw `-pthread` is not accepted as a substitute for `threads`.
 
 Lito normalizes supported linker runtime-search forms, including common `-Wl,-rpath,...`,
-`-Wl,--rpath=...`, and `-Xlinker` forms, into typed requirements. It emits ELF `RUNPATH` with new
-dynamic tags. `--disable-new-dtags` is rejected because it requests legacy `DT_RPATH`. Install
-recipes may replace these paths only in a distinct install-specific binary variant; see
-[Install and resources](install-and-resources.md).
+`-Wl,--as-needed,-rpath,...`, `-Wl,--rpath=...`, and `-Xlinker` forms, into typed requirements
+for ELF output. In ordinary builds, Lito derives `$ORIGIN` paths from the locations of shared
+libraries it builds and links into the current target. These paths precede the other runtime
+search requirements, with the first occurrence of each path retained.
+
+Lito emits ELF `RUNPATH` with new dynamic tags. `--disable-new-dtags` requests legacy
+`DT_RPATH` and is rejected for ELF links. Installation selects its runtime search paths using the
+profile and recipe. See [Install and resources](install-and-resources.md).
 
 Project-wide compiler and linker arguments belong to config `[build]`, where C, C++, and link
 inputs are separate. They do not turn package-private `options` into public usage requirements.

@@ -48,9 +48,10 @@ class InstallEntryTransform {
 };
 
 struct InstallLinkProduction {
-    String                     variant_identity;
-    String                     link_identity;
-    lito::artifact::ElfRunpath runtime_search;
+    String                                 variant_identity;
+    String                                 link_identity;
+    lito::artifact::ElfRunpath             runtime_search;
+    Option<lito::manifest::ProfileRunpath> profile_runpath;
 };
 
 struct InstallEntry {
