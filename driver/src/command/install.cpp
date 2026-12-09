@@ -276,7 +276,7 @@ auto install(InstallRequest request) -> InstallResult<InstallSummary> {
         auto requirements = rstd_try(
             resolve_install_requirements(selection, recipes, effective_target, request.build));
         rstd_try(resolve_install_artifact_link_variants(requirements, product.external_assets));
-        rstd_try(relink_install_artifacts(
+        rstd_try(prepare_completed_install_artifacts(
             product, recipes, requirements, *output_lock, *environment, request.build.observer));
         auto plan = rstd_try(materialize_install_plan(rstd::move(recipes),
                                                       requirements,

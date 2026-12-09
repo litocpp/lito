@@ -460,7 +460,7 @@ version = "1.0.0"
 standard = "c99"
 
 [profile.release]
-runpath = ["$ORIGIN/../lib", "/opt/fixture/lib"]
+runpath = ["$ORIGIN/../lib", "/opt/fixture/installation/runtime/private/lib"]
 
 [lib]
 name = "fixture-install-runpath"
@@ -495,7 +495,8 @@ int main(void) { return fixture_install_runpath(); }
                              build_profile("release"_str));
     };
     struct InstallEvents {
-        Vec<String> reasons;
+        Vec<String> relink_reasons;
+        Vec<String> runpath_reasons;
         bool        compiled {};
     };
     auto       events = InstallEvents {};
@@ -524,7 +525,9 @@ int main(void) { return fixture_install_runpath(); }
                 [](void* context, const lito::BuildEvent& event) noexcept {
                     auto& captured = *static_cast<InstallEvents*>(context);
                     if (event.kind == lito::BuildEventKind::Relink)
-                        captured.reasons.push(String::make(event.detail));
+                        captured.relink_reasons.push(String::make(event.detail));
+                    if (event.kind == lito::BuildEventKind::Runpath)
+                        captured.runpath_reasons.push(String::make(event.detail));
                     if (event.kind == lito::BuildEventKind::Compile) captured.compiled = true;
                 },
         });
@@ -553,8 +556,12 @@ int main(void) { return fixture_install_runpath(); }
         return;
     }
     ASSERT_TRUE(relinked->build.is_Reused());
-    ASSERT_EQ(events.reasons.len(), usize(2));
-    EXPECT_TRUE(events.reasons[usize {}].as_str().contains("install profile"_str));
+    ASSERT_EQ(events.relink_reasons.len(), usize(2));
+    EXPECT_TRUE(events.runpath_reasons.is_empty());
+    for (const auto& reason : events.relink_reasons) {
+        EXPECT_TRUE(reason.as_str().contains("install profile"_str));
+        EXPECT_TRUE(reason.as_str().contains("RUNPATH edit skipped"_str));
+    }
     EXPECT_FALSE(events.compiled);
     for (const auto& artifact : ordinary->product.artifacts)
         EXPECT_TRUE(lito::validate_completed_build_product_file(
@@ -568,11 +575,12 @@ int main(void) { return fixture_install_runpath(); }
         return;
     }
     ASSERT_TRUE(installed->build.is_Built());
-    events.reasons.clear();
+    events.relink_reasons.clear();
     auto reused = install_into(lito::InstallBuildMode::ReuseCompleted, "runpath-reused"_str);
     ASSERT_TRUE(reused.is_ok());
     ASSERT_TRUE(reused->build.is_Reused());
-    EXPECT_TRUE(events.reasons.is_empty());
+    EXPECT_TRUE(events.relink_reasons.is_empty());
+    EXPECT_TRUE(events.runpath_reasons.is_empty());
     ASSERT_EQ(reused->build.as_Reused().product.artifacts.len(), usize(2));
     for (const auto& artifact : reused->build.as_Reused().product.artifacts) {
         ASSERT_TRUE(artifact.install_link.is_some());
@@ -580,7 +588,7 @@ int main(void) { return fixture_install_runpath(); }
         const auto& paths = artifact.install_link->profile_runpath->paths();
         ASSERT_EQ(paths.len(), usize(2));
         EXPECT_EQ(paths[usize {}].as_str(), "$ORIGIN/../lib"_str);
-        EXPECT_EQ(paths[usize(1)].as_str(), "/opt/fixture/lib"_str);
+        EXPECT_EQ(paths[usize(1)].as_str(), "/opt/fixture/installation/runtime/private/lib"_str);
     }
 
     ASSERT_TRUE(lito::config::set_persisted_config(
@@ -592,16 +600,63 @@ int main(void) { return fixture_install_runpath(); }
     ASSERT_TRUE(cleared_reuse.is_ok());
     ASSERT_TRUE(cleared_reuse->build.is_Reused());
     EXPECT_FALSE(events.compiled);
-    EXPECT_EQ(events.reasons.len(), usize(2));
+    EXPECT_EQ(events.relink_reasons.len(), usize(2));
+    EXPECT_TRUE(events.runpath_reasons.is_empty());
     ASSERT_EQ(cleared_reuse->build.as_Reused().product.artifacts.len(), usize(2));
     for (const auto& artifact : cleared_reuse->build.as_Reused().product.artifacts) {
         ASSERT_TRUE(artifact.install_link.is_some());
         ASSERT_TRUE(artifact.install_link->profile_runpath.is_some());
         EXPECT_TRUE(artifact.install_link->profile_runpath->paths().is_empty());
     }
-    const auto& recorded = reused->build.as_Reused().product.artifacts[usize {}].elf_link;
-    ASSERT_TRUE(recorded.is_some() && ! recorded->inputs.is_empty());
-    ASSERT_TRUE(rstd::fs::remove_file(recorded->inputs[usize {}].as_path()).is_ok());
+    auto rebuilt = lito::build(make_request());
+    ASSERT_TRUE(rebuilt.is_ok());
+    const lito::BuiltArtifact* executable = nullptr;
+    for (const auto& artifact : rebuilt->product.artifacts) {
+        if (artifact.target.kind == lito::package::PackageTargetKind::Binary)
+            executable = rstd::addressof(artifact);
+    }
+    ASSERT_TRUE(executable != nullptr);
+    ASSERT_TRUE(executable->elf_link.is_some());
+    const auto& recorded = *executable->elf_link;
+    ASSERT_TRUE(! recorded.inputs.is_empty());
+    auto original = rstd::fs::read(executable->primary.path.as_path());
+    ASSERT_TRUE(original.is_ok());
+    ASSERT_TRUE(rstd::fs::remove_file(recorded.inputs[usize {}].as_path()).is_ok());
+
+#if (defined(__x86_64__) || defined(__aarch64__)) && defined(__LP64__) && \
+    __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    ASSERT_TRUE(lito::config::set_persisted_config(
+                    fixture.as_path(), "profile.release.runpath"_str, R"(["$ORIGIN/../lib"])"_str)
+                    .is_ok());
+    events.relink_reasons.clear();
+    auto edited = install_into(lito::InstallBuildMode::ReuseCompleted, "runpath-edited"_str);
+    if (edited.is_err()) {
+        rstd::io::eprintln("{}", error_chain_text(edited.unwrap_err()));
+        FAIL();
+        return;
+    }
+    ASSERT_TRUE(edited->build.is_Reused());
+    ASSERT_EQ(events.runpath_reasons.len(), usize(1));
+    EXPECT_TRUE(events.runpath_reasons[usize {}].as_str().contains("install profile"_str));
+    EXPECT_EQ(events.relink_reasons.len(), usize(1));
+    EXPECT_FALSE(events.compiled);
+    auto updated = install_root("runpath-edited"_str).join(PathBuf::from("bin/tool"_str).as_path());
+    auto contents = rstd::fs::read(updated.as_path());
+    ASSERT_TRUE(contents.is_ok());
+    EXPECT_EQ(contents->len(), original->len());
+    EXPECT_NE(contents->as_slice(), original->as_slice());
+    EXPECT_EQ(rstd::fs::read(executable->primary.path.as_path()).unwrap().as_slice(),
+              original->as_slice());
+    auto status = rstd::process::Command::make(updated.as_path().as_os_str())
+                      .env_remove("LD_LIBRARY_PATH"_str)
+                      .status();
+    ASSERT_TRUE(status.is_ok());
+    EXPECT_TRUE(status->success());
+
+    ASSERT_TRUE(lito::config::set_persisted_config(
+                    fixture.as_path(), "profile.release.runpath"_str, "[]"_str)
+                    .is_ok());
+#endif
     auto missing =
         install_into(lito::InstallBuildMode::ReuseCompleted, "runpath-missing-input"_str);
     ASSERT_TRUE(missing.is_err());

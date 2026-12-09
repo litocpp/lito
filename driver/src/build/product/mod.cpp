@@ -1613,12 +1613,12 @@ auto validate_completed_build_product_file(const CompletedBuildProduct& product,
     return validate_product_file_stamp(product.install_files, path, context);
 }
 
-auto record_relinked_build_product_file(CompletedBuildProduct& product,
-                                        ref<rstd::path::Path> output) -> BuildProductResult<empty> {
+auto record_install_variant_file(CompletedBuildProduct& product, ref<rstd::path::Path> output)
+    -> BuildProductResult<empty> {
     return append_file_stamp(product,
                              product.install_files,
                              output,
-                             "relinked install artifact"_str,
+                             "ELF install variant"_str,
                              BuildProductFileOwner::Build);
 }
 

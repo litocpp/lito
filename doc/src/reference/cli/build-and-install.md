@@ -120,7 +120,8 @@ Additional options:
 - `--root DIRECTORY` selects the Lito-managed install root;
 - `--prefix DIRECTORY` writes an untracked prefix tree;
 - `--no-build` installs artifacts from a completed build. When the ELF runtime search paths differ
-  from the install policy, it relinks with the recorded build inputs;
+  from the install policy, it updates RUNPATH on an install copy when safe or relinks with the
+  recorded build inputs;
 - `--force` replaces conflicting files where supported.
 
 `--root` and `--prefix` conflict. Project config `[install].root` can provide the managed default.

@@ -138,12 +138,56 @@ auto artifact_for(const CompletedBuildProduct&          product,
     return Ok(result);
 }
 
-auto relink_install_artifact(CompletedBuildProduct&                          product,
-                             BuiltArtifact&                                  artifact,
-                             const RequestedArtifactLinkVariant*             requested,
-                             const BuildOutputLock&                          output_lock,
-                             const lito::system::ResolvedProcessEnvironment& environment,
-                             const Option<BuildEventSink>& observer) -> InstallResult<empty> {
+auto runpath_text(const Vec<String>& paths) -> String {
+    auto text = String::make();
+    for (auto index = usize {}; index < paths.len(); ++index) {
+        if (index != usize {}) text.push_str(":"_str);
+        text.push_str(paths[index].as_str());
+    }
+    return text;
+}
+
+auto edit_install_runpath(ref<rstd::path::Path> source,
+                          ref<rstd::path::Path> output,
+                          const Vec<String>&    recorded,
+                          const Vec<String>&    paths) -> InstallResult<Option<ref<str>>> {
+    if (paths.is_empty()) return Ok(Some("install policy removes DT_RUNPATH"_str));
+    if (recorded.is_empty()) return Ok(Some("build artifact has no recorded DT_RUNPATH"_str));
+
+    auto bytes = rstd::fs::read(source);
+    if (bytes.is_err())
+        return Err(InstallError::Message(rstd::format(
+            "cannot read ELF artifact '{}': {}", source, rstd::move(bytes).unwrap_err())));
+
+    auto expected = runpath_text(recorded);
+    auto desired  = runpath_text(paths);
+    auto declined = lito::artifact::replace_elf_runpath(
+        bytes->as_mut_slice().as_mut_ref(), expected.as_str(), desired.as_str());
+    if (declined.is_some()) return Ok(declined);
+
+    auto metadata = rstd::fs::metadata(source);
+    if (metadata.is_err())
+        return Err(InstallError::Message(rstd::format(
+            "cannot read ELF artifact permissions '{}': {}", source, metadata.unwrap_err())));
+    auto written = rstd::fs::write(output, bytes->as_slice());
+    if (written.is_err())
+        return Err(InstallError::Message(rstd::format(
+            "cannot write ELF install variant '{}': {}", output, written.unwrap_err())));
+    auto permissions = rstd::fs::set_permissions(output, metadata->permissions());
+    if (permissions.is_err())
+        return Err(InstallError::Message(
+            rstd::format("cannot set ELF install variant permissions '{}': {}",
+                         output,
+                         permissions.unwrap_err())));
+    return Ok(None());
+}
+
+auto prepare_install_artifact(CompletedBuildProduct&                          product,
+                              BuiltArtifact&                                  artifact,
+                              const RequestedArtifactLinkVariant*             requested,
+                              const BuildOutputLock&                          output_lock,
+                              const lito::system::ResolvedProcessEnvironment& environment,
+                              const Option<BuildEventSink>& observer) -> InstallResult<empty> {
     auto target = lito::package::package_target_id_text(artifact.target);
     if (artifact.format != lito::artifact::Format::Elf || artifact.elf_link.is_none()) {
         return Err(InstallError::Message(rstd::format(
@@ -169,14 +213,13 @@ auto relink_install_artifact(CompletedBuildProduct&                          pro
     }
 
     if (paths != recorded.runpath) {
-        rstd_try(validate_recorded_elf_link_inputs(product, recorded));
         auto name     = artifact.primary.path.as_path().file_name();
         auto filename = name.is_some() ? name->to_str() : Option<ref<str>> {};
         if (filename.is_none())
             return Err(InstallError::Message("recorded ELF artifact has no UTF-8 filename"_Str));
 
         auto identity = rstd::format(
-            "lito-install-relink-v1\n{}\n{}\n", product.generation.as_str(), target.as_str());
+            "lito-install-runpath-v1\n{}\n{}\n", product.generation.as_str(), target.as_str());
         if (requested != nullptr) identity.push_str(requested->policy.identity.as_str());
         for (const auto& path : paths)
             identity.push_str(rstd::format("{}:{}\n", path.len(), path.as_str()).as_str());
@@ -198,26 +241,37 @@ auto relink_install_artifact(CompletedBuildProduct&                          pro
                 rstd::format("cannot create install link temporary directory: {}",
                              rstd::move(scratch).unwrap_err())));
         auto output = PathBuf::from(scratch->path()).join(PathBuf::from(*filename).as_path());
-        if (observer.is_some() && observer->notify != nullptr) {
+        auto notify = [&](BuildEventKind kind, ref<str> detail) {
+            if (observer.is_none() || observer->notify == nullptr) return;
             observer->notify(observer->context,
                              BuildEvent {
-                                 .kind   = BuildEventKind::Relink,
+                                 .kind   = kind,
                                  .target = target.as_str(),
                                  .path   = destination->as_path(),
-                                 .detail = reason,
+                                 .detail = detail,
                              });
-        }
-        auto linked = execute_clang_link(recorded.invocation, output.as_path(), paths, environment);
-        if (linked.is_err())
-            return Err(
-                InstallError::Build(rstd::into<BuildError>(rstd::move(linked).unwrap_err())));
-        if (recorded.stripper.is_some()) {
-            auto stripper = LlvmStrip(recorded.stripper->clone(), environment);
-            auto stripped = stripper.strip_in_place(
-                output.as_path(), recorded.strip, recorded.invocation.working_directory.as_path());
-            if (stripped.is_err())
+        };
+        auto declined = rstd_try(edit_install_runpath(
+            artifact.primary.path.as_path(), output.as_path(), recorded.runpath, paths));
+        if (declined.is_some()) {
+            auto detail = rstd::format("{}. RUNPATH edit skipped ({})", reason, *declined);
+            notify(BuildEventKind::Relink, detail.as_str());
+            rstd_try(validate_recorded_elf_link_inputs(product, recorded));
+            auto linked =
+                execute_clang_link(recorded.invocation, output.as_path(), paths, environment);
+            if (linked.is_err())
                 return Err(
-                    InstallError::Build(rstd::into<BuildError>(rstd::move(stripped).unwrap_err())));
+                    InstallError::Build(rstd::into<BuildError>(rstd::move(linked).unwrap_err())));
+            if (recorded.stripper.is_some()) {
+                auto stripper = LlvmStrip(recorded.stripper->clone(), environment);
+                auto stripped =
+                    stripper.strip_in_place(output.as_path(),
+                                            recorded.strip,
+                                            recorded.invocation.working_directory.as_path());
+                if (stripped.is_err())
+                    return Err(InstallError::Build(
+                        rstd::into<BuildError>(rstd::move(stripped).unwrap_err())));
+            }
         }
         auto parent = rstd::fs::create_dir_all(*destination->as_path().parent());
         if (parent.is_err())
@@ -226,9 +280,10 @@ auto relink_install_artifact(CompletedBuildProduct&                          pro
                              rstd::move(parent).unwrap_err())));
         auto renamed = rstd::fs::rename(output.as_path(), destination->as_path());
         if (renamed.is_err())
-            return Err(InstallError::Message(rstd::format(
-                "cannot publish relinked install artifact: {}", rstd::move(renamed).unwrap_err())));
-        rstd_try(record_relinked_build_product_file(product, destination->as_path()));
+            return Err(InstallError::Message(rstd::format("cannot publish ELF install variant: {}",
+                                                          rstd::move(renamed).unwrap_err())));
+        rstd_try(record_install_variant_file(product, destination->as_path()));
+        if (declined.is_none()) notify(BuildEventKind::Runpath, reason);
         artifact.primary.path = rstd::move(destination).unwrap();
         artifact.link_identity.push_str(identity.as_str());
     }
@@ -347,12 +402,13 @@ auto render_pkg_config(const ResolvedInstallPkgConfigFile& file, ref<str> versio
 export namespace lito
 {
 
-auto relink_install_artifacts(CompletedBuildProduct&                          product,
-                              const Vec<InstallRecipe>&                       recipes,
-                              const InstallBuildRequirements&                 requirements,
-                              const BuildOutputLock&                          output_lock,
-                              const lito::system::ResolvedProcessEnvironment& environment,
-                              const Option<BuildEventSink>& observer) -> InstallResult<empty> {
+auto prepare_completed_install_artifacts(
+    CompletedBuildProduct&                          product,
+    const Vec<InstallRecipe>&                       recipes,
+    const InstallBuildRequirements&                 requirements,
+    const BuildOutputLock&                          output_lock,
+    const lito::system::ResolvedProcessEnvironment& environment,
+    const Option<BuildEventSink>&                   observer) -> InstallResult<empty> {
     for (const auto& recipe : recipes) {
         for (const auto& entry : recipe.artifacts) {
             if (artifact_for(product, requirements, entry.target).is_ok()) continue;
@@ -363,7 +419,7 @@ auto relink_install_artifacts(CompletedBuildProduct&                          pr
                 product, original->primary.path.as_path(), "completed build artifact"_str));
             for (auto& artifact : product.artifacts) {
                 if (rstd::addressof(artifact) != original) continue;
-                rstd_try(relink_install_artifact(
+                rstd_try(prepare_install_artifact(
                     product, artifact, requested, output_lock, environment, observer));
                 break;
             }

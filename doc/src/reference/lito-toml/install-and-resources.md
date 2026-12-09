@@ -62,9 +62,10 @@ ordinary build's linker arguments. With the field omitted, Lito uses the paths d
 recipe when available, followed by the existing linker behavior when the recipe supplies no paths.
 Paths automatically derived for Lito-built shared libraries in the build directory apply to
 ordinary build artifacts. With `--no-build`, installation reuses artifacts that already match the
-requested install link policy. If an ELF artifact needs a different RUNPATH, Lito prints the reason
-and relinks an install variant with the command and inputs recorded by `lito build`. The recorded
-link tools and inputs must still be available. Compilation and archiving are skipped.
+requested install link policy. If an ELF artifact needs a different RUNPATH, Lito tries to replace
+the existing value in an install copy. Lito prints `[runpath]` when it can safely rewrite that copy
+and `[relink]` when it needs the recorded linker and inputs. Adding or removing a RUNPATH entry,
+or replacing it with a longer value, requires relinking. Compilation and archiving are skipped.
 
 ## `install.lua`
 

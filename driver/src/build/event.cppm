@@ -31,6 +31,7 @@ enum class BuildEventKind
     Archive,
     ArchiveReuse,
     Link,
+    Runpath,
     Relink,
     Strip,
     ArtifactProcess,
@@ -111,6 +112,7 @@ struct Impl<fmt::Display, lito::BuildEventKind> : ImplBase<lito::BuildEventKind>
         case lito::BuildEventKind::Archive: name = "archive"_str; break;
         case lito::BuildEventKind::ArchiveReuse: name = "archive-reuse"_str; break;
         case lito::BuildEventKind::Link: name = "link"_str; break;
+        case lito::BuildEventKind::Runpath: name = "runpath"_str; break;
         case lito::BuildEventKind::Relink: name = "relink"_str; break;
         case lito::BuildEventKind::Strip: name = "strip"_str; break;
         case lito::BuildEventKind::ArtifactProcess: name = "artifact-process"_str; break;

@@ -18,6 +18,7 @@ target_sources(
          CXX_MODULES
          FILES
          src/artifact.cppm
+         src/artifact/elf_runpath.cppm
          src/hash/mod.cppm
          src/config/error.cppm
          src/config/mod.cppm

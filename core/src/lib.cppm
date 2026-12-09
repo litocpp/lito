@@ -5,6 +5,7 @@ import rstd;
 export import lito.system;
 export import licrypto;
 export import :artifact;
+export import :artifact.elf_runpath;
 export import :hash;
 export import :flatpak;
 export import :config;

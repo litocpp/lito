@@ -68,8 +68,8 @@ auto begin_build_product_publication(ref<rstd::path::Path>                   pro
 auto finalize_completed_build_product(CompletedBuildProduct product)
     -> BuildProductResult<CompletedBuildProduct>;
 
-auto record_relinked_build_product_file(CompletedBuildProduct& product,
-                                        ref<rstd::path::Path>  output) -> BuildProductResult<empty>;
+auto record_install_variant_file(CompletedBuildProduct& product, ref<rstd::path::Path> output)
+    -> BuildProductResult<empty>;
 
 auto validate_recorded_elf_link_inputs(const CompletedBuildProduct& product,
                                        const RecordedElfLink& link) -> BuildProductResult<empty>;
