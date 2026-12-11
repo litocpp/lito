@@ -1,3 +1,12 @@
+<release version="0.8.16" date="2026-12-11">
+  <description>
+    <ul>
+      <li>Set ELF RUNPATH for shared libraries loaded from the build directory.</li>
+      <li>Rewrite ELF RUNPATH in an install copy when the new value fits.</li>
+      <li>Relink install artifacts from recorded build inputs when a RUNPATH edit requires it.</li>
+    </ul>
+  </description>
+</release>
 <release version="0.8.15" date="2026-12-09">
   <description>
     <ul>

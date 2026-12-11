@@ -2,8 +2,8 @@
   "rstd": {
     "owner": "litocpp",
     "repo": "rstd",
-    "rev": "1cc9aeb910a391bc5a3fa02f8562ceb6c5ea380a",
-    "narHash": "sha256-5PekerfPm232msAYgyd79SVRLiEHB3O0vTYZGI4m06Q="
+    "rev": "f719d844b2de960ef51011e52e0c03e14c49f634",
+    "narHash": "sha256-fqJf+j511mE7njW2H0jNxDZIAa4tce7bF7wWJvU8sYI="
   },
   "ligraph": {
     "owner": "litocpp",
@@ -14,14 +14,14 @@
   "luato": {
     "owner": "litocpp",
     "repo": "luato",
-    "rev": "2abc89f1ecebd8083d47292146fc74f44afae694",
-    "narHash": "sha256-3HVCP4ooAidCojx8y3767NPWOPgmbzd8ZdNOEMXLFD0="
+    "rev": "54e82be9a191dda866eeb6809b5081ca3af67c89",
+    "narHash": "sha256-ZCJSA9Udztauz76WE5Rw1dsYjtrfY5dNqROjuD4zR7o="
   },
   "licrypto": {
     "owner": "litocpp",
     "repo": "licrypto",
-    "rev": "96aafb32b2cb49f5889403e6272e5b0062926b17",
-    "narHash": "sha256-N//Q1+kgUVYp30FoH+StnOBs1tsr1EvDh5rWZ8Yp8Xg="
+    "rev": "fbbb8017aa3d780bd614e2d334f8d1c952681123",
+    "narHash": "sha256-Iz9WRNYgJMfOFaKesvMqSFEZY0Xop1rGbNYuLiJt0yo="
   },
   "liresto": {
     "owner": "litocpp",

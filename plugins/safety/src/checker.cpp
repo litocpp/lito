@@ -84,7 +84,7 @@ class Checker : public clang::RecursiveASTVisitor<Checker> {
     std::unordered_map<const clang::FunctionDecl*, bool> contracts_;
     std::unordered_set<std::uint64_t>                    reported_;
     std::unordered_set<const clang::CXXCtorInitializer*> initializers_;
-    std::vector<const clang::CallExpr*>                   scope_markers_;
+    std::vector<const clang::CallExpr*>                  scope_markers_;
     struct FunctionCheck {
         const clang::FunctionDecl* function;
         bool                       creates_borrow;
