@@ -457,48 +457,42 @@ class PackageGraphResolver {
         return Ok(rstd::move(completed));
     }
 
-    auto discover_dependencies(ref<str> key, const lito::manifest::PackageManifest& package)
+    auto queue_dependency(const lito::manifest::PackageManifest&        package,
+                          const auto&                                   dependency,
+                          Vec<lito::source::PackageSourceFetchRequest>& requests)
         -> PackageResult<empty> {
-        if (discovered_.contains_key(key)) return Ok(empty {});
-        discovered_.insert(String::make(key), empty {});
-        auto       requests = Vec<lito::source::PackageSourceFetchRequest>::make();
-        auto       names    = Vec<String>::make();
-        const auto append   = [&](const auto& dependency) -> PackageResult<empty> {
-            auto effective =
-                rstd_try(effective_source(dependency.source.resolution, dependency.name.as_str()));
-            if (effective.is_Registry()) {
-                const auto& source = effective.as_Registry();
-                registry_requirements_.push(lito::registry::RegistryGraphRequirement {
-                    .registry    = source.registry.is_some() ? Some(source.registry->clone())
-                                                             : Option<String> {},
-                    .package     = source.package.clone(),
-                    .requirement = source.requirement.clone(),
-                    .source      = rstd::format("package '{}' dependency '{}'",
-                                                package.name.as_str(),
-                                                dependency.name.as_str()),
-                });
-                return Ok(empty {});
-            }
-            auto declaring_root = package.root.clone();
-            if (dependency.declaration_root.is_some()) {
-                declaring_root = dependency.declaration_root->clone();
-            }
-            names.push(dependency.name.clone());
-            requests.push(lito::source::PackageSourceFetchRequest {
-                .owner          = package.name.clone(),
-                .name           = dependency.name.clone(),
-                .source         = rstd::move(effective),
-                .declaring_root = rstd::move(declaring_root),
+        auto effective =
+            rstd_try(effective_source(dependency.source.resolution, dependency.name.as_str()));
+        if (effective.is_Registry()) {
+            const auto& source = effective.as_Registry();
+            registry_requirements_.push(lito::registry::RegistryGraphRequirement {
+                .registry    = source.registry.clone(),
+                .package     = source.package.clone(),
+                .requirement = source.requirement.clone(),
+                .source      = rstd::format("package '{}' dependency '{}'",
+                                            package.name.as_str(),
+                                            dependency.name.as_str()),
             });
             return Ok(empty {});
-        };
-        for (const auto& dependency : package.dependencies) rstd_try(append(dependency));
-        if (development_packages_.contains_key(key)) {
-            for (const auto& dependency : package.dev_dependencies) rstd_try(append(dependency));
         }
-        for (const auto& dependency : package.runtime_dependencies) rstd_try(append(dependency));
-        auto pmacro_support = rstd_try(pmacro_support_dependency(package));
-        if (pmacro_support.is_some()) rstd_try(append(*pmacro_support));
+        requests.push(lito::source::PackageSourceFetchRequest {
+            .owner          = package.name.clone(),
+            .name           = dependency.name.clone(),
+            .source         = rstd::move(effective),
+            .declaring_root = dependency.declaration_root.is_some()
+                                  ? dependency.declaration_root->clone()
+                                  : package.root.clone(),
+        });
+        return Ok(empty {});
+    }
+
+    auto discover_dependency_sources(Vec<lito::source::PackageSourceFetchRequest> requests)
+        -> PackageResult<empty> {
+        auto names    = requests.iter()
+                            .map([](auto request) {
+                             return request->name.clone();
+                            })
+                            .collect<Vec<String>>();
         auto acquired = rstd_try(acquire_frontier(rstd::move(requests)));
         for (usize index {}; index < acquired.len(); ++index) {
             auto source    = *acquired[index].source;
@@ -513,6 +507,25 @@ class PackageGraphResolver {
             rstd_try(discover_dependencies(child_key.as_str(), **child));
         }
         return Ok(empty {});
+    }
+
+    auto discover_dependencies(ref<str> key, const lito::manifest::PackageManifest& package)
+        -> PackageResult<empty> {
+        if (discovered_.contains_key(key)) return Ok(empty {});
+        discovered_.insert(String::make(key), empty {});
+        auto requests = Vec<lito::source::PackageSourceFetchRequest>::make();
+        for (const auto& dependency : package.dependencies)
+            rstd_try(queue_dependency(package, dependency, requests));
+        if (development_packages_.contains_key(key)) {
+            for (const auto& dependency : package.dev_dependencies)
+                rstd_try(queue_dependency(package, dependency, requests));
+        }
+        for (const auto& dependency : package.runtime_dependencies)
+            rstd_try(queue_dependency(package, dependency, requests));
+        auto pmacro_support = rstd_try(pmacro_support_dependency(package));
+        if (pmacro_support.is_some())
+            rstd_try(queue_dependency(package, *pmacro_support, requests));
+        return discover_dependency_sources(rstd::move(requests));
     }
 
     auto discover_source(usize source) -> PackageResult<empty> {
@@ -531,6 +544,34 @@ class PackageGraphResolver {
         return Ok(empty {});
     }
 
+    auto resolve_registry_sources()
+        -> PackageResult<Vec<lito::registry::ResolvedRegistryGraphSource>> {
+        if (registry_.resolve == nullptr) {
+            return Err(PackageError::Message(
+                "Registry dependencies require configured Registry resolution"_Str));
+        }
+        auto resolved = registry_.resolve(registry_.context, registry_requirements_.as_slice());
+        if (resolved.is_err()) {
+            return Err(PackageError::Message(rstd::move(resolved).unwrap_err().message));
+        }
+        return Ok(rstd::move(resolved).unwrap());
+    }
+
+    auto discover_registry_builtins(slice<lito::registry::ResolvedRegistryGraphSource> selected)
+        -> PackageResult<empty> {
+        auto requests = Vec<lito::source::PackageSourceFetchRequest>::make();
+        for (const auto& source : selected) {
+            auto package = source.catalog.package(source.package.name.as_str());
+            if (package.is_none()) continue;
+            // The Registry index has declared edges, but not the selected package's target kind.
+            auto support = rstd_try(pmacro_support_dependency(**package));
+            if (support.is_some() && ! builtin_packages_.contains_key(support->name.as_str())) {
+                rstd_try(queue_dependency(**package, *support, requests));
+            }
+        }
+        return discover_dependency_sources(rstd::move(requests));
+    }
+
     auto prepare_registry_impl(const AcquiredProjectSources& roots) -> PackageResult<empty> {
         const auto enable_development = [&](usize source) {
             for (const auto& name : package_names(source)) {
@@ -545,15 +586,13 @@ class PackageGraphResolver {
         rstd_try(discover_source(roots.primary));
         if (roots.tests.is_some()) rstd_try(discover_source(*roots.tests));
         if (registry_requirements_.is_empty()) return Ok(empty {});
-        if (registry_.resolve == nullptr) {
-            return Err(PackageError::Message(
-                "Registry dependencies require configured Registry resolution"_Str));
+        auto       resolved          = rstd_try(resolve_registry_sources());
+        const auto requirement_count = registry_requirements_.len();
+        rstd_try(discover_registry_builtins(resolved.as_slice()));
+        if (registry_requirements_.len() != requirement_count) {
+            resolved = rstd_try(resolve_registry_sources());
         }
-        auto resolved = registry_.resolve(registry_.context, registry_requirements_.as_slice());
-        if (resolved.is_err()) {
-            return Err(PackageError::Message(rstd::move(resolved).unwrap_err().message));
-        }
-        for (auto& selected : rstd::move(resolved).unwrap()) {
+        for (auto& selected : resolved) {
             auto name = String::make(selected.package.name.as_str());
             if (registry_sources_.contains_key(name.as_str())) {
                 return Err(PackageError::Message(
