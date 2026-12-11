@@ -131,6 +131,8 @@ auto normalize_arguments(ArgumentSequence       input,
 auto append_system_library(Requirements& output, ref<str> name, ref<str> source) -> void;
 auto append_requirements(Requirements& output, const Requirements& input) -> void;
 auto append_runtime_search(Requirements& output, ref<str> path, ref<str> source) -> void;
+auto mach_o_loader_relative_paths() -> array<ref<str>, 2>;
+auto append_mach_o_loader_paths(Requirements& output) -> void;
 auto origin_relative_runtime_search_path(const lito::artifact::OriginRelativeRuntimePath& path)
     -> String;
 auto replace_runtime_search_paths(Requirements& output, const Vec<String>& paths, ref<str> source)
@@ -206,13 +208,28 @@ auto append_runtime_search(Requirements& output, ref<str> path, ref<str> source)
     });
 }
 
+auto mach_o_loader_relative_paths() -> array<ref<str>, 2> {
+    return array<ref<str>, 2> { "."_str, "../lib"_str };
+}
+
+auto append_mach_o_loader_paths(Requirements& output) -> void {
+    for (auto relative : mach_o_loader_relative_paths()) {
+        auto path = "@loader_path"_Str;
+        if (relative != "."_str) {
+            path.push_ascii('/');
+            path.push_str(relative);
+        }
+        append_runtime_search(output, path.as_str(), "Lito shared library"_str);
+    }
+}
+
 auto joined_runtime_search_value(ref<str> token) -> Option<ref<str>> {
     auto value = token.strip_prefix("--rpath="_str);
     return value.is_some() ? value : token.strip_prefix("-rpath="_str);
 }
 
-auto runtime_search_option(ref<str> token) -> bool {
-    return token == "--rpath"_str || token == "-rpath"_str;
+auto runtime_search_option(ref<str> token, bool elf) -> bool {
+    return token == "-rpath"_str || (elf && token == "--rpath"_str);
 }
 
 auto runtime_link_option(ref<str> token) -> bool {
@@ -242,8 +259,16 @@ auto validate_runtime_search(ref<str> value, ref<str> source, ref<str> token)
     return Ok(empty {});
 }
 
-auto append_runtime_search(Requirements& output, ref<str> value, ref<str> source, ref<str> token)
-    -> ArgumentResult<empty> {
+auto append_runtime_search(Requirements& output,
+                           ref<str>      value,
+                           ref<str>      source,
+                           ref<str>      token,
+                           bool          elf) -> ArgumentResult<empty> {
+    if (! elf) {
+        rstd_try(validate_runtime_search(value, source, token));
+        append_runtime_search(output, value, source);
+        return Ok(empty {});
+    }
     auto remaining = value;
     while (true) {
         auto separated = remaining.split_once(":"_str);
@@ -284,11 +309,12 @@ auto take_forwarded_linker_argument(ArgumentSequence& input, usize& index) -> Op
     return Some(rstd::move(value));
 }
 
-auto normalize_elf_linker_group(Requirements&     output,
-                                ArgumentSequence& input,
-                                usize&            index,
-                                ref<str>          group,
-                                ref<str>          token) -> ArgumentResult<String> {
+auto normalize_runtime_search_group(Requirements&     output,
+                                    ArgumentSequence& input,
+                                    usize&            index,
+                                    ref<str>          group,
+                                    ref<str>          token,
+                                    bool              elf) -> ArgumentResult<String> {
     auto       retained  = String::make();
     auto       remaining = Some(group);
     auto       source    = input.source.as_str();
@@ -298,17 +324,17 @@ auto normalize_elf_linker_group(Requirements&     output,
     };
     while (remaining.is_some()) {
         auto argument = take_linker_group_argument(remaining);
-        if (disable_new_dtags(argument)) {
+        if (elf && disable_new_dtags(argument)) {
             return Err(ArgumentError::LegacyRpath(source.into(), token.into()));
         }
-        if (enable_new_dtags(argument)) continue;
-        auto value = joined_runtime_search_value(argument);
+        if (elf && enable_new_dtags(argument)) continue;
+        auto value = elf ? joined_runtime_search_value(argument) : None();
         if (value.is_some()) {
-            rstd_try(append_runtime_search(output, **value, source, token));
-        } else if (runtime_search_option(argument)) {
+            rstd_try(append_runtime_search(output, **value, source, token, elf));
+        } else if (runtime_search_option(argument, elf)) {
             if (remaining.is_some()) {
                 auto path = take_linker_group_argument(remaining);
-                rstd_try(append_runtime_search(output, path, source, token));
+                rstd_try(append_runtime_search(output, path, source, token, elf));
                 continue;
             }
             auto path = take_forwarded_linker_argument(input, index);
@@ -316,10 +342,10 @@ auto normalize_elf_linker_group(Requirements&     output,
                 return Err(ArgumentError::InvalidRuntimeSearchPath(
                     source.into(), token.into(), "path is missing"_Str));
             }
-            rstd_try(append_runtime_search(output, path->as_str(), source, token));
+            rstd_try(append_runtime_search(output, path->as_str(), source, token, elf));
         } else {
             keep(argument);
-            if (runtime_link_option(argument) && remaining.is_some()) {
+            if (elf && runtime_link_option(argument) && remaining.is_some()) {
                 keep(take_linker_group_argument(remaining));
             }
         }
@@ -395,15 +421,17 @@ auto normalize_arguments(ArgumentSequence input, lito::artifact::Format format)
     auto       tokens            = Vec<String>::make();
     auto       requirements      = Requirements {};
     auto       profile_arguments = Vec<ProfileArgumentOccurrence>::make();
-    const auto native_runtime_search =
+    const auto elf_runtime_search =
         format == lito::artifact::Format::Elf || format == lito::artifact::Format::WebAssembly;
+    const auto native_runtime_search =
+        elf_runtime_search || format == lito::artifact::Format::MachO;
     for (auto index = usize {}; index < input.tokens.len(); ++index) {
         if (native_runtime_search) {
             auto token = input.tokens[index].as_str();
             auto group = token.strip_prefix("-Wl,"_str);
             if (group.is_some()) {
-                auto retained = rstd_try(
-                    normalize_elf_linker_group(requirements, input, index, **group, token));
+                auto retained = rstd_try(normalize_runtime_search_group(
+                    requirements, input, index, **group, token, elf_runtime_search));
                 if (retained.is_empty()) continue;
                 input.tokens[index] = rstd::move(retained);
             }
@@ -457,15 +485,16 @@ auto normalize_arguments(ArgumentSequence input, lito::artifact::Format format)
             if (token == "-l"_str) ++index;
             continue;
         }
-        if (native_runtime_search && disable_new_dtags(token)) {
+        if (elf_runtime_search && disable_new_dtags(token)) {
             return Err(
                 ArgumentError::LegacyRpath(input.source.clone(), input.tokens[index].clone()));
         }
-        if (native_runtime_search && enable_new_dtags(token)) continue;
+        if (elf_runtime_search && enable_new_dtags(token)) continue;
         if (native_runtime_search && token == "-rpath"_str &&
             index + usize(1) < input.tokens.len()) {
             auto value = input.tokens[++index].as_str();
-            rstd_try(append_runtime_search(requirements, value, input.source.as_str(), token));
+            rstd_try(append_runtime_search(
+                requirements, value, input.source.as_str(), token, elf_runtime_search));
             continue;
         }
         if (token == "-Xlinker"_str && index + usize(1) < input.tokens.len()) {
@@ -484,30 +513,33 @@ auto normalize_arguments(ArgumentSequence input, lito::artifact::Format format)
                 ++index;
                 continue;
             }
-            if (native_runtime_search && disable_new_dtags(linker)) {
+            if (elf_runtime_search && disable_new_dtags(linker)) {
                 return Err(ArgumentError::LegacyRpath(input.source.clone(),
                                                       input.tokens[index + usize(1)].clone()));
             }
-            if (native_runtime_search && enable_new_dtags(linker)) {
+            if (elf_runtime_search && enable_new_dtags(linker)) {
                 ++index;
                 continue;
             }
-            auto equals = native_runtime_search ? joined_runtime_search_value(linker) : None();
+            auto equals = elf_runtime_search ? joined_runtime_search_value(linker) : None();
             if (equals.is_some()) {
-                rstd_try(
-                    append_runtime_search(requirements, **equals, input.source.as_str(), linker));
+                rstd_try(append_runtime_search(
+                    requirements, **equals, input.source.as_str(), linker, true));
                 ++index;
                 continue;
             }
-            if (native_runtime_search && runtime_search_option(linker)) {
+            if (native_runtime_search && runtime_search_option(linker, elf_runtime_search)) {
                 ++index;
                 auto value = take_forwarded_linker_argument(input, index);
                 if (value.is_none()) {
                     return Err(ArgumentError::InvalidRuntimeSearchPath(
                         input.source.clone(), linker.into(), "path is missing"_Str));
                 }
-                rstd_try(append_runtime_search(
-                    requirements, value->as_str(), input.source.as_str(), linker));
+                rstd_try(append_runtime_search(requirements,
+                                               value->as_str(),
+                                               input.source.as_str(),
+                                               linker,
+                                               elf_runtime_search));
                 continue;
             }
         }

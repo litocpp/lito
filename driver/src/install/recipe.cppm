@@ -123,6 +123,16 @@ struct InstallRecipe {
     Vec<InstallInventoryRecipe>         inventories;
     lito::source::ResolvedPackageSource source;
     Vec<InstallRuntimeDependency>       runtime_dependencies;
+    bool                                shared_native_prefix { false };
+};
+
+struct NativeInstallOwner {
+    String                              name;
+    Option<String>                      version;
+    PathBuf                             root;
+    lito::source::ResolvedPackageSource source;
+    String                              source_identity;
+    bool                                has_recipe { false };
 };
 
 struct InstallRuntimeSearchAsset {

@@ -46,6 +46,7 @@ struct LinkTargetContext {
     Option<lito::config::WasmToolchainSpec>         wasm;
     LinkOutputKind                                  output { LinkOutputKind::Executable };
     Option<String>                                  soname;
+    Option<PathBuf>                                 import_library;
 };
 
 struct ClangLinkInvocation {

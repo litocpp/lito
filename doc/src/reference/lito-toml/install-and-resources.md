@@ -39,8 +39,16 @@ destination is `bin/` followed by the target platform's binary filename, includi
 and `.wasm` for WebAssembly targets. Repeated `lito install --bin NAME`
 filters binary targets only for directly selected packages using this default recipe.
 
-Every installable package must resolve a package version. A package without an install script must
-also have at least one binary target.
+Every installable package must resolve a package version. On Windows and macOS, the default recipe
+can also install a shared library package. It installs Windows DLLs in `bin/` and macOS dylibs in
+`lib/`. Both `install` and `install --no-build` include Lito-built shared libraries required by
+the installed artifacts, including transitive shared dependencies. Windows import libraries stay
+in the build tree. External libraries can be published through the existing recipe asset fields.
+
+If you set custom destinations, keep the filenames of the linked libraries. Place Windows DLLs
+next to the executable that loads them. On macOS, a Lito-linked dylib can be in the consumer's
+directory or in its `../lib` directory. `lito run --example` and `lito test` supply search paths for
+shared libraries in the build tree.
 
 ## ELF RUNPATH
 

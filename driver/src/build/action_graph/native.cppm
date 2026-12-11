@@ -71,6 +71,7 @@ struct NativeActionGraph {
     Vec<Option<BuildArtifactId>> bmi_artifacts;
     Vec<Option<BuildActionId>>   target_actions;
     Vec<Option<BuildArtifactId>> target_artifacts;
+    Vec<Option<BuildArtifactId>> import_libraries;
 
     auto compile_unit(BuildActionId action) const noexcept -> Option<cpp::UnitId> {
         for (auto unit = cpp::UnitId {}; unit < compile_actions.len(); ++unit) {
@@ -98,10 +99,12 @@ auto make_native_action_graph(usize target_count) -> NativeActionGraph {
         .bmi_artifacts    = Vec<Option<BuildArtifactId>>::make(),
         .target_actions   = Vec<Option<BuildActionId>>::with_capacity(target_count),
         .target_artifacts = Vec<Option<BuildArtifactId>>::with_capacity(target_count),
+        .import_libraries = Vec<Option<BuildArtifactId>>::with_capacity(target_count),
     };
     for (usize target {}; target < target_count; ++target) {
         result.target_actions.emplace_back();
         result.target_artifacts.emplace_back();
+        result.import_libraries.emplace_back();
     }
     return result;
 }
@@ -110,6 +113,7 @@ auto extend_native_action_graph(NativeActionGraph&            result,
                                 const cpp::PackageSpec&       package,
                                 const cpp::PackagePlan&       package_plan,
                                 const BuildLayout&            layout,
+                                lito::artifact::Format        target_format,
                                 const Vec<cpp::PreparedUnit>& units,
                                 const Vec<Vec<cpp::UnitId>>&  target_units,
                                 const CompilePlan&            compile,
@@ -123,7 +127,8 @@ auto extend_native_action_graph(NativeActionGraph&            result,
         result.object_artifacts.len() != result.bmi_artifacts.len() ||
         result.compile_actions.len() > units.len() ||
         result.target_actions.len() != package.targets.len() ||
-        result.target_artifacts.len() != package.targets.len()) {
+        result.target_artifacts.len() != package.targets.len() ||
+        result.import_libraries.len() != package.targets.len()) {
         return Err(BuildError::Message("native action graph inputs have inconsistent lengths"_Str));
     }
 
@@ -199,6 +204,17 @@ auto extend_native_action_graph(NativeActionGraph&            result,
                 .kind   = *kind,
                 .path   = Some(rstd::move(path)),
             })));
+        if (*kind == BuildArtifactKind::SharedLibrary &&
+            target_format == lito::artifact::Format::PeCoff) {
+            result.import_libraries[target] =
+                Some(rstd_try(result.graph.add_artifact(BuildArtifactSpec {
+                    .identity = rstd::format("import-library:{}",
+                                             lito::package::package_target_id_text(spec.id)),
+                    .domain   = domain.clone(),
+                    .kind     = BuildArtifactKind::ImportLibrary,
+                    .path     = Some(layout.import_library(spec.id, spec.archive_stem.as_str())),
+                })));
+        }
     }
     for (auto unit = first_new_unit; unit < units.len(); ++unit) {
         auto inputs = Vec<BuildArtifactId>::make();
@@ -240,7 +256,9 @@ auto extend_native_action_graph(NativeActionGraph&            result,
                     lito::package::package_target_id_text(package.targets[target].id),
                     lito::package::package_target_id_text(package.targets[dependency].id))));
             }
-            inputs.emplace_back(*result.target_artifacts[dependency]);
+            inputs.emplace_back(result.import_libraries[dependency].is_some()
+                                    ? *result.import_libraries[dependency]
+                                    : *result.target_artifacts[dependency]);
         }
         if (package.targets[target].artifact_kind == cpp::ArtifactKind::TestExecutable ||
             package.targets[target].artifact_kind == cpp::ArtifactKind::BenchmarkExecutable) {
@@ -260,6 +278,8 @@ auto extend_native_action_graph(NativeActionGraph&            result,
         }
         auto outputs = Vec<BuildArtifactId>::make();
         outputs.emplace_back(*result.target_artifacts[target]);
+        if (result.import_libraries[target].is_some())
+            outputs.emplace_back(*result.import_libraries[target]);
         auto kind =
             package.targets[target].artifact_kind == cpp::ArtifactKind::StaticLibrary ||
                     package.targets[target].artifact_kind == cpp::ArtifactKind::CompilerPlugin ||

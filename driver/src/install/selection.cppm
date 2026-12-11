@@ -216,7 +216,11 @@ auto resolve_install_targets(const lito::manifest::PackageManifest& package,
 
 auto resolve_install_packages(const lito::package::ResolvedPackageSelection& selection,
                               const TargetInfo& target) -> InstallResult<Vec<PackageInstallInput>> {
-    auto result = Vec<PackageInstallInput>::make();
+    auto       result = Vec<PackageInstallInput>::make();
+    const auto native_library_install =
+        default_native_library_directory(
+            lito::artifact::product_format(lito::artifact::ProductKind::SharedLibrary, target))
+            .is_some();
     for (const auto& name : selection.install_package_names) {
         const auto* package = rstd_try(resolved_package(selection.graph, name.as_str()));
         if (! package->manifest.target.matches(target)) {
@@ -233,7 +237,8 @@ auto resolve_install_packages(const lito::package::ResolvedPackageSelection& sel
         auto has_binary = targets.iter().any([](auto candidate) {
             return candidate->target.kind == lito::package::PackageTargetKind::Binary;
         });
-        if (package->manifest.install_script.is_none() && ! has_binary) {
+        if (package->manifest.install_script.is_none() && ! has_binary &&
+            (! native_library_install || targets.is_empty())) {
             return Err(InstallError::Message(
                 rstd::format("runtime package '{}' has no install target", name.as_str())));
         }
@@ -278,6 +283,23 @@ auto resolve_install_packages(const lito::package::ResolvedPackageSelection& sel
         return Err(InstallError::Message("project has no selected install package"_Str));
     }
     return Ok(rstd::move(result));
+}
+
+auto resolve_native_install_owners(const lito::package::ResolvedPackageSelection& selection,
+                                   lito::artifact::Format format) -> Vec<NativeInstallOwner> {
+    auto owners = Vec<NativeInstallOwner>::make();
+    if (default_native_library_directory(format).is_none()) return owners;
+    for (const auto& package : selection.graph.packages) {
+        owners.push(NativeInstallOwner {
+            .name            = package.manifest.name.clone(),
+            .version         = as<Clone>(package.manifest.version.value).clone(),
+            .root            = package.manifest.root.clone(),
+            .source          = package.source.clone(),
+            .source_identity = package.source_identity.clone(),
+            .has_recipe      = package.manifest.install_script.is_some(),
+        });
+    }
+    return owners;
 }
 
 auto resolve_install_build_requirements(

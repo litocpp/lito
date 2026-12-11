@@ -45,8 +45,10 @@ auto resolve_install_recipes(const lito::package::ResolvedPackageSelection& sele
                              const TargetInfo&                              target,
                              const Vec<String>&                             binaries,
                              ref<str> profile) -> InstallResult<Vec<InstallRecipe>> {
-    auto selected_owners = rstd_try(resolve_install_packages(selection, target));
-    auto recipes         = Vec<InstallRecipe>::make();
+    auto       selected_owners = rstd_try(resolve_install_packages(selection, target));
+    auto       recipes         = Vec<InstallRecipe>::make();
+    const auto format =
+        lito::artifact::product_format(lito::artifact::ProductKind::SharedLibrary, target);
     for (const auto& owner : selected_owners) {
         if (owner.direct && owner.script.is_some() && ! binaries.is_empty()) {
             return Err(InstallError::Message(rstd::format(
@@ -75,7 +77,17 @@ auto resolve_install_recipes(const lito::package::ResolvedPackageSelection& sele
             });
         }
         for (const auto& selected : owner.targets) {
-            if (selected.target.kind != lito::package::PackageTargetKind::Binary) continue;
+            if (selected.target.kind != lito::package::PackageTargetKind::Binary) {
+                auto destination = default_native_library_destination(
+                    format, PathBuf::from(selected.artifact_name.as_str()).as_path());
+                if (destination.is_none()) continue;
+                if (owner.direct && ! binaries.is_empty()) continue;
+                recipe.artifacts.push(InstallArtifactRecipe {
+                    .target      = selected.target.clone(),
+                    .destination = rstd::move(destination).unwrap(),
+                });
+                continue;
+            }
             if (owner.direct && ! binaries.is_empty()) {
                 auto matched = false;
                 for (const auto& requested : binaries) {
@@ -91,10 +103,19 @@ auto resolve_install_recipes(const lito::package::ResolvedPackageSelection& sele
             });
         }
         if (recipe.artifacts.is_empty()) {
+            const auto has_binary = owner.targets.iter().any([](auto selected) {
+                return selected->target.kind == lito::package::PackageTargetKind::Binary;
+            });
+            if (default_native_library_directory(format).is_some() && owner.direct &&
+                ! binaries.is_empty() && ! has_binary)
+                continue;
             return Err(InstallError::Message(rstd::format(
                 "package '{}' has no selected installable binaries", owner.name.as_str())));
         }
         recipes.push(rstd::move(recipe));
+    }
+    if (recipes.is_empty()) {
+        return Err(InstallError::Message("project has no selected installable binaries"_Str));
     }
     return Ok(rstd::move(recipes));
 }
@@ -278,6 +299,10 @@ auto install(InstallRequest request) -> InstallResult<InstallSummary> {
         rstd_try(resolve_install_artifact_link_variants(requirements, product.external_assets));
         rstd_try(prepare_completed_install_artifacts(
             product, recipes, requirements, *output_lock, *environment, request.build.observer));
+        const auto format = lito::artifact::product_format(
+            lito::artifact::ProductKind::SharedLibrary, effective_target);
+        auto native_owners = resolve_native_install_owners(selection, format);
+        rstd_try(complete_native_install_recipes(recipes, native_owners, requirements, product));
         auto plan = rstd_try(materialize_install_plan(rstd::move(recipes),
                                                       requirements,
                                                       product,
@@ -326,6 +351,9 @@ auto install(InstallRequest request) -> InstallResult<InstallSummary> {
         resolved.session.project.selection, effective_target, request.binaries, profile));
     auto requirements     = rstd_try(resolve_install_requirements(
         resolved.session.project.selection, recipes, effective_target, request.build));
+    const auto format  = lito::artifact::product_format(lito::artifact::ProductKind::SharedLibrary,
+                                                        effective_target);
+    auto native_owners = resolve_native_install_owners(resolved.session.project.selection, format);
     for (const auto& target : requirements.targets) {
         request.build.exact_targets.push(target.clone());
         auto& effective = resolved.session.project.selection.effective_targets;
@@ -370,6 +398,8 @@ auto install(InstallRequest request) -> InstallResult<InstallSummary> {
                                                  request.build.configuration.target));
     auto summary = rstd_try(build_prepared_project(request.build, resolver, rstd::move(prepared)));
     rstd_try(complete_build_product_publication(publication, summary.product));
+    rstd_try(
+        complete_native_install_recipes(recipes, native_owners, requirements, summary.product));
     auto plan = rstd_try(materialize_install_plan(rstd::move(recipes),
                                                   requirements,
                                                   summary.product,

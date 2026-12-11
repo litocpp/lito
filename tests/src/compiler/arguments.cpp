@@ -296,24 +296,31 @@ TEST(CompilerArguments, NormalizesRuntimeSearchRequirements) {
     ASSERT_TRUE(invalid.is_err());
 }
 
-TEST(CompilerArguments, PreservesNativeMachORpathArguments) {
-    auto arguments  = strings("-Wl,-dead_strip,-rpath,@loader_path/../lib"_str,
-                              "-Xlinker"_str,
-                              "-rpath"_str,
-                              "-Xlinker"_str,
-                              "@loader_path"_str);
+TEST(CompilerArguments, NormalizesMachORpathWithoutSplittingValues) {
     auto normalized = normalize_clang_link_arguments(
         lito::link::ArgumentSequence {
-            .tokens   = as<Clone>(arguments).clone(),
+            .tokens   = strings("-Wl,-dead_strip,-rpath,@loader_path/../lib,-bind_at_load"_str,
+                                "-Xlinker"_str,
+                                "-rpath"_str,
+                                "-Xlinker"_str,
+                                "/tmp/local:lib,mac"_str,
+                                "-Wl,-rpath,@loader_path/../lib"_str,
+                                "-lm"_str),
             .source   = "Mach-O runtime search test"_Str,
             .identity = "runtime-search-v1"_Str,
         },
         lito::artifact::Format::MachO);
     ASSERT_TRUE(normalized.is_ok());
-    EXPECT_TRUE(normalized->requirements.runtime_search_paths.is_empty());
-    ASSERT_EQ(normalized->arguments.tokens.len(), arguments.len());
-    for (usize index {}; index < arguments.len(); ++index)
-        EXPECT_EQ(normalized->arguments.tokens[index].as_str(), arguments[index].as_str());
+    auto& requirements = normalized->requirements;
+    ASSERT_EQ(normalized->arguments.tokens.len(), usize(2));
+    EXPECT_EQ(normalized->arguments.tokens[usize {}].as_str(), "-Wl,-dead_strip,-bind_at_load"_str);
+    EXPECT_EQ(normalized->arguments.tokens[usize(1)].as_str(), "-lm"_str);
+    ASSERT_EQ(requirements.runtime_search_paths.len(), usize(2));
+    EXPECT_EQ(requirements.runtime_search_paths[usize {}].path.as_str(), "@loader_path/../lib"_str);
+    EXPECT_EQ(requirements.runtime_search_paths[usize(1)].path.as_str(), "/tmp/local:lib,mac"_str);
+    lito::link::append_mach_o_loader_paths(requirements);
+    ASSERT_EQ(requirements.runtime_search_paths.len(), usize(3));
+    EXPECT_EQ(requirements.runtime_search_paths[usize(2)].path.as_str(), "@loader_path"_str);
 }
 
 TEST(CompilerArguments, ExplicitRuntimeSearchPathsKeepOrderAndIdentity) {

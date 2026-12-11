@@ -416,6 +416,12 @@ auto artifact_json(const CompletedBuildProduct& product, const BuiltArtifact& ar
     result.insert("companions"_Str, Json::Array(rstd::move(companions)));
     result.insert("package-root"_Str, rstd_try(product_path(artifact.package_root.as_path())));
     result.insert("link-identity"_Str, product_string(artifact.link_identity.as_str()));
+    if (! artifact.native_runtime_dependencies.is_empty()) {
+        auto dependencies = JsonArray::with_capacity(artifact.native_runtime_dependencies.len());
+        for (const auto& dependency : artifact.native_runtime_dependencies)
+            dependencies.push(target_json(dependency));
+        result.insert("native-runtime-dependencies"_Str, Json::Array(rstd::move(dependencies)));
+    }
     if (artifact.elf_link.is_some())
         result.insert("elf-link"_Str, rstd_try(elf_link_json(*artifact.elf_link)));
     if (artifact.has_build_runpath) result.insert("has-build-runpath"_Str, Json::Bool(true));
@@ -448,6 +454,7 @@ auto parse_artifact(const Json& value, ref<rstd::path::Path> base, ref<str> cont
                                     "package-root"_str,
                                     "link-identity"_str,
                                     "elf-link"_str,
+                                    "native-runtime-dependencies"_str,
                                     "has-build-runpath"_str,
                                     "install-link"_str }));
     auto target_value     = rstd_try(product_member(value, "target"_str, context));
@@ -495,6 +502,15 @@ auto parse_artifact(const Json& value, ref<rstd::path::Path> base, ref<str> cont
     auto elf_link = Option<RecordedElfLink> {};
     if (auto recorded = value.get("elf-link"_str); recorded.is_some())
         elf_link = Some(rstd_try(parse_elf_link(**recorded)));
+    auto native_runtime_dependencies = Vec<lito::package::PackageTargetId>::make();
+    if (value.get("native-runtime-dependencies"_str).is_some()) {
+        auto dependencies =
+            rstd_try(product_required_array(value, "native-runtime-dependencies"_str, context));
+        for (const auto& dependency : *dependencies) {
+            native_runtime_dependencies.push(rstd_try(
+                parse_target(dependency, "build product artifact native runtime dependency"_str)));
+        }
+    }
     return Ok(BuiltArtifact {
         .target  = rstd_try(parse_target(*target_value, "build product artifact.target"_str)),
         .kind    = rstd_try(parse_artifact_kind(kind_text.as_str())),
@@ -507,6 +523,7 @@ auto parse_artifact(const Json& value, ref<rstd::path::Path> base, ref<str> cont
         .has_build_runpath = has_build_runpath,
         .link_identity     = rstd_try(product_required_text(value, "link-identity"_str, context)),
         .elf_link          = rstd::move(elf_link),
+        .native_runtime_dependencies = rstd::move(native_runtime_dependencies),
     });
 }
 
@@ -1228,6 +1245,33 @@ auto validate_product_layout(const CompletedBuildProduct& product) -> BuildProdu
             return Err(BuildProductError::Message(
                 rstd::format("artifact '{}' has an empty primary content type",
                              artifact.primary.path.as_path())));
+        }
+        for (usize i {}; i < artifact.native_runtime_dependencies.len(); ++i) {
+            const auto& dependency = artifact.native_runtime_dependencies[i];
+            if (artifact.format != lito::artifact::Format::PeCoff &&
+                artifact.format != lito::artifact::Format::MachO) {
+                return Err(BuildProductError::Message(
+                    "native runtime dependencies require a PE/COFF or Mach-O artifact"_Str));
+            }
+            for (usize prior {}; prior < i; ++prior) {
+                if (artifact.native_runtime_dependencies[prior] == dependency) {
+                    return Err(BuildProductError::Message(
+                        rstd::format("artifact '{}' repeats native runtime dependency '{}'",
+                                     lito::package::package_target_id_text(artifact.target),
+                                     lito::package::package_target_id_text(dependency))));
+                }
+            }
+            if (artifact.target == dependency ||
+                ! product.artifacts.iter().any([&](auto candidate) {
+                    return candidate->target == dependency &&
+                           candidate->format == artifact.format &&
+                           candidate->kind == cpp::ArtifactKind::SharedLibrary;
+                })) {
+                return Err(BuildProductError::Message(
+                    rstd::format("artifact '{}' has an invalid native runtime dependency '{}'",
+                                 lito::package::package_target_id_text(artifact.target),
+                                 lito::package::package_target_id_text(dependency))));
+            }
         }
         for (const auto& companion : artifact.companions) {
             if (! companion.generated_path.as_path().is_empty()) {

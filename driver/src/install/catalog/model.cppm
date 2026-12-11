@@ -13,6 +13,7 @@ enum class InstallManagedPackageLayout
 {
     DirectBin,
     IsolatedPrefix,
+    SharedPrefix,
 };
 
 enum class InstallOwnedEntryKind

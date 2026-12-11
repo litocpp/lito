@@ -123,7 +123,7 @@ struct ElfImage {
         for (usize i { 1 }; i < sections.len(); ++i) {
             if (sections[i].type != type || sections[i].address != address) continue;
             if (result.is_some()) return None();
-            result = Some(i.to_primitive());
+            result = Some(ElfWord(i.to_primitive()));
         }
         return result;
     }

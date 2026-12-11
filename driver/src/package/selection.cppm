@@ -148,8 +148,15 @@ auto append_selected_targets(Vec<PackageTargetId>&   output,
     auto selected = false;
     for (const auto& target : package.manifest.targets) {
         if (lito::manifest::package_target_is_host_tool(target)) continue;
-        const auto kind = lito::manifest::package_target_kind(target);
-        if (! selected_by_purpose(role, kind, purpose)) continue;
+        const auto kind                   = lito::manifest::package_target_kind(target);
+        const auto native_install_library = purpose == PackageSelectionPurpose::Install &&
+                                            role != ProjectRootRole::AssociatedTest &&
+                                            platform != nullptr &&
+                                            (platform->platform == TargetPlatform::Windows ||
+                                             platform->platform == TargetPlatform::Macos) &&
+                                            (lito::manifest::package_library_is_shared(target) ||
+                                             lito::manifest::package_target_is_cdylib(target));
+        if (! selected_by_purpose(role, kind, purpose) && ! native_install_library) continue;
         auto id = PackageTargetId {
             .package = package.manifest.name.clone(),
             .kind    = kind,

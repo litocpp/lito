@@ -26,6 +26,12 @@ the module directory. Setting `sources` selects explicit mode instead.
 For a C package selected by `[package].standard`, `module` is forbidden and either `sources` or
 `source-groups` is required. The same restriction applies to C runnable targets.
 
+For `kind = "shared"`, Lito builds an ELF `.so`, a macOS `.dylib`, or a Windows `.dll` with the
+Clang MSVC target. A package dependency with `usage = "link"` can consume the shared library.
+Declare exported DLL symbols with `__declspec(dllexport)`. Lito generates a `.lib` import library
+for the link action. On macOS, Lito gives a dylib the install name `@rpath/<filename>`. Use `SDKROOT`
+to select an installed macOS SDK supported by the configured `ld64.lld`.
+
 ## `[plugin]`
 
 A package has at most one compiler plugin target and cannot also declare `[lib]` or `[pmacro]`.

@@ -28,6 +28,7 @@ struct InstallPackageRecord {
     Vec<InstallEntry>             entries;
     InstallSourceProvenance       provenance;
     Vec<InstallRuntimeDependency> runtime_dependencies;
+    bool                          shared_native_prefix { false };
 };
 
 struct InstallStripRequest {

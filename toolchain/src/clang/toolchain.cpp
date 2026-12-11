@@ -105,6 +105,13 @@ auto verifies_compiler_driver(ref<rstd::path::Path>             path,
            metadata.dev() == reported_metadata->dev() && metadata.ino() == reported_metadata->ino();
 }
 
+auto push_linker_value(Vec<String>& command, ref<str> option, ref<str> value) -> void {
+    toolchain::command::push_option(command, toolchain::clang_options::LINKER_ARGUMENT);
+    toolchain::command::push_option(command, option);
+    toolchain::command::push_option(command, toolchain::clang_options::LINKER_ARGUMENT);
+    toolchain::command::push_option(command, value);
+}
+
 } // namespace
 
 auto ClangToolchain::create(const lito::config::ToolchainSpec& specification)
@@ -1629,6 +1636,7 @@ auto ClangToolchain::link_executable(ref<rstd::path::Path>              output_p
     const auto  language                  = context.language;
     const auto  standard_library          = context.standard_library;
     const auto& microsoft_runtime_library = context.microsoft_runtime_library;
+    const auto  windows_dll = context.output == LinkOutputKind::SharedLibrary && target.is_msvc();
     if (lto.is_some() && *lto != lito::manifest::Lto::Off &&
         ! linker_identity_.capabilities.llvm_lto) {
         return Err(ToolchainError::Message(
@@ -1696,21 +1704,32 @@ auto ClangToolchain::link_executable(ref<rstd::path::Path>              output_p
         toolchain::command::push_option(command, "-bundle"_str);
         toolchain::command::push_option(command, "-Wl,-flat_namespace"_str);
         toolchain::command::push_option(command, "-Wl,-undefined,dynamic_lookup"_str);
+    } else if (windows_dll) {
+        if (context.import_library.is_none() || context.import_library->as_path() == output_path) {
+            return Err(ToolchainError::Message(
+                "Windows DLL output requires a separate import library path"_Str));
+        }
+        toolchain::command::push_option(command, "-shared"_str);
+        toolchain::command::push_option(command, toolchain::clang_options::LINKER_ARGUMENT);
+        rstd_try(toolchain::command::push_path_option(
+            command, "/implib:"_str, context.import_library->as_path()));
     } else if (context.output == LinkOutputKind::SharedLibrary ||
                context.output == LinkOutputKind::LoadableModule) {
-        if (! wasm_target &&
-            (target.family != TargetFamily::Unix || target.platform == TargetPlatform::Macos)) {
-            return Err(ToolchainError::Message(
-                rstd::format("ELF shared-library output is unsupported for target '{}'",
-                             target.triple.as_str())));
+        if (! wasm_target && target.family != TargetFamily::Unix) {
+            return Err(ToolchainError::Message(rstd::format(
+                "shared-library output is unsupported for target '{}'", target.triple.as_str())));
         }
         if (context.soname.is_none() || context.soname->is_empty() ||
             context.soname->as_str().contains("/"_str) ||
             context.soname->as_str().contains("\\"_str)) {
             return Err(
-                ToolchainError::Message("ELF shared-library output requires a safe SONAME"_Str));
+                ToolchainError::Message("shared-library output requires a safe file name"_Str));
         }
-        if (! wasm_target) {
+        if (target.platform == TargetPlatform::Macos) {
+            toolchain::command::push_option(command, "-dynamiclib"_str);
+            auto name = rstd::format("@rpath/{}", context.soname->as_str());
+            push_linker_value(command, "-install_name"_str, name.as_str());
+        } else if (! wasm_target) {
             toolchain::command::push_option(command, "-shared"_str);
             command.push(rstd::format("-Wl,-soname,{}", context.soname->as_str()));
         }
@@ -1738,6 +1757,10 @@ auto ClangToolchain::link_executable(ref<rstd::path::Path>              output_p
     }
     auto lto_option = cpp::cpp_lto_option(lto);
     if (! lto_option.is_empty()) toolchain::command::push_option(command, lto_option);
+    if (target.platform == TargetPlatform::Macos) {
+        for (const auto& path : link_requirements.runtime_search_paths)
+            push_linker_value(command, "-rpath"_str, path.path.as_str());
+    }
     const auto runtime_search_position = command.len();
     for (const auto& option : linker_options) command.push(option.clone());
     for (const auto& object : objects) {
@@ -1837,7 +1860,19 @@ auto ClangToolchain::link_executable(ref<rstd::path::Path>              output_p
         for (const auto& path : link_requirements.runtime_search_paths)
             paths.push(path.path.clone());
     }
+    if (windows_dll) {
+        rstd_try(create_parent(context.import_library->as_path()));
+        rstd_try(clear_staged_output(context.import_library->as_path()));
+    }
     auto result = execute_clang_link(invocation, output_path, paths, environment_);
+    if (result.is_ok() && windows_dll) {
+        auto file = rstd::fs::metadata(context.import_library->as_path());
+        if (file.is_err() || ! file->is_file()) {
+            return Err(ToolchainError::Message(
+                rstd::format("Windows DLL link did not produce import library '{}'",
+                             context.import_library->as_path())));
+        }
+    }
     if (result.is_ok() && recorded != nullptr) *recorded = rstd::move(invocation);
     return result;
 }
@@ -1858,12 +1893,8 @@ auto execute_clang_link(const ClangLinkInvocation&        invocation,
         command.push(invocation.arguments[i].clone());
     if (! runtime_search.is_empty()) {
         toolchain::command::push_option(command, "-Wl,--enable-new-dtags"_str);
-        for (const auto& path : runtime_search) {
-            toolchain::command::push_option(command, toolchain::clang_options::LINKER_ARGUMENT);
-            toolchain::command::push_option(command, "--rpath"_str);
-            toolchain::command::push_option(command, toolchain::clang_options::LINKER_ARGUMENT);
-            command.push(path.clone());
-        }
+        for (const auto& path : runtime_search)
+            push_linker_value(command, "--rpath"_str, path.as_str());
     }
     for (auto i = invocation.runtime_search_position; i < invocation.arguments.len(); ++i)
         command.push(invocation.arguments[i].clone());

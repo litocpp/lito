@@ -794,6 +794,14 @@ public:
         return directory.join(PathBuf::from(artifact_name).as_path());
     }
 
+    auto import_library(const lito::package::PackageTargetId& target, ref<str> archive_stem) const
+        -> PathBuf {
+        auto directory =
+            join(join(output_.as_path(), "imports"_str).as_path(), target.package.as_str());
+        auto filename = rstd::format("{}.lib", archive_stem);
+        return directory.join(PathBuf::from(filename.as_str()).as_path());
+    }
+
     auto executable(const lito::package::PackageTargetId& target, ref<str> artifact_name) const
         -> PathBuf {
         auto directory =

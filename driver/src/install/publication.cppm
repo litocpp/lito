@@ -105,7 +105,8 @@ auto normalize_binary_entries(InstallPackageRecord& package) -> InstallStoreResu
 auto managed_layout_for(const InstallPackageRecord& package) -> InstallManagedPackageLayout {
     for (const auto& entry : package.entries) {
         if (! install_path_is_under_bin(entry.relative_destination.as_path())) {
-            return InstallManagedPackageLayout::IsolatedPrefix;
+            return package.shared_native_prefix ? InstallManagedPackageLayout::SharedPrefix
+                                                : InstallManagedPackageLayout::IsolatedPrefix;
         }
     }
     return InstallManagedPackageLayout::DirectBin;
@@ -204,6 +205,12 @@ auto plan_install_publication(InstallDestination        destination,
             if (! install_relative_destination_is_valid(entry.relative_destination.as_path())) {
                 return Err(InstallStoreError::Cause(InstallStoreCause::Message(rstd::format(
                     "install destination '{}' is unsafe", entry.relative_destination.as_path()))));
+            }
+            if (package_layout == InstallManagedPackageLayout::SharedPrefix &&
+                install_path_is_under_managed_metadata(entry.relative_destination.as_path())) {
+                return Err(InstallStoreError::Cause(InstallStoreCause::Message(
+                    rstd::format("install destination '{}' overlaps managed package metadata",
+                                 entry.relative_destination.as_path()))));
             }
             auto physical = entry.relative_destination.clone();
             if (publication.destination.is_Managed() &&

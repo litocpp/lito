@@ -25,6 +25,7 @@ enum class BuildArtifactKind
     Bmi,
     Archive,
     SharedLibrary,
+    ImportLibrary,
     Executable,
 };
 
@@ -136,6 +137,7 @@ auto artifact_kind_name(BuildArtifactKind kind) noexcept -> ref<str> {
     case BuildArtifactKind::Bmi: return "bmi"_str;
     case BuildArtifactKind::Archive: return "archive"_str;
     case BuildArtifactKind::SharedLibrary: return "shared-library"_str;
+    case BuildArtifactKind::ImportLibrary: return "import-library"_str;
     case BuildArtifactKind::Executable: return "executable"_str;
     }
     return "unknown"_str;

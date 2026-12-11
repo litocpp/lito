@@ -11,6 +11,7 @@ import :install.store.model;
 import :install.materialize_error;
 import :install.recipe;
 import :install.package;
+import :install.path;
 import :build.artifact;
 import :build.error;
 import :build.event;
@@ -136,6 +137,98 @@ auto artifact_for(const CompletedBuildProduct&          product,
                          lito::package::package_target_id_text(target))));
     }
     return Ok(result);
+}
+
+auto recipe_for_owner(const Vec<InstallRecipe>& recipes, ref<str> owner) -> Option<usize> {
+    for (usize index {}; index < recipes.len(); ++index)
+        if (recipes[index].owner == owner) return Some(index);
+    return None();
+}
+
+auto recipe_artifact(const InstallRecipe& recipe, const lito::package::PackageTargetId& target)
+    -> const InstallArtifactRecipe* {
+    for (const auto& artifact : recipe.artifacts)
+        if (artifact.target == target) return rstd::addressof(artifact);
+    return nullptr;
+}
+
+auto native_owner(const Vec<NativeInstallOwner>& owners, ref<str> name)
+    -> const NativeInstallOwner* {
+    for (const auto& owner : owners)
+        if (owner.name == name) return rstd::addressof(owner);
+    return nullptr;
+}
+
+auto record_native_runtime_package(InstallRecipe& recipe, const NativeInstallOwner& owner)
+    -> InstallResult<empty> {
+    for (const auto& dependency : recipe.runtime_dependencies) {
+        if (dependency.name != owner.name.as_str()) continue;
+        if (dependency.source_identity != owner.source_identity.as_str()) {
+            return Err(InstallError::Message(rstd::format(
+                "install runtime dependency '{}' has conflicting sources", owner.name.as_str())));
+        }
+        return Ok(empty {});
+    }
+    recipe.runtime_dependencies.push(InstallRuntimeDependency {
+        .name            = owner.name.clone(),
+        .source_identity = owner.source_identity.clone(),
+    });
+    return Ok(empty {});
+}
+
+auto native_library_destination_is_reachable(lito::artifact::Format format,
+                                             ref<rstd::path::Path>  consumer,
+                                             ref<rstd::path::Path>  library) -> bool {
+    const auto empty_path      = PathBuf::make();
+    auto       consumer_parent = consumer.parent();
+    auto       library_parent  = library.parent();
+    auto       relative        = rstd::path::lexically_relative(
+        consumer_parent.is_some() ? *consumer_parent : empty_path.as_path(),
+        library_parent.is_some() ? *library_parent : empty_path.as_path());
+    if (relative.is_none()) return false;
+    if (format == lito::artifact::Format::PeCoff)
+        return relative->as_path() == PathBuf::from("."_str).as_path();
+    for (auto path : lito::link::mach_o_loader_relative_paths())
+        if (relative->as_path() == PathBuf::from(path).as_path()) return true;
+    return false;
+}
+
+auto add_native_library_to_recipe(Vec<InstallRecipe>&       recipes,
+                                  const NativeInstallOwner& owner,
+                                  const BuiltArtifact&      library,
+                                  ref<rstd::path::Path>     name) -> InstallResult<usize> {
+    auto index = recipe_for_owner(recipes, owner.name.as_str());
+    if (owner.has_recipe) {
+        return Err(InstallError::Message(rstd::format(
+            "install recipe for '{}' must select native runtime library '{}'; select that "
+            "package for installation or declare it as a runtime dependency",
+            owner.name.as_str(),
+            lito::package::package_target_id_text(library.target))));
+    }
+    if (index.is_none()) {
+        if (owner.version.is_none()) {
+            return Err(InstallError::Message(rstd::format(
+                "native runtime package '{}' has no installable version", owner.name.as_str())));
+        }
+        index = Some(recipes.len());
+        recipes.push(InstallRecipe {
+            .owner   = owner.name.clone(),
+            .version = owner.version->clone(),
+            .root    = owner.root.clone(),
+            .source  = owner.source.clone(),
+        });
+    }
+    auto destination = default_native_library_destination(library.format, name);
+    if (destination.is_none()) {
+        return Err(InstallError::Message(
+            rstd::format("runtime library '{}' has an unsupported native format",
+                         lito::package::package_target_id_text(library.target))));
+    }
+    recipes[*index].artifacts.push(InstallArtifactRecipe {
+        .target      = library.target.clone(),
+        .destination = rstd::move(destination).unwrap(),
+    });
+    return Ok(*index);
 }
 
 auto runpath_text(const Vec<String>& paths) -> String {
@@ -401,6 +494,78 @@ auto render_pkg_config(const ResolvedInstallPkgConfigFile& file, ref<str> versio
 
 export namespace lito
 {
+
+auto complete_native_install_recipes(Vec<InstallRecipe>&             recipes,
+                                     const Vec<NativeInstallOwner>&  owners,
+                                     const InstallBuildRequirements& requirements,
+                                     const CompletedBuildProduct& product) -> InstallResult<empty> {
+    if (owners.is_empty()) return Ok(empty {});
+
+    struct PendingArtifact {
+        usize recipe;
+        usize entry;
+    };
+    auto pending = Vec<PendingArtifact>::make();
+    for (usize recipe {}; recipe < recipes.len(); ++recipe)
+        for (usize entry {}; entry < recipes[recipe].artifacts.len(); ++entry)
+            pending.push(PendingArtifact { recipe, entry });
+
+    for (usize index {}; index < pending.len(); ++index) {
+        const auto  current   = pending[index];
+        const auto& requested = recipes[current.recipe].artifacts[current.entry];
+        const auto* artifact  = rstd_try(artifact_for(product, requirements, requested.target));
+        if (default_native_library_directory(artifact->format).is_none()) continue;
+        auto destination = requested.destination.clone();
+        if (artifact->kind == cpp::ArtifactKind::SharedLibrary) {
+            if (artifact->primary.path.as_path().file_name() != destination.as_path().file_name()) {
+                return Err(InstallError::Message(rstd::format(
+                    "native library '{}' must keep its file name when installed as '{}'",
+                    artifact->primary.path.as_path(),
+                    destination.as_path())));
+            }
+            recipes[current.recipe].shared_native_prefix = true;
+        }
+        for (const auto& dependency : artifact->native_runtime_dependencies) {
+            const auto* library = rstd_try(artifact_for(product, requirements, dependency));
+            auto        name    = library->primary.path.as_path().file_name();
+            if (library->kind != cpp::ArtifactKind::SharedLibrary ||
+                library->format != artifact->format || name.is_none()) {
+                return Err(InstallError::Message(rstd::format(
+                    "native runtime dependency '{}' is not a compatible shared library",
+                    lito::package::package_target_id_text(dependency))));
+            }
+            const auto* owner = native_owner(owners, dependency.package.as_str());
+            if (owner == nullptr) {
+                return Err(InstallError::Message(
+                    rstd::format("cannot resolve install owner for native runtime library '{}'",
+                                 lito::package::package_target_id_text(dependency))));
+            }
+            auto        provider = recipe_for_owner(recipes, owner->name.as_str());
+            const auto* installed =
+                provider.is_some() ? recipe_artifact(recipes[*provider], dependency) : nullptr;
+            if (installed == nullptr) {
+                provider =
+                    Some(rstd_try(add_native_library_to_recipe(recipes, *owner, *library, *name)));
+                const auto added = recipes[*provider].artifacts.len() - usize(1);
+                pending.push(PendingArtifact { *provider, added });
+                installed = rstd::addressof(recipes[*provider].artifacts[added]);
+            }
+            if (! native_library_destination_is_reachable(
+                    artifact->format, destination.as_path(), installed->destination.as_path())) {
+                return Err(InstallError::Message(
+                    rstd::format("installed '{}' cannot load native library '{}' from '{}'",
+                                 destination.as_path(),
+                                 *name,
+                                 installed->destination.as_path())));
+            }
+            recipes[current.recipe].shared_native_prefix = true;
+            if (*provider != current.recipe) {
+                rstd_try(record_native_runtime_package(recipes[current.recipe], *owner));
+            }
+        }
+    }
+    return Ok(empty {});
+}
 
 auto prepare_completed_install_artifacts(
     CompletedBuildProduct&                          product,
@@ -671,6 +836,7 @@ auto materialize_install_plan(Vec<InstallRecipe>              recipes,
             .entries              = rstd::move(entries),
             .provenance           = rstd::move(provenance).unwrap(),
             .runtime_dependencies = rstd::move(recipe.runtime_dependencies),
+            .shared_native_prefix = recipe.shared_native_prefix,
         });
     }
     return Ok(rstd::move(plan));

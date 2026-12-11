@@ -127,9 +127,10 @@ Additional options:
 `--root` and `--prefix` conflict. Project config `[install].root` can provide the managed default.
 `install` uses the `release` profile when `--profile` is omitted.
 
-Without `install.lua`, Lito installs selected binary artifacts under `bin/`. A package install
-script owns the complete recipe instead; `--bin` cannot partially filter a directly selected
-package with a custom recipe.
+Without `install.lua`, Lito installs selected binary artifacts under `bin/`. On Windows and macOS
+it also installs Lito-built runtime shared libraries, with DLLs under `bin/` and dylibs under
+`lib/`. A package install script sets explicit destinations. `--bin` cannot partially filter a
+directly selected package with a custom recipe.
 
 Examples:
 

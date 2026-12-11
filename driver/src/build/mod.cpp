@@ -194,11 +194,14 @@ auto build_archive_target(const BuildRequest&                        request,
     return Ok(rstd::move(archive));
 }
 
-auto append_target_link_inputs(const cpp::PackageSpec&     package,
-                               const cpp::PackagePlan&     plan,
-                               cpp::TargetId               target,
-                               const Vec<Option<PathBuf>>& library_paths,
-                               Vec<ResolvedLinkInput>&     link_inputs) -> BuildResult<empty> {
+auto append_target_link_inputs(const cpp::PackageSpec&              package,
+                               const cpp::PackagePlan&              plan,
+                               cpp::TargetId                        target,
+                               const Vec<Option<PathBuf>>&          library_paths,
+                               lito::artifact::Format               format,
+                               Vec<ResolvedLinkInput>&              link_inputs,
+                               Vec<lito::package::PackageTargetId>* native_runtime_dependencies =
+                                   nullptr) -> BuildResult<empty> {
     const auto& target_spec = package.targets[target];
     for (const auto& input : plan.link_inputs[target]) {
         if (input.is_External()) {
@@ -215,7 +218,12 @@ auto append_target_link_inputs(const cpp::PackageSpec&     package,
                              lito::package::package_target_id_text(target_spec.id).as_str(),
                              lito::package::package_target_id_text(dependency_spec.id).as_str())));
         }
-        if (dependency_spec.artifact_kind == cpp::ArtifactKind::SharedLibrary) {
+        const auto shared = dependency_spec.artifact_kind == cpp::ArtifactKind::SharedLibrary;
+        if (shared && native_runtime_dependencies != nullptr &&
+            (format == lito::artifact::Format::PeCoff || format == lito::artifact::Format::MachO)) {
+            native_runtime_dependencies->push(dependency_spec.id.clone());
+        }
+        if (shared && format != lito::artifact::Format::PeCoff) {
             link_inputs.push(
                 ResolvedLinkInput::SharedLibrary((*library_paths[dependency]).clone()));
         } else {
@@ -312,13 +320,17 @@ auto build_link_target(const BuildRequest&                 request,
             }));
         }
     }
-    rstd_try(append_target_link_inputs(package, plan, target, library_paths, link_inputs));
     const auto shared = target_spec.artifact_kind == cpp::ArtifactKind::SharedLibrary;
     const auto format =
         lito::artifact::product_format(shared ? lito::artifact::ProductKind::SharedLibrary
                                               : lito::artifact::ProductKind::Executable,
                                        platform.effective_target);
-    auto       link_requirements = plan.link_requirements[target].clone();
+    auto native_runtime_dependencies = Vec<lito::package::PackageTargetId>::make();
+    rstd_try(append_target_link_inputs(
+        package, plan, target, library_paths, format, link_inputs, &native_runtime_dependencies));
+    auto link_requirements = plan.link_requirements[target].clone();
+    if (format == lito::artifact::Format::MachO && ! native_runtime_dependencies.is_empty())
+        lito::link::append_mach_o_loader_paths(link_requirements);
     const auto record_link = format == lito::artifact::Format::Elf &&
                              (shared || target_spec.artifact_kind == cpp::ArtifactKind::Executable);
     auto       configured_runpath = Vec<String>::make();
@@ -368,6 +380,15 @@ auto build_link_target(const BuildRequest&                 request,
         }
     }
 
+    auto import_library = Option<PathBuf> {};
+    if (shared && format == lito::artifact::Format::PeCoff) {
+        auto path = layout.import_library(target_spec.id, target_spec.archive_stem.as_str());
+        if (const auto* lock = layout.output_lock(); lock != nullptr) {
+            auto checked = lock->check_output(path.as_path());
+            if (checked.is_err()) return Err(BuildError::Layout(rstd::move(checked).unwrap_err()));
+        }
+        import_library = Some(rstd::move(path));
+    }
     auto target_identity = lito::package::package_target_id_text(target_spec.id);
     emit(request, BuildEventKind::Link, target_identity.as_str(), executable_path.as_path());
     const auto& language_lto = target_spec.language == lito::manifest::PackageLanguage::C
@@ -388,6 +409,7 @@ auto build_link_target(const BuildRequest&                 request,
         .link_standard_library     = target_spec.link_stdlib,
         .wasm = configuration.toolchain.wasm.is_some() ? Some(configuration.toolchain.wasm->clone())
                                                        : Option<lito::config::WasmToolchainSpec> {},
+        .import_library = as<Clone>(import_library).clone(),
     };
     auto invocation = ClangLinkInvocation {};
     auto recorded   = record_link ? rstd::addressof(invocation) : nullptr;
@@ -419,7 +441,8 @@ auto build_link_target(const BuildRequest&                 request,
     }
     timing.record(BuildOperation::Link, *linked);
     if (shared) {
-        library_paths[target] = Some(executable_path.clone());
+        library_paths[target] =
+            Some(import_library.is_some() ? import_library->clone() : executable_path.clone());
     }
     if (plan.profile->strip != lito::artifact::StripMode::None) {
         if (stripper.is_none()) {
@@ -494,24 +517,35 @@ auto build_link_target(const BuildRequest&                 request,
             .strip              = plan.profile->strip,
         });
     }
+    auto companions = Vec<BuiltArtifactFile>::make();
+    if (import_library.is_some()) {
+        companions.push(BuiltArtifactFile {
+            .role         = ArtifactFileRole::ImportLibrary,
+            .path         = rstd::move(import_library).unwrap(),
+            .content_type = "application/x-archive"_Str,
+            .publish      = false,
+        });
+    }
     return Ok(BuiltArtifact {
         .target = target_spec.id.clone(),
         .kind   = target_spec.artifact_kind,
         .format = format,
         .primary =
             BuiltArtifactFile {
-                .role = target_spec.id.kind == lito::package::PackageTargetKind::Library &&
-                                target_spec.artifact_kind == cpp::ArtifactKind::SharedLibrary
-                            ? ArtifactFileRole::LinkInput
-                            : ArtifactFileRole::Runtime,
-                .path = rstd::move(executable_path),
+                .role         = target_spec.id.kind == lito::package::PackageTargetKind::Library &&
+                                        shared && format != lito::artifact::Format::PeCoff
+                                    ? ArtifactFileRole::LinkInput
+                                    : ArtifactFileRole::Runtime,
+                .path         = rstd::move(executable_path),
                 .content_type = "application/octet-stream"_Str,
             },
-        .package_root      = target_spec.root.clone(),
-        .install_link      = rstd::move(install_link),
-        .has_build_runpath = has_build_runpath,
-        .link_identity     = rstd::move(link_identity),
-        .elf_link          = rstd::move(elf_link),
+        .companions                  = rstd::move(companions),
+        .package_root                = target_spec.root.clone(),
+        .install_link                = rstd::move(install_link),
+        .has_build_runpath           = has_build_runpath,
+        .link_identity               = rstd::move(link_identity),
+        .elf_link                    = rstd::move(elf_link),
+        .native_runtime_dependencies = rstd::move(native_runtime_dependencies),
     });
 }
 
@@ -1014,7 +1048,9 @@ auto execute_build(const BuildRequest&                       request,
             lito::config::standard_library_name(
                 metadata.profiles[native_target_plan.profile].cpp.abi.standard_library)),
     };
-    auto native_graph = make_native_action_graph(metadata.targets.len());
+    auto       native_graph  = make_native_action_graph(metadata.targets.len());
+    const auto native_format = lito::artifact::product_format(
+        lito::artifact::ProductKind::Executable, project.platform.effective_target);
 
     stage_timing.record(BuildStage::TargetPrepare, target_prepare_started.elapsed());
     auto package_tools = ResolvedPackageHostTools {};
@@ -1348,6 +1384,7 @@ auto execute_build(const BuildRequest&                       request,
                                                      package,
                                                      package_plan,
                                                      layout,
+                                                     native_format,
                                                      units,
                                                      target_units,
                                                      host_action_plan.compile,
@@ -1860,6 +1897,7 @@ auto execute_build(const BuildRequest&                       request,
                                                package,
                                                package_plan,
                                                layout,
+                                               native_format,
                                                units,
                                                target_units,
                                                actions.compile,
@@ -2121,8 +2159,12 @@ auto execute_build(const BuildRequest&                       request,
                 .path = (*library_paths[target]).clone(),
                 .mode = LinkArchiveMode::Whole,
             }));
-            auto appended_inputs = append_target_link_inputs(
-                package, package_plan, target, library_paths, link_inputs);
+            auto appended_inputs = append_target_link_inputs(package,
+                                                             package_plan,
+                                                             target,
+                                                             library_paths,
+                                                             lito::artifact::Format::WebAssembly,
+                                                             link_inputs);
             if (appended_inputs.is_err()) {
                 return Err(rstd::move(appended_inputs).unwrap_err());
             }

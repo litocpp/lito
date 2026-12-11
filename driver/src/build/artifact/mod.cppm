@@ -93,34 +93,41 @@ struct RecordedElfLink : DefaultInClass<RecordedElfLink, Clone> {
 };
 
 struct BuiltArtifact {
-    lito::package::PackageTargetId    target;
-    cpp::ArtifactKind                 kind { cpp::ArtifactKind::StaticLibrary };
-    lito::artifact::Format            format { lito::artifact::Format::Archive };
-    BuiltArtifactFile                 primary;
-    Vec<BuiltArtifactFile>            companions;
-    PathBuf                           package_root;
-    Option<InstallArtifactLinkPolicy> install_link;
-    bool                              has_build_runpath { false };
-    String                            link_identity;
-    Option<RecordedElfLink>           elf_link;
+    lito::package::PackageTargetId      target;
+    cpp::ArtifactKind                   kind { cpp::ArtifactKind::StaticLibrary };
+    lito::artifact::Format              format { lito::artifact::Format::Archive };
+    BuiltArtifactFile                   primary;
+    Vec<BuiltArtifactFile>              companions;
+    PathBuf                             package_root;
+    Option<InstallArtifactLinkPolicy>   install_link;
+    bool                                has_build_runpath { false };
+    String                              link_identity;
+    Option<RecordedElfLink>             elf_link;
+    Vec<lito::package::PackageTargetId> native_runtime_dependencies;
 
     auto clone() const -> BuiltArtifact {
         auto copied = companions.iter()
                           .map([](auto file) {
                               return file->clone();
-                          })
-                          .collect<Vec<BuiltArtifactFile>>();
+                                })
+                                .collect<Vec<BuiltArtifactFile>>();
+        auto dependencies = native_runtime_dependencies.iter()
+                                .map([](auto dependency) {
+                                    return dependency->clone();
+                                })
+                                .collect<Vec<lito::package::PackageTargetId>>();
         return BuiltArtifact {
-            .target            = target.clone(),
-            .kind              = kind,
-            .format            = format,
-            .primary           = primary.clone(),
-            .companions        = rstd::move(copied),
-            .package_root      = package_root.clone(),
-            .install_link      = as<Clone>(install_link).clone(),
-            .has_build_runpath = has_build_runpath,
-            .link_identity     = link_identity.clone(),
-            .elf_link          = as<Clone>(elf_link).clone(),
+            .target                      = target.clone(),
+            .kind                        = kind,
+            .format                      = format,
+            .primary                     = primary.clone(),
+            .companions                  = rstd::move(copied),
+            .package_root                = package_root.clone(),
+            .install_link                = as<Clone>(install_link).clone(),
+            .has_build_runpath           = has_build_runpath,
+            .link_identity               = link_identity.clone(),
+            .elf_link                    = as<Clone>(elf_link).clone(),
+            .native_runtime_dependencies = rstd::move(dependencies),
         };
     }
 };

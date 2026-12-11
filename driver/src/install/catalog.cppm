@@ -194,10 +194,10 @@ auto package_info_json(const InstallPackageInfo& info) -> InstallStoreResult<Jso
     root.insert("schema"_Str,
                 Json::Number(rstd::json::Number::from_u64(INSTALL_PACKAGE_INFO_SCHEMA)));
     root.insert("package"_Str, Json::Object(rstd::move(package)));
-    root.insert("layout"_Str,
-                rstd::into<Json>(info.layout == InstallManagedPackageLayout::DirectBin
-                                     ? "direct-bin"_str
-                                     : "isolated-prefix"_str));
+    auto layout = "direct-bin"_str;
+    if (info.layout == InstallManagedPackageLayout::IsolatedPrefix) layout = "isolated-prefix"_str;
+    if (info.layout == InstallManagedPackageLayout::SharedPrefix) layout = "shared-prefix"_str;
+    root.insert("layout"_Str, rstd::into<Json>(layout));
     root.insert("entries"_Str, Json::Array(rstd::move(entries)));
     root.insert("runtime-dependencies"_Str, Json::Array(rstd::move(dependencies)));
     return Ok(Json::Object(rstd::move(root)));
@@ -252,6 +252,8 @@ auto parse_package_info(const Json& value, ref<rstd::path::Path> path)
     auto layout      = InstallManagedPackageLayout::DirectBin;
     if (layout_text == "isolated-prefix"_str) {
         layout = InstallManagedPackageLayout::IsolatedPrefix;
+    } else if (layout_text == "shared-prefix"_str) {
+        layout = InstallManagedPackageLayout::SharedPrefix;
     } else if (layout_text != "direct-bin"_str) {
         return Err(InstallStoreError::Cause(InstallStoreCause::Message(rstd::format(
             "install package info '{}' has unknown layout '{}'", path, layout_text.as_str()))));
@@ -497,12 +499,15 @@ auto validate_catalog(const InstallLayout& layout, const InstallCatalog& catalog
             }
             destinations.insert(rstd::move(key), package.identity.name.clone());
 
-            if (package.layout == InstallManagedPackageLayout::DirectBin) {
+            if (package.layout != InstallManagedPackageLayout::IsolatedPrefix) {
                 if (entry.kind != InstallOwnedEntryKind::File ||
                     entry.physical_destination.as_path() != entry.logical_destination.as_path() ||
-                    ! install_path_is_under_bin(entry.logical_destination.as_path())) {
+                    (package.layout == InstallManagedPackageLayout::DirectBin &&
+                     ! install_path_is_under_bin(entry.logical_destination.as_path())) ||
+                    (package.layout == InstallManagedPackageLayout::SharedPrefix &&
+                     install_path_is_under_managed_metadata(entry.logical_destination.as_path()))) {
                     return Err(InstallStoreError::Cause(InstallStoreCause::Message(
-                        rstd::format("direct-bin package '{}' has an invalid owned entry",
+                        rstd::format("package '{}' has an invalid direct owned entry",
                                      package.identity.name.as_str()))));
                 }
                 continue;
