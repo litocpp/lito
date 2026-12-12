@@ -188,6 +188,27 @@ range. Conflicting accesses through the parent resume after the last use of its 
 The permissions take effect at creation, and liveness follows reachable control-flow paths.
 Exclusive calls require a source the checker can resolve.
 
+Use `[[clang::lifetime_capture_by(out)]]` on an input when a call can save its borrow
+in an existing object. The declaration is enough to check callers across modules.
+
+```cpp
+struct Slot { const int* value; };
+void save(const int& x [[clang::lifetime_capture_by(out)]], Slot& out);
+
+Slot bad() {
+    Slot slot{};
+    int local = 1;
+    save(local, slot);
+    return slot; // The saved borrow would outlive local.
+}
+```
+
+The caller can use `slot` while `local` is alive. Each call adds possible sources to
+the target. A complete assignment replaces them. List multiple targets with
+`lifetime_capture_by(a, b)`. Lito also recognizes Clang's receiver, global and unknown
+targets. An unknown target can outlive the caller. When the definition is available,
+the checker diagnoses writes of the annotated borrow to an undeclared target.
+
 `[[safety::retains]]` on a parameter states that borrows carried by the argument can
 outlive the call. Task submission APIs use it to check captured references and views
 before enqueueing a closure. The checker also propagates that effect through forwarding
@@ -208,6 +229,13 @@ temporary lifetime extension and checks for views that outlive their temporary s
 It also tracks active union members and supported `std::variant` alternatives. For local
 rstd `Vec` values with a known capacity bound, an append within the bound preserves existing
 buffer borrows. A possible reallocation invalidates those borrows.
+
+For a `Vec` of views, a reference to a slot also depends on the buffer. A view copied
+from `at()` or `operator[]` keeps its external sources across reallocation. The checker
+combines possible sources across all elements, including insertions and replacements
+through an index. A read can therefore report an expired source from another element.
+`clear()` removes the vector's dependencies on its elements. Previously copied views
+and values taken out with `pop()` still depend on their sources.
 
 Coroutine suspension preserves the lifetime of objects still in scope in the frame. A
 `co_return` that exposes a pointer or a view into the frame is diagnosed. For rstd

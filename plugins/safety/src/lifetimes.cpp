@@ -177,6 +177,47 @@ auto lifetime_bindings(const clang::FunctionDecl& function) -> std::vector<Lifet
     return resolve(*declaration, *annotation(*declaration, lifetimes_annotation));
 }
 
+auto lifetime_captures(const clang::FunctionDecl& function) -> std::vector<LifetimeCapture> {
+    using Capture = clang::LifetimeCaptureByAttr;
+    std::vector<LifetimeCapture> captures;
+    const auto*                  method   = llvm::dyn_cast<clang::CXXMethodDecl>(&function);
+    const auto                   receiver = method && method->isImplicitObjectMemberFunction();
+    const auto                   append   = [&](int source, const Capture& attr) {
+        if (attr.isImplicit()) return;
+        for (const auto index : attr.params()) {
+            int target;
+            if (index == Capture::Global)
+                target = capture_global;
+            else if (index == Capture::Unknown)
+                target = capture_unknown;
+            else {
+                // Clang reserves slot zero for this only on implicit object members.
+                if (index < 0) continue;
+                target = index - static_cast<int>(receiver);
+                if (target >= static_cast<int>(function.getNumParams())) continue;
+            }
+            const LifetimeCapture capture { source, target };
+            if (! llvm::is_contained(captures, capture)) captures.push_back(capture);
+        }
+    };
+    const auto read = [&](const clang::FunctionDecl& declaration) {
+        for (const auto* parameter : declaration.parameters())
+            for (const auto* attr : parameter->specific_attrs<Capture>())
+                append(static_cast<int>(parameter->getFunctionScopeIndex()), *attr);
+        if (! receiver || ! declaration.getTypeSourceInfo()) return;
+        auto location = declaration.getTypeSourceInfo()->getTypeLoc();
+        while (auto attributed = location.getAsAdjusted<clang::AttributedTypeLoc>()) {
+            if (const auto* attr = attributed.getAttrAs<Capture>()) append(-1, *attr);
+            location = attributed.getModifiedLoc();
+        }
+    };
+    for (const auto* declaration : function.redecls()) read(*declaration);
+    if (const auto* pattern = function.getTemplateInstantiationPattern();
+        pattern && pattern != &function && pattern->getNumParams() == function.getNumParams())
+        for (const auto* declaration : pattern->redecls()) read(*declaration);
+    return captures;
+}
+
 auto validate_lifetimes(const clang::Decl& declaration, clang::Sema& sema) -> void {
     if (const auto* record = llvm::dyn_cast<clang::CXXRecordDecl>(&declaration))
         return validate_record(*record, sema);

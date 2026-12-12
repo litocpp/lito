@@ -18,9 +18,21 @@ struct LifetimeBinding {
     auto operator<=>(const LifetimeBinding&) const = default;
 };
 
+inline constexpr int capture_global  = -2;
+inline constexpr int capture_unknown = -3;
+
+struct LifetimeCapture {
+    // Both slots use -1 for the implicit receiver.
+    int source;
+    int target;
+
+    auto operator<=>(const LifetimeCapture&) const = default;
+};
+
 auto lifetime_params(clang::QualType) -> std::vector<std::string>;
 auto field_lifetime(const clang::FieldDecl&) -> std::string;
 auto lifetime_bindings(const clang::FunctionDecl&) -> std::vector<LifetimeBinding>;
+auto lifetime_captures(const clang::FunctionDecl&) -> std::vector<LifetimeCapture>;
 auto has_lifetime_contract(const clang::FunctionDecl&) -> bool;
 auto validate_lifetimes(const clang::Decl&, clang::Sema&) -> void;
 

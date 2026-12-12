@@ -31,6 +31,7 @@ struct Borrow {
     bool                                     escaped {};
     bool                                     unproven {};
     bool                                     lifetime_only {};
+    bool                                     slot_reference {};
     EscapePath                               value_path;
 };
 

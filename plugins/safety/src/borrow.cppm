@@ -23,6 +23,7 @@ enum class SafetyProblem
     OutputBorrow,
     BorrowContract,
     LifetimeContract,
+    CaptureContract,
     MovedOwner,
     PossiblyMovedOwner,
     MoveWithBorrow,

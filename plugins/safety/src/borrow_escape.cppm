@@ -13,6 +13,29 @@ namespace safety_plugin
 using EscapeOrigins       = llvm::function_ref<PlaceSet(const clang::Expr*)>;
 using EscapePointerOutput = llvm::function_ref<void(const Place&, PlaceSet)>;
 
+struct BorrowInput {
+    const clang::Expr& expression;
+    clang::QualType    type;
+    const EscapeFact&  fact;
+};
+
+// An empty input clears the borrows of a definite destination.
+using EscapeUpdate = llvm::function_ref<void(const Place&, std::optional<BorrowInput>)>;
+
+enum class ElementOperation
+{
+    None,
+    Read,
+    Append,
+    Clear
+};
+struct ElementAccess {
+    ElementOperation operation {};
+    unsigned         first_argument {};
+};
+auto element_access(const clang::FunctionDecl&) -> ElementAccess;
+auto has_borrow_writes(const clang::FunctionDecl&, const EffectIndex&) -> bool;
+
 auto may_carry_borrow(const clang::ASTContext&, clang::QualType, unsigned depth = 8) -> bool;
 auto has_escape_operations(const clang::FunctionDecl&, const EffectIndex* = nullptr) -> bool;
 auto borrow_path_prefix(const EscapePath& prefix, const EscapePath& path) -> bool;
@@ -55,6 +78,7 @@ class BorrowEscapes {
         EscapeRecipe*              recipe {};
         SafetyDiagnostic           diagnose;
         EscapePointerOutput        pointer_output;
+        EscapeUpdate               update;
     };
 
     using Value = std::vector<Source>;
@@ -77,7 +101,8 @@ class BorrowEscapes {
                     const std::optional<RelativePlace>&,
                     const Value&,
                     clang::SourceLocation,
-                    SafetyProblem storage_problem = SafetyProblem::StoredBorrow) const -> void;
+                    SafetyProblem storage_problem = SafetyProblem::StoredBorrow,
+                    bool          unknown_target  = false) const -> void;
     auto check_lifetime(const Context&, const Value&, clang::SourceLocation) const -> void;
     auto make_call(const Context&, const Call&) const -> EscapeCall;
     auto instantiate(const Context&, const Call&, const EscapeFact&) const -> Value;
@@ -99,7 +124,8 @@ public:
                   const EffectIndex&,
                   bool          extracting = false,
                   EscapeRecipe* recipe     = nullptr,
-                  EscapePointerOutput      = {}) -> void;
+                  EscapePointerOutput      = {},
+                  EscapeUpdate             = {}) -> void;
 };
 
 } // namespace safety_plugin

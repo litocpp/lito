@@ -36,6 +36,7 @@ enum class Operation : unsigned
     OutputBorrow,
     BorrowContract,
     LifetimeContract,
+    CaptureContract,
     MovedOwner,
     PossiblyMovedOwner,
     MoveWithBorrow,
@@ -306,6 +307,11 @@ class Checker : public clang::RecursiveASTVisitor<Checker> {
                     report_with_origin(
                         Operation::OutputBorrow,
                         "safety: storing a borrow in an output that may outlive its source");
+                    break;
+                case SafetyProblem::CaptureContract:
+                    report_with_origin(
+                        Operation::CaptureContract,
+                        "safety: borrow is stored outside the declared capture targets");
                     break;
                 case SafetyProblem::LifetimeContract:
                     report_with_origin(
