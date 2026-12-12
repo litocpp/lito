@@ -9,6 +9,7 @@ import lito.cpp;
 import lito.system;
 import licrypto;
 import :build.script.support;
+import :build.script.error;
 import :build.generated.model;
 import :build.generated.depfile;
 
@@ -67,37 +68,7 @@ auto action_directory_digest(ref<rstd::path::Path> path) -> BuildScriptResult<St
     return Ok(rstd_try(licrypto::sha256_hex(identity.as_str())));
 }
 
-auto action_output_digest(ref<rstd::path::Path> path) -> BuildScriptResult<String> {
-    auto metadata = rstd::fs::symlink_metadata(path);
-    if (metadata.is_err())
-        return Err(BuildScriptError::Io(
-            "inspect action output"_Str, PathBuf::from(path), rstd::move(metadata).unwrap_err()));
-    if (metadata->is_symlink() || (! metadata->is_file() && ! metadata->is_dir()))
-        return Err(BuildScriptError::BuildToolAction(BuildToolActionError::InvalidInput(
-            PathBuf::from(path), "expected a regular file or directory"_Str)));
-    if (metadata->is_file()) {
-        auto digest = rstd_try(action_file_digest(path));
-        return Ok(rstd_try(
-            licrypto::sha256_hex(rstd::format("build-tool-file-v1\n{}", digest).as_str())));
-    }
-    auto opened = rstd::fs::read_dir(path);
-    if (opened.is_err())
-        return Err(BuildScriptError::Io(
-            "enumerate action output"_Str, PathBuf::from(path), rstd::move(opened).unwrap_err()));
-    auto entries = rstd::move(opened).unwrap();
-    auto records = Vec<String>::make();
-    for (auto item : entries) {
-        if (item.is_err())
-            return Err(BuildScriptError::Io(
-                "enumerate action output"_Str, PathBuf::from(path), rstd::move(item).unwrap_err()));
-        auto entry = rstd::move(item).unwrap();
-        auto name  = entry.file_name();
-        auto text  = name.as_os_str().to_str();
-        if (text.is_none())
-            return Err(BuildScriptError::Message("generated tree path must be UTF-8"_Str));
-        auto digest = rstd_try(action_output_digest(entry.path().as_path()));
-        records.push(rstd::format("{}:{}:{}", text->len(), *text, digest));
-    }
+auto action_tree_digest(Vec<String> records) -> BuildScriptResult<String> {
     rstd::slice_::sort_unstable(records.as_mut_slice().as_mut_ref());
     auto identity = "build-tool-tree-v1\n"_Str;
     for (const auto& record : records) {
@@ -105,6 +76,39 @@ auto action_output_digest(ref<rstd::path::Path> path) -> BuildScriptResult<Strin
         identity.push_ascii('\n');
     }
     return Ok(rstd_try(licrypto::sha256_hex(identity.as_str())));
+}
+
+auto action_output_digest(ref<rstd::path::Path> path) -> BuildScriptResult<String> {
+    auto walk =
+        rstd::fs::WalkDir::make(path).follow_root_links(false).contents_first(true).into_cursor();
+    auto levels = Vec<Vec<String>>::make();
+    while (auto item = walk.next()) {
+        if (item->is_err())
+            return Err(build_walk_error("inspect action output"_str, item->unwrap_err()));
+        auto entry = item->unwrap();
+        auto type  = entry.file_type();
+        auto depth = entry.depth();
+        if (! type.is_file() && ! type.is_dir())
+            return Err(BuildScriptError::BuildToolAction(BuildToolActionError::InvalidInput(
+                PathBuf::from(entry.path()), "expected a regular file or directory"_Str)));
+        // A child contributes one record to its parent, including an empty directory.
+        while (levels.len() < depth) levels.push(Vec<String>::make());
+        String digest;
+        if (type.is_file()) {
+            auto content = rstd_try(action_file_digest(entry.path()));
+            digest       = rstd_try(
+                licrypto::sha256_hex(rstd::format("build-tool-file-v1\n{}", content).as_str()));
+        } else {
+            auto records = levels.len() > depth ? levels.pop().unwrap() : Vec<String>::make();
+            digest       = rstd_try(action_tree_digest(rstd::move(records)));
+        }
+        if (depth == usize {}) return Ok(rstd::move(digest));
+        auto text = entry.file_name().to_str();
+        if (text.is_none())
+            return Err(BuildScriptError::Message("generated tree path must be UTF-8"_Str));
+        levels[depth - usize(1)].push(rstd::format("{}:{}:{}", text->len(), *text, digest));
+    }
+    return Err(BuildScriptError::Message(rstd::format("missing action output '{}'", path)));
 }
 
 enum class ActionDependencyKind
@@ -332,44 +336,25 @@ auto action_receipt_text(ref<str>                     identity,
 auto collect_action_outputs(ref<rstd::path::Path> root,
                             ref<rstd::path::Path> directory,
                             Vec<PathBuf>&         files) -> BuildScriptResult<empty> {
-    auto opened = rstd::fs::read_dir(directory);
-    if (opened.is_err()) {
-        return Err(BuildScriptError::Io("enumerate staged build-tool outputs"_Str,
-                                        PathBuf::from(directory),
-                                        rstd::move(opened).unwrap_err()));
-    }
-    auto entries = rstd::move(opened).unwrap();
-    for (auto item : entries) {
-        if (item.is_err()) {
-            return Err(BuildScriptError::Io("enumerate staged build-tool outputs"_Str,
-                                            PathBuf::from(directory),
-                                            rstd::move(item).unwrap_err()));
-        }
-        auto entry = rstd::move(item).unwrap();
-        auto type  = entry.file_type();
+    auto walk = rstd::fs::WalkDir::make(directory).follow_root_links(false).into_cursor();
+    while (auto item = walk.next()) {
+        if (item->is_err())
+            return Err(
+                build_walk_error("enumerate staged build-tool outputs"_str, item->unwrap_err()));
+        auto entry = item->unwrap();
         auto path  = entry.path();
-        if (type.is_err()) {
-            return Err(BuildScriptError::Io("inspect staged build-tool output"_Str,
-                                            PathBuf::from(path.as_path()),
-                                            rstd::move(type).unwrap_err()));
-        }
-        if (type->is_symlink()) {
+        auto type  = entry.file_type();
+        if (type.is_dir()) continue;
+        if (type.is_symlink())
             return Err(BuildScriptError::BuildToolAction(BuildToolActionError::InvalidOutput(
-                path.clone(), "produced output is a symlink"_Str)));
-        }
-        if (type->is_dir()) {
-            rstd_try(collect_action_outputs(root, path.as_path(), files));
-            continue;
-        }
-        if (! type->is_file()) {
+                PathBuf::from(path), "produced output is a symlink"_Str)));
+        if (! type.is_file() || entry.depth() == usize {})
             return Err(BuildScriptError::BuildToolAction(BuildToolActionError::InvalidOutput(
-                path.clone(), "produced output is not a regular file"_Str)));
-        }
-        auto relative = path.as_path().strip_prefix(root);
-        if (relative.is_none() || (*relative).is_empty()) {
+                PathBuf::from(path), "produced output is not a regular file"_Str)));
+        auto relative = path.strip_prefix(root);
+        if (relative.is_none() || relative->is_empty())
             return Err(BuildScriptError::BuildToolAction(BuildToolActionError::InvalidOutput(
-                path.clone(), "produced output escapes staging"_Str)));
-        }
+                PathBuf::from(path), "produced output escapes staging"_Str)));
         files.push(PathBuf::from(*relative));
     }
     return Ok(empty {});

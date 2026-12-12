@@ -333,51 +333,21 @@ auto read_toml_file(ref<rstd::path::Path> path) -> cargo::FlatpakExportResult<To
     return Ok(rstd::move(parsed).unwrap());
 }
 
-auto child_directories(ref<rstd::path::Path> directory)
-    -> cargo::FlatpakExportResult<Vec<PathBuf>> {
-    auto opened = rstd::fs::read_dir(directory);
-    if (opened.is_err()) {
-        return Err(cargo::FlatpakExportError::Io("enumerate Cargo Git checkout"_Str,
-                                                 PathBuf::from(directory),
-                                                 rstd::move(opened).unwrap_err()));
-    }
-    auto result  = Vec<PathBuf>::make();
-    auto entries = rstd::move(opened).unwrap();
-    for (auto next : entries) {
-        if (next.is_err()) {
-            return Err(cargo::FlatpakExportError::Io("enumerate Cargo Git checkout"_Str,
-                                                     PathBuf::from(directory),
-                                                     rstd::move(next).unwrap_err()));
-        }
-        auto entry = rstd::move(next).unwrap();
-        auto type  = entry.file_type();
-        if (type.is_err()) {
-            auto path = entry.path();
-            return Err(cargo::FlatpakExportError::Io("inspect Cargo Git checkout entry"_Str,
-                                                     PathBuf::from(path.as_path()),
-                                                     rstd::move(type).unwrap_err()));
-        }
-        if (! type->is_dir() || type->is_symlink()) continue;
-        auto name = entry.file_name().into_string();
-        if (name.is_err()) {
-            return Err(cargo::FlatpakExportError::Message(
-                rstd::format("Cargo Git checkout '{}' contains a non-UTF-8 directory", directory)));
-        }
-        auto text = name->as_str();
-        if (text == ".git"_str || text == "target"_str) continue;
-        result.push(entry.path());
-    }
-    return Ok(rstd::move(result));
-}
+struct CargoWorkspace {
+    usize depth;
+    Toml  table;
+};
 
-auto scan_repository_directory(ref<rstd::path::Path> directory,
-                               ref<rstd::path::Path> root,
-                               Option<Toml>          inherited_workspace,
-                               rstd::collections::BTreeMap<String, ScannedPackage>& packages)
+auto scan_repository_manifest(const rstd::fs::WalkCursorEntry&                     directory,
+                              ref<rstd::path::Path>                                root,
+                              Vec<CargoWorkspace>&                                 workspaces,
+                              rstd::collections::BTreeMap<String, ScannedPackage>& packages)
     -> cargo::FlatpakExportResult<empty> {
-    auto manifest  = PathBuf::from(directory).join(PathBuf::from("Cargo.toml"_str).as_path());
-    auto metadata  = rstd::fs::symlink_metadata(manifest.as_path());
-    auto workspace = rstd::move(inherited_workspace);
+    while (! workspaces.is_empty() &&
+           workspaces[workspaces.len() - usize(1)].depth >= directory.depth())
+        (void)workspaces.pop();
+    auto manifest = PathBuf::from(directory.path()).join("Cargo.toml"_str);
+    auto metadata = rstd::fs::symlink_metadata(manifest.as_path());
     if (metadata.is_ok()) {
         if (! metadata->is_file() || metadata->is_symlink()) {
             return Err(cargo::FlatpakExportError::Message(
@@ -388,7 +358,7 @@ auto scan_repository_directory(ref<rstd::path::Path> directory,
         auto local_workspace = document.get("workspace"_str);
         if (local_workspace.is_some()) {
             rstd_try(toml_table(**local_workspace, "Cargo manifest workspace"_str));
-            workspace = Some((**local_workspace).clone());
+            workspaces.push(CargoWorkspace { directory.depth(), (**local_workspace).clone() });
         }
         auto package = document.get("package"_str);
         if (package.is_some()) {
@@ -399,17 +369,14 @@ auto scan_repository_directory(ref<rstd::path::Path> directory,
                     root,
                     name.as_str())));
             }
-            auto relative = directory.strip_prefix(root);
-            if (relative.is_none()) {
-                return Err(cargo::FlatpakExportError::Message(rstd::format(
-                    "Cargo package directory '{}' escapes checkout '{}'", directory, root)));
-            }
             packages.insert(
                 rstd::move(name),
                 ScannedPackage {
-                    .relative  = PathBuf::from(*relative),
+                    .relative  = PathBuf::from(directory.relative_path()),
                     .document  = rstd::move(document),
-                    .workspace = workspace.is_some() ? Some(workspace->clone()) : None<Toml>(),
+                    .workspace = workspaces.is_empty()
+                                     ? None<Toml>()
+                                     : Some(workspaces[workspaces.len() - usize(1)].table.clone()),
                 });
         }
         (void)root_table;
@@ -421,20 +388,38 @@ auto scan_repository_directory(ref<rstd::path::Path> directory,
                                                      rstd::move(error)));
         }
     }
-    auto children = rstd_try(child_directories(directory));
-    for (const auto& child : children) {
-        auto child_workspace = workspace.is_some() ? Some(workspace->clone()) : None<Toml>();
-        rstd_try(scan_repository_directory(
-            child.as_path(), root, rstd::move(child_workspace), packages));
-    }
     return Ok(empty {});
 }
 
 auto scan_repository(const cargo::GitCheckout& checkout)
     -> cargo::FlatpakExportResult<ScannedRepository> {
-    auto packages = rstd::collections::BTreeMap<String, ScannedPackage>::make();
-    rstd_try(scan_repository_directory(
-        checkout.root.as_path(), checkout.root.as_path(), None(), packages));
+    auto packages   = rstd::collections::BTreeMap<String, ScannedPackage>::make();
+    auto workspaces = Vec<CargoWorkspace>::make();
+    auto root       = checkout.root.as_path();
+    auto walk       = rstd::fs::WalkDir::make(root).into_cursor();
+    while (auto item = walk.next()) {
+        if (item->is_err()) {
+            auto error = item->unwrap_err();
+            auto path  = PathBuf::from(error.path());
+            return Err(cargo::FlatpakExportError::Io("enumerate Cargo Git checkout"_Str,
+                                                     rstd::move(path),
+                                                     rstd::move(error).into_io_error().unwrap()));
+        }
+        auto entry = item->unwrap();
+        if (entry.depth() != usize {}) {
+            if (! entry.file_type().is_dir()) continue;
+            auto name = entry.file_name().to_str();
+            if (name.is_none())
+                return Err(cargo::FlatpakExportError::Message(
+                    rstd::format("Cargo Git checkout '{}' contains a non-UTF-8 directory",
+                                 entry.path().parent().unwrap())));
+            if (*name == ".git"_str || *name == "target"_str) {
+                walk.skip_current_dir();
+                continue;
+            }
+        }
+        rstd_try(scan_repository_manifest(entry, root, workspaces, packages));
+    }
     if (packages.is_empty()) {
         return Err(cargo::FlatpakExportError::Message(
             rstd::format("Cargo Git checkout '{}' contains no packages", checkout.root.as_path())));

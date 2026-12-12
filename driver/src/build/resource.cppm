@@ -18,50 +18,35 @@ using namespace rstd::literals;
 namespace lito
 {
 
-auto collect_resource_files(ref<rstd::path::Path> root,
-                            ref<rstd::path::Path> directory,
-                            Vec<PathBuf>&         files) -> BuildScriptResult<empty> {
-    auto opened = rstd::fs::read_dir(directory);
-    if (opened.is_err()) {
-        return Err(BuildScriptError::Io("enumerate runtime resource"_Str,
-                                        PathBuf::from(directory),
-                                        rstd::move(opened).unwrap_err()));
-    }
-    auto entries = rstd::move(opened).unwrap();
-    for (auto item : entries) {
-        if (item.is_err()) {
-            return Err(BuildScriptError::Io("enumerate runtime resource"_Str,
-                                            PathBuf::from(directory),
-                                            rstd::move(item).unwrap_err()));
+auto collect_resource_files(ref<rstd::path::Path> root) -> BuildScriptResult<Vec<PathBuf>> {
+    auto files = Vec<PathBuf>::make();
+    auto walk  = rstd::fs::WalkDir::make(root).follow_root_links(false).into_cursor();
+    while (auto item = walk.next()) {
+        if (item->is_err()) {
+            auto error     = item->unwrap_err();
+            auto operation = error.depth() == usize {} ? "inspect runtime resource"_str
+                                                       : "enumerate runtime resource"_str;
+            return Err(build_walk_error(operation, rstd::move(error)));
         }
-        auto entry = rstd::move(item).unwrap();
+        auto entry = item->unwrap();
         auto type  = entry.file_type();
-        auto path  = entry.path();
-        if (type.is_err()) {
-            return Err(BuildScriptError::Io("inspect runtime resource"_Str,
-                                            PathBuf::from(path.as_path()),
-                                            rstd::move(type).unwrap_err()));
-        }
-        if (type->is_symlink()) {
+        if (type.is_dir()) continue;
+        if (entry.depth() == usize {})
             return Err(BuildScriptError::Message(
-                rstd::format("runtime resource '{}' contains symlink '{}'", root, path.as_path())));
-        }
-        if (type->is_dir()) {
-            rstd_try(collect_resource_files(root, path.as_path(), files));
-            continue;
-        }
-        if (! type->is_file()) {
+                rstd::format("runtime resource '{}' must be a directory", root)));
+        if (type.is_symlink())
+            return Err(BuildScriptError::Message(
+                rstd::format("runtime resource '{}' contains symlink '{}'", root, entry.path())));
+        if (! type.is_file())
             return Err(BuildScriptError::Message(rstd::format(
-                "runtime resource '{}' contains unsupported entry '{}'", root, path.as_path())));
-        }
-        auto relative = path.as_path().strip_prefix(root);
-        if (relative.is_none() || (*relative).is_empty()) {
-            return Err(BuildScriptError::Message(
-                rstd::format("runtime resource file '{}' escapes '{}'", path.as_path(), root)));
-        }
-        files.push(PathBuf::from(*relative));
+                "runtime resource '{}' contains unsupported entry '{}'", root, entry.path())));
+        files.push(PathBuf::from(entry.relative_path()));
     }
-    return Ok(empty {});
+    rstd::slice_::sort_unstable_by(
+        files.as_mut_slice().as_mut_ref(), [](const PathBuf& left, const PathBuf& right) {
+            return left.as_path().to_string_lossy() < right.as_path().to_string_lossy();
+        });
+    return Ok(rstd::move(files));
 }
 
 auto resource_identity(ref<rstd::path::Path> root, const Vec<PathBuf>& files)
@@ -102,22 +87,7 @@ namespace lito
 {
 
 auto runtime_resource_directory_identity(ref<rstd::path::Path> root) -> BuildScriptResult<String> {
-    auto inspected = rstd::fs::symlink_metadata(root);
-    if (inspected.is_err()) {
-        return Err(BuildScriptError::Io("inspect runtime resource"_Str,
-                                        PathBuf::from(root),
-                                        rstd::move(inspected).unwrap_err()));
-    }
-    if (inspected->is_symlink() || ! inspected->is_dir()) {
-        return Err(BuildScriptError::Message(
-            rstd::format("runtime resource '{}' must be a directory", root)));
-    }
-    auto files = Vec<PathBuf>::make();
-    rstd_try(collect_resource_files(root, root, files));
-    rstd::slice_::sort_unstable_by(
-        files.as_mut_slice().as_mut_ref(), [](const PathBuf& left, const PathBuf& right) {
-            return left.as_path().to_string_lossy() < right.as_path().to_string_lossy();
-        });
+    auto files = rstd_try(collect_resource_files(root));
     if (files.is_empty()) {
         return Err(BuildScriptError::Message(rstd::format("runtime resource '{}' is empty", root)));
     }
@@ -159,12 +129,7 @@ auto resolve_runtime_resources(const cpp::PackageMetadata&                metada
                 return Err(BuildScriptError::Message(rstd::format(
                     "runtime resource '{}' escapes generated package root", requested.as_path())));
             }
-            auto files = Vec<PathBuf>::make();
-            rstd_try(collect_resource_files(canonical->as_path(), canonical->as_path(), files));
-            rstd::slice_::sort_unstable_by(
-                files.as_mut_slice().as_mut_ref(), [](const PathBuf& left, const PathBuf& right) {
-                    return left.as_path().to_string_lossy() < right.as_path().to_string_lossy();
-                });
+            auto files = rstd_try(collect_resource_files(canonical->as_path()));
             if (files.is_empty()) {
                 return Err(BuildScriptError::Message(
                     rstd::format("runtime resource '{}' is empty", requested.as_path())));

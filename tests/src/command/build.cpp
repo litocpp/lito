@@ -1016,6 +1016,70 @@ lito.run({tool = lito.tool("generator"), cwd = ".",
     ASSERT_TRUE(crlf.is_ok());
 }
 
+TEST_F(BuildCommand, DirectoryActionsTrackNestedResourcesAndEmptyDirectories) {
+    const ProjectFile files[] = {
+        { "lito.toml"_str, R"toml([package]
+name = "tree-tool"
+version = "0.1.0"
+[[bin]]
+name = "tree-tool"
+sources = ["main.cpp"]
+link-stdlib = false
+resources = [{ name = "site", root = "generated", path = "assets/site" }]
+[build-tools.generator]
+path = "tools/generate"
+)toml"_str },
+        { "build.lua"_str, R"lua(lito.run({tool = lito.tool("generator"), cwd = ".",
+  args = {"@INPUT:1@", "@OUTPUT:1@"}, inputs = {"content"},
+  outputs = {{path = "assets/site", directory = true}}})
+)lua"_str },
+        { "main.cpp"_str, "int main() { return 0; }\n"_str },
+        { "content/nested/data"_str, "first\n"_str },
+        { "tools/generate"_str,
+          R"sh(#!/bin/sh
+set -eu
+mkdir -p "$2/nested" "$2/empty"
+while IFS= read -r line; do printf '%s\n' "$line"; done < "$1/nested/data" > "$2/nested/data"
+printf 'root\n' > "$2/z"
+)sh"_str,
+          lito::source::SourceFileMode::Executable },
+    };
+    auto project            = materialize("tree-tool"_str, files).unwrap();
+    auto output             = build_root("tree-tool"_str);
+    auto request            = build_request(project.root.as_path(),
+                                            output.as_path(),
+                                            Vec<String>::make(),
+                                            build_profile("release"_str));
+    request.sources.network = lito::source::NetworkPolicy::Offline;
+    auto capture            = GeneratedScanOrderCapture {};
+    request.observer        = Some(lito::BuildEventSink {
+        .context = rstd::addressof(capture),
+        .notify  = capture_generated_scan_order,
+    });
+    auto build              = [&](lito::BuildEventKind expected) {
+        capture.events.clear();
+        auto built = lito::build(request).unwrap();
+        EXPECT_TRUE(capture.events.iter().any([&](auto event) {
+            return event->kind == expected;
+        }));
+        return rstd::move(built.runtime_resources[usize {}]);
+    };
+    auto first = build(lito::BuildEventKind::BuildToolRun);
+    ASSERT_EQ(first.files.len(), usize(2));
+    EXPECT_EQ(first.files[usize {}].as_path(), ref<rstd::path::Path>("nested/data"_str));
+    auto warm = build(lito::BuildEventKind::BuildToolRunReuse);
+    EXPECT_EQ(first.identity, warm.identity);
+    auto empty_dir = first.root.join("empty"_str);
+    rstd::fs::remove_dir(empty_dir.as_path()).unwrap();
+    auto restored = build(lito::BuildEventKind::BuildToolRun);
+    EXPECT_TRUE(rstd::fs::metadata(empty_dir.as_path()).unwrap().is_dir());
+    EXPECT_EQ(first.identity, restored.identity);
+    auto input = project.root.join("content/nested/data"_str);
+    rstd::fs::write(input.as_path(), "changed\n"_bytes).unwrap();
+    auto changed = build(lito::BuildEventKind::BuildToolRun);
+    EXPECT_NE(first.identity, changed.identity);
+}
+
 TEST_F(BuildCommand, PathToolActionsInvalidateOnInputsOutputsAndExecutableContent) {
     const ProjectFile files[] = {
         { "lito.toml"_str, R"toml([package]
@@ -1275,25 +1339,13 @@ sources = ["value.cppm", "main.cpp"]
     EXPECT_EQ(warm->compile_execution.cache_check.evaluations, warm->reused);
     EXPECT_TRUE(warm->stage_timing.attributed() <=
                 warm->stage_timing.timing(lito::BuildStage::Total).total);
-    auto paths   = Vec<PathBuf>::make();
-    auto collect = [&](auto&& self, ref<rstd::path::Path> directory) -> bool {
-        auto opened = rstd::fs::read_dir(directory);
-        if (opened.is_err()) return false;
-        auto entries = rstd::move(opened).unwrap();
-        for (auto next = entries.next(); next.is_some(); next = entries.next()) {
-            auto item = rstd::move(next).unwrap();
-            if (item.is_err()) return false;
-            auto entry = rstd::move(item).unwrap();
-            auto type  = entry.file_type();
-            if (type.is_err()) return false;
-            if (type->is_dir()) {
-                if (! self(self, entry.path().as_path())) return false;
-            } else if (type->is_file())
-                paths.push(entry.path());
-        }
-        return true;
-    };
-    ASSERT_TRUE(collect(collect, output.as_path()));
+    auto paths = Vec<PathBuf>::make();
+    auto walk  = rstd::fs::WalkDir::make(output.as_path()).min_depth(usize(1)).into_iter();
+    for (auto item : walk) {
+        ASSERT_TRUE(item.is_ok());
+        auto entry = item.unwrap();
+        if (entry.file_type().is_file()) paths.push(rstd::move(entry).into_path());
+    }
     constexpr ref<str> suffixes[] = { ".o"_str, ".pcm"_str };
     for (auto suffix : suffixes) {
         auto found = false;
@@ -1321,21 +1373,27 @@ sources = ["value.cppm", "main.cpp"]
         }
         EXPECT_TRUE(found);
     }
-    auto layout = lito::BuildLayout::create(project->root.as_path(), output.as_path(), "debug"_str);
-    ASSERT_TRUE(layout.is_ok());
+    auto layout =
+        lito::BuildLayout::resolve(project->root.as_path(), output.as_path(), "debug"_str);
     auto target = lito::package::PackageTargetId {
         .package = "cache-output-check"_Str,
         .kind    = lito::package::PackageTargetKind::Binary,
         .name    = "cache-output-check"_Str,
     };
-    auto receipt = layout->cache_unit(target, PathBuf::from("main.cpp"_str).as_path());
+    auto receipt = layout.cache_unit(target, "main.cpp"_str);
     ASSERT_TRUE(receipt.is_ok());
+    auto stale      = layout.cache_unit(target, "stale/deep/old.cpp"_str).unwrap();
+    auto stale_root = stale.as_path().parent().unwrap().parent().unwrap();
+    rstd::fs::create_dir_all(stale.as_path().parent().unwrap()).unwrap();
+    rstd::fs::write(stale.as_path(), "{}"_bytes).unwrap();
     auto receipt_exists = rstd::fs::exists(receipt->as_path());
     ASSERT_TRUE(receipt_exists.is_ok() && *receipt_exists);
     ASSERT_TRUE(rstd::fs::write(receipt->as_path(), "{invalid"_str.as_bytes()).is_ok());
     auto repaired_receipt = lito::build(request);
     ASSERT_TRUE(repaired_receipt.is_ok());
     EXPECT_EQ(repaired_receipt->compiled, usize(1));
+    EXPECT_FALSE(rstd::fs::exists(stale_root).unwrap());
+    EXPECT_TRUE(rstd::fs::exists(receipt->as_path()).unwrap());
     auto after_receipt = lito::build(request);
     ASSERT_TRUE(after_receipt.is_ok());
     EXPECT_EQ(after_receipt->compiled, usize {});

@@ -320,23 +320,11 @@ auto write_executable(ref<rstd::path::Path> path) -> bool {
 }
 
 auto regular_file_count(ref<rstd::path::Path> directory) -> Option<usize> {
-    auto opened = rstd::fs::read_dir(directory);
-    if (opened.is_err()) return None();
-    auto count   = usize {};
-    auto entries = rstd::move(opened).unwrap();
-    for (auto next = entries.next(); next.is_some(); next = entries.next()) {
-        auto item = rstd::move(next).unwrap();
-        if (item.is_err()) return None();
-        auto entry = rstd::move(item).unwrap();
-        auto type  = entry.file_type();
-        if (type.is_err()) return None();
-        if (type->is_file()) {
-            ++count;
-        } else if (type->is_dir()) {
-            auto nested = regular_file_count(entry.path().as_path());
-            if (nested.is_none()) return None();
-            count += *nested;
-        }
+    auto count = usize {};
+    auto walk  = rstd::fs::WalkDir::make(directory).min_depth(usize(1)).into_cursor();
+    while (auto item = walk.next()) {
+        if (item->is_err()) return None();
+        if (item->unwrap().file_type().is_file()) ++count;
     }
     return Some(count);
 }

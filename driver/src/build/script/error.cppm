@@ -38,6 +38,19 @@ using BuildScriptResult = Result<T, BuildScriptError>;
 
 } // namespace lito
 
+namespace lito
+{
+
+auto build_walk_error(ref<str> operation, rstd::fs::WalkError error) -> BuildScriptError {
+    if (error.io_error().is_none())
+        return BuildScriptError::Message(rstd::format("{} ({})", operation, error));
+    auto path = PathBuf::from(error.path());
+    return BuildScriptError::Io(
+        String::make(operation), rstd::move(path), rstd::move(error).into_io_error().unwrap());
+}
+
+} // namespace lito
+
 export namespace rstd
 {
 

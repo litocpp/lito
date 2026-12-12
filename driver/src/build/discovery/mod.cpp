@@ -83,48 +83,30 @@ auto resolve_declared_source(ref<rstd::path::Path> source_root,
 auto collect_format_directory(ref<rstd::path::Path> source_root,
                               ref<rstd::path::Path> directory,
                               Vec<SourceEntry>&     entries) -> cpp::SourceDiscoveryResult<empty> {
-    auto opened = rstd::fs::read_dir(directory);
-    if (opened.is_err()) {
-        return Err(cpp::SourceDiscoveryError::Io(
-            "enumerate"_Str, PathBuf::from(directory), rstd::move(opened).unwrap_err()));
-    }
-    auto stream = rstd::move(opened).unwrap();
-    for (auto item : stream) {
-        if (item.is_err()) {
-            return Err(cpp::SourceDiscoveryError::Io(
-                "enumerate"_Str, PathBuf::from(directory), rstd::move(item).unwrap_err()));
+    auto files = lito::manifest::ConventionalSourceFiles(directory);
+    for (;;) {
+        auto file = files.next();
+        if (file.is_err()) {
+            auto error = file.unwrap_err();
+            if (error.is_Io()) {
+                auto& io = error.as_Io();
+                return Err(cpp::SourceDiscoveryError::Io(
+                    rstd::move(io.operation), rstd::move(io.path), rstd::move(io.source)));
+            }
+            return Err(cpp::SourceDiscoveryError::Message(rstd::format("{}", error)));
         }
-        auto entry = rstd::move(item).unwrap();
-        auto type  = entry.file_type();
-        if (type.is_err()) {
-            auto path = entry.path();
-            return Err(cpp::SourceDiscoveryError::Io(
-                "inspect entry"_Str, PathBuf::from(path.as_path()), rstd::move(type).unwrap_err()));
-        }
-        auto path = entry.path();
-        if (type->is_dir()) {
-            auto manifest = lito::manifest::try_locate_manifest(path.as_path());
-            if (manifest.is_err())
-                return Err(cpp::SourceDiscoveryError::Message(
-                    rstd::format("cannot inspect nested package: {}", manifest.unwrap_err())));
-            if (manifest->is_some()) continue;
-            auto nested = collect_format_directory(source_root, path.as_path(), entries);
-            if (nested.is_err()) return nested;
-            continue;
-        }
-        if (! type->is_file() || ! lito::manifest::supported_manifest_source(path.as_path()))
-            continue;
-        auto canonical = rstd::fs::canonicalize(path.as_path());
+        if (file->is_none()) break;
+        auto path      = **file;
+        auto canonical = rstd::fs::canonicalize(path);
         if (canonical.is_err()) {
-            return Err(cpp::SourceDiscoveryError::Io("resolve candidate"_Str,
-                                                     PathBuf::from(path.as_path()),
-                                                     rstd::move(canonical).unwrap_err()));
+            return Err(cpp::SourceDiscoveryError::Io(
+                "resolve candidate"_Str, PathBuf::from(path), rstd::move(canonical).unwrap_err()));
         }
         auto resolved = rstd::move(canonical).unwrap();
         auto relative = resolved.as_path().strip_prefix(source_root);
         if (relative.is_none() || (*relative).is_empty()) {
-            return Err(cpp::SourceDiscoveryError::Message(rstd::format(
-                "source candidate '{}' resolves outside package root", path.as_path())));
+            return Err(cpp::SourceDiscoveryError::Message(
+                rstd::format("source candidate '{}' resolves outside package root", path)));
         }
         auto key = path_text(*relative);
         if (key.is_err()) return Err(rstd::move(key).unwrap_err());

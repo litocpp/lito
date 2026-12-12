@@ -109,49 +109,6 @@ auto conventional_source(ref<rstd::path::Path> source_root, ref<rstd::path::Path
     });
 }
 
-auto collect_conventional_sources(ref<rstd::path::Path>    source_root,
-                                  ref<rstd::path::Path>    directory,
-                                  Vec<ConventionalSource>& sources) -> ManifestSchemaResult<empty> {
-    auto opened = rstd::fs::read_dir(directory);
-    if (opened.is_err()) {
-        return Err(ManifestSchemaError::Io("conventional benchmark"_Str,
-                                           "enumerate directory"_Str,
-                                           PathBuf::from(directory),
-                                           rstd::move(opened).unwrap_err()));
-    }
-    auto stream = rstd::move(opened).unwrap();
-    for (auto item : stream) {
-        if (item.is_err()) {
-            return Err(ManifestSchemaError::Io("conventional benchmark"_Str,
-                                               "enumerate directory"_Str,
-                                               PathBuf::from(directory),
-                                               rstd::move(item).unwrap_err()));
-        }
-        auto entry = rstd::move(item).unwrap();
-        auto type  = entry.file_type();
-        if (type.is_err()) {
-            return Err(ManifestSchemaError::Io("conventional benchmark"_Str,
-                                               "inspect entry"_Str,
-                                               PathBuf::from(entry.path().as_path()),
-                                               rstd::move(type).unwrap_err()));
-        }
-        auto path = entry.path();
-        if (type->is_dir()) {
-            auto nested_manifest = try_locate_manifest(path.as_path());
-            if (nested_manifest.is_err()) {
-                return Err(
-                    rstd::into<ManifestSchemaError>(rstd::move(nested_manifest).unwrap_err()));
-            }
-            if (nested_manifest->is_some()) continue;
-            rstd_try(collect_conventional_sources(source_root, path.as_path(), sources));
-            continue;
-        }
-        if (! type->is_file() || ! supported_manifest_source(path.as_path())) continue;
-        sources.push(rstd_try(conventional_source(source_root, path.as_path())));
-    }
-    return Ok(empty {});
-}
-
 auto path_name(ref<rstd::path::Path> path, ref<str> context) -> ManifestSchemaResult<String> {
     auto name = path.file_name();
     if (name.is_none())
@@ -313,7 +270,9 @@ auto discover_conventional_benchmarks(ref<rstd::path::Path>             package_
                 path.as_path())));
         }
         auto sources = Vec<ConventionalSource>::make();
-        rstd_try(collect_conventional_sources(source_root, path.as_path(), sources));
+        auto files   = ConventionalSourceFiles(path.as_path());
+        while (auto file = rstd_try(files.next()))
+            sources.push(rstd_try(conventional_source(source_root, *file)));
         rstd::slice_::sort_unstable_by(
             sources.as_mut_slice().as_mut_ref(),
             [](const ConventionalSource& left, const ConventionalSource& right) {

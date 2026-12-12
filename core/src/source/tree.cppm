@@ -213,25 +213,34 @@ auto lito::source::SourcePath::parse(ref<str> value) -> SourceTreeResult<SourceP
     return Ok(SourcePath(String::make(value)));
 }
 
-auto lito::source::SourcePath::from_relative_path(ref<rstd::path::Path> value)
-    -> SourceTreeResult<SourcePath> {
+namespace lito::source
+{
+
+auto relative_source_path_text(ref<rstd::path::Path> value) -> SourceTreeResult<String> {
     auto portable   = String::make();
     auto components = value.components();
     for (auto component : components) {
         if (! component.is_normal()) {
-            auto path = value.as_os_str().to_string_lossy();
-            return invalid_source_path(path.as_str(), "path must be relative and normalized"_str);
+            return Err(SourceTreeError::InvalidPath(value.to_string_lossy(),
+                                                    "path must be relative and normalized"_Str));
         }
         auto text = component.as_os_str().to_str();
         if (text.is_none()) {
-            auto path = value.as_os_str().to_string_lossy();
-            return invalid_source_path(path.as_str(), "path components must be valid UTF-8"_str);
+            return Err(SourceTreeError::InvalidPath(value.to_string_lossy(),
+                                                    "path components must be valid UTF-8"_Str));
         }
         if (! portable.is_empty()) portable.push_ascii(u8('/'));
         portable.push_str(*text);
     }
+    return Ok(rstd::move(portable));
+}
+
+auto SourcePath::from_relative_path(ref<rstd::path::Path> value) -> SourceTreeResult<SourcePath> {
+    auto portable = rstd_try(relative_source_path_text(value));
     return parse(portable.as_str());
 }
+
+} // namespace lito::source
 
 auto source_tree_conflict(ref<str> path, String reason) -> SourceTreeResult<empty> {
     return Err(SourceTreeError::Conflict(path.into(), rstd::move(reason)));

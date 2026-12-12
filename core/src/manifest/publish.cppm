@@ -176,7 +176,7 @@ auto glob_can_target_descendant(const Vec<String>& pattern,
                pattern, root, pattern_index + usize(1), root_index + usize(1));
 }
 
-auto fixed_directory(ref<str> name, ref<str> portable) noexcept -> bool {
+auto fixed_directory(ref<rstd::ffi::OsStr> name, ref<str> portable) noexcept -> bool {
     return name == ".git"_str || name == ".hg"_str || name == ".svn"_str || name == ".lito"_str ||
            portable == "build"_str;
 }
@@ -282,47 +282,33 @@ auto append_file(FileSetState&             state,
     return Ok(empty {});
 }
 
-auto collect_directory(FileSetState& state, ref<rstd::path::Path> physical, ref<str> prefix)
-    -> PackageFileSetResult<empty> {
-    state.directories.push(PathBuf::from(physical));
-    auto opened = rstd::fs::read_dir(physical);
-    if (opened.is_err()) {
-        return Err(PackageFileSetError {
-            .message = rstd::format(
-                "cannot enumerate package directory '{}': {}", physical, opened.unwrap_err()) });
-    }
-    auto entries = rstd::move(opened).unwrap();
-    for (auto item : entries) {
-        if (item.is_err()) {
-            return Err(PackageFileSetError {
-                .message = rstd::format(
-                    "cannot enumerate package directory '{}': {}", physical, item.unwrap_err()) });
-        }
-        auto entry = rstd::move(item).unwrap();
-        auto name  = entry.file_name();
-        auto text  = name.as_os_str().to_str();
-        if (text.is_none()) {
+auto collect_package_files(FileSetState& state) -> PackageFileSetResult<empty> {
+    auto root = state.manifest.root.as_path();
+    state.directories.push(PathBuf::from(root));
+    auto walk = rstd::fs::WalkDir::make(root).min_depth(usize(1)).into_cursor();
+    while (auto item = walk.next()) {
+        if (item->is_err())
             return Err(PackageFileSetError {
                 .message =
-                    rstd::format("package directory '{}' contains a non-UTF-8 name", physical) });
-        }
-        auto portable =
-            prefix.is_empty() ? String::make(*text) : rstd::format("{}/{}", prefix, *text);
-        auto path = entry.path();
-        auto type = entry.file_type();
-        if (type.is_err()) {
+                    rstd::format("cannot enumerate package directory ({})", item->unwrap_err()) });
+        auto entry    = item->unwrap();
+        auto path     = entry.path();
+        auto relative = lito::source::relative_source_path_text(entry.relative_path());
+        if (relative.is_err())
             return Err(PackageFileSetError {
-                .message = rstd::format(
-                    "cannot inspect package entry '{}': {}", path.as_path(), type.unwrap_err()) });
-        }
-        if (type->is_dir()) {
-            if (fixed_directory(*text, portable.as_str()) ||
-                under_policy_root(path.as_path(), state.policy)) {
+                .message = rstd::format("package directory '{}' contains a non-UTF-8 name",
+                                        path.parent().unwrap()) });
+        auto portable = relative.unwrap();
+        auto type     = entry.file_type();
+        if (type.is_dir()) {
+            if (fixed_directory(entry.file_name(), portable.as_str()) ||
+                under_policy_root(path, state.policy)) {
                 state.pruned_roots.push(rstd::move(portable));
+                walk.skip_current_dir();
                 continue;
             }
-            if (rstd_try(nested_manifest(path.as_path()))) {
-                state.directories.push(path.clone());
+            state.directories.push(PathBuf::from(path));
+            if (rstd_try(nested_manifest(path))) {
                 if (explicit_pattern_crosses_nested(state, portable.as_str())) {
                     return Err(PackageFileSetError {
                         .message =
@@ -330,29 +316,25 @@ auto collect_directory(FileSetState& state, ref<rstd::path::Path> physical, ref<
                                          portable) });
                 }
                 state.pruned_roots.push(rstd::move(portable));
-                continue;
+                walk.skip_current_dir();
             }
-            rstd_try(collect_directory(state, path.as_path(), portable.as_str()));
             continue;
         }
-        if (type->is_symlink() || ! type->is_file()) {
+        if (! type.is_file()) {
             return Err(PackageFileSetError {
-                .message =
-                    rstd::format("published entry '{}' must be a regular file", path.as_path()) });
+                .message = rstd::format("published entry '{}' must be a regular file", path) });
         }
-        if (under_policy_root(path.as_path(), state.policy) ||
-            is_archive_path(path.as_path(), state.policy)) {
+        if (under_policy_root(path, state.policy) || is_archive_path(path, state.policy)) {
             state.pruned_roots.push(rstd::move(portable));
             continue;
         }
-        auto metadata = rstd::fs::symlink_metadata(path.as_path());
+        auto metadata = entry.metadata();
         if (metadata.is_err()) {
             return Err(PackageFileSetError {
-                .message = rstd::format("cannot inspect package file '{}': {}",
-                                        path.as_path(),
-                                        metadata.unwrap_err()) });
+                .message = rstd::format(
+                    "cannot inspect package file '{}' ({})", path, metadata.unwrap_err()) });
         }
-        rstd_try(append_file(state, path.as_path(), portable.as_str(), *metadata));
+        rstd_try(append_file(state, path, portable.as_str(), *metadata));
     }
     return Ok(empty {});
 }
@@ -637,7 +619,7 @@ auto lito::manifest::PackageFileSetResolver::resolve(const PackageManifest&     
     for (const auto& pattern : manifest.publish.exclude) {
         state.excludes.push(rstd_try(parse_glob(pattern.as_str())));
     }
-    rstd_try(collect_directory(state, manifest.root.as_path(), ""_str));
+    rstd_try(collect_package_files(state));
     for (const auto& pattern : state.includes) {
         if (pattern.matches == usize {}) {
             return Err(PackageFileSetError {

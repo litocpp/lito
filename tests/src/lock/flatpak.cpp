@@ -221,6 +221,11 @@ TEST(Lock, CargoAttachmentProjectsGitWorkspacePackage) {
     auto checkout = cargo_fixture_path(owner, "checkout"_str);
     auto member   = checkout.join(PathBuf::from("member"_str).as_path());
     ASSERT_TRUE(rstd::fs::create_dir_all(member.as_path()).is_ok());
+    for (auto name : array<ref<str>, 2> { ".git"_str, "target"_str }) {
+        auto ignored = member.join(name);
+        rstd::fs::create_dir(ignored.as_path()).unwrap();
+        ASSERT_TRUE(write_cargo_fixture(ignored.join("Cargo.toml"_str).as_path(), "invalid"_str));
+    }
     ASSERT_TRUE(
         write_cargo_fixture(checkout.join(PathBuf::from("Cargo.toml"_str).as_path()).as_path(),
                             R"([workspace]

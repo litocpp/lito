@@ -120,6 +120,8 @@ sources = ["lib.cppm"]
           "import fixture.conventional;\nimport fixture.conventional.bench_helper;\n"_str },
         { "benches/multi/main.cpp"_str, "import fixture.conventional.multi;\n"_str },
         { "benches/multi/support.cppm"_str, "export module fixture.conventional.multi;\n"_str },
+        { "benches/multi/nested/lito.toml"_str, "[package]\nname = 'nested'\n"_str },
+        { "benches/multi/nested/src/lib.cpp"_str, "#error nested benchmark source\n"_str },
         { "tests/lito.toml"_str, R"([package]
 name = "fixture-conventional-test"
 [[test]]

@@ -227,59 +227,54 @@ auto remove_owned_output(ref<rstd::path::Path> path, ref<rstd::path::Path> owner
 auto collect_stale_records(ref<rstd::path::Path>                             directory,
                            const rstd::collections::BTreeMap<String, empty>& current,
                            ref<rstd::path::Path> owner_root) -> CacheResult<empty> {
-    auto exists = rstd::fs::exists(directory);
-    if (exists.is_err()) {
-        return Err(CacheError::Io(
-            "inspect directory"_Str, PathBuf::from(directory), rstd::move(exists).unwrap_err()));
-    }
-    if (! *exists) return Ok(empty {});
-    auto opened = rstd::fs::read_dir(directory);
-    if (opened.is_err()) {
-        return Err(CacheError::Io(
-            "enumerate directory"_Str, PathBuf::from(directory), rstd::move(opened).unwrap_err()));
-    }
-    auto entries = rstd::move(opened).unwrap();
-    for (auto item : entries) {
-        if (item.is_err()) {
-            return Err(CacheError::Io("enumerate directory"_Str,
-                                      PathBuf::from(directory),
-                                      rstd::move(item).unwrap_err()));
+    auto walk = rstd::fs::WalkDir::make(directory)
+                    .follow_root_links(false)
+                    .contents_first(true)
+                    .into_cursor();
+    while (auto item = walk.next()) {
+        if (item->is_err()) {
+            auto error = item->unwrap_err();
+            auto path  = PathBuf::from(error.path());
+            auto cause = rstd::move(error).into_io_error().unwrap();
+            if (path.as_path() == directory &&
+                cause.kind() == rstd::io::ErrorKind { rstd::io::ErrorKind::NotFound })
+                return Ok(empty {});
+            return Err(
+                CacheError::Io("enumerate directory"_Str, rstd::move(path), rstd::move(cause)));
         }
-        auto entry = rstd::move(item).unwrap();
+        auto entry = item->unwrap();
+        auto path  = entry.path();
         auto type  = entry.file_type();
-        if (type.is_err()) {
-            auto path = entry.path();
-            return Err(CacheError::Io(
-                "inspect entry"_Str, PathBuf::from(path.as_path()), rstd::move(type).unwrap_err()));
+        if (entry.depth() == usize {}) {
+            if (! type.is_dir())
+                return Err(
+                    CacheError::Record(rstd::format("cache path '{}' must be a directory", path)));
+            continue;
         }
-        auto path = entry.path();
-        if (type->is_dir()) {
-            auto nested = collect_stale_records(path.as_path(), current, owner_root);
-            if (nested.is_err()) return nested;
-            auto removed = rstd::fs::remove_dir(path.as_path());
+        if (type.is_dir()) {
+            auto removed = rstd::fs::remove_dir(path);
             if (removed.is_err() &&
                 rstd::move(removed).unwrap_err().kind() !=
                     rstd::io::error::ErrorKind { rstd::io::error::ErrorKind::DirectoryNotEmpty }) {
                 return Err(CacheError::Record(
-                    rstd::format("cannot remove stale cache directory '{}'", path.as_path())));
+                    rstd::format("cannot remove stale cache directory '{}'", path)));
             }
             continue;
         }
-        if (! type->is_file()) continue;
-        auto text = path_string(path.as_path());
+        if (! type.is_file()) continue;
+        auto text = path_string(path);
         if (text.is_err()) return Err(rstd::move(text).unwrap_err());
         if (current.contains_key(text->as_str())) continue;
-        auto outputs = read_receipt_output_paths(path.as_path());
+        auto outputs = read_receipt_output_paths(path);
         if (outputs.is_err()) return Err(rstd::move(outputs).unwrap_err());
         for (const auto& output : *outputs) {
             auto removed = remove_owned_output(output.as_path(), owner_root);
             if (removed.is_err()) return removed;
         }
-        auto removed = rstd::fs::remove_file(path.as_path());
+        auto removed = rstd::fs::remove_file(path);
         if (removed.is_err()) {
-            return Err(CacheError::Io("remove stale record"_Str,
-                                      PathBuf::from(path.as_path()),
-                                      rstd::move(removed).unwrap_err()));
+            return Err(CacheError::Io(
+                "remove stale record"_Str, PathBuf::from(path), rstd::move(removed).unwrap_err()));
         }
     }
     return Ok(empty {});
