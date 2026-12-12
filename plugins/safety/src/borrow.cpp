@@ -6,6 +6,7 @@ import :borrow;
 import :borrow_escape;
 import :coroutine_frame;
 import :coroutine_task;
+import :destruction;
 import :effects;
 import :lifetimes;
 import :local_pointers;
@@ -58,6 +59,7 @@ struct FunctionEffects {
     bool                 preserves_receiver {};
     bool                 coroutine_entry {};
     llvm::SmallBitVector stable_parameters;
+    llvm::SmallBitVector invalidates_parameters;
     llvm::SmallBitVector borrows_parameters;
     llvm::SmallBitVector consumes_parameters;
     llvm::SmallBitVector preserves_parameters;
@@ -68,7 +70,9 @@ struct FunctionEffects {
 
 auto function_effects(const clang::FunctionDecl& function) -> FunctionEffects {
     FunctionEffects effects;
+    effects.stable_receiver = lock_guard_access(function);
     effects.stable_parameters.resize(function.getNumParams());
+    effects.invalidates_parameters.resize(function.getNumParams());
     effects.borrows_parameters.resize(function.getNumParams());
     effects.consumes_parameters.resize(function.getNumParams());
     effects.preserves_parameters.resize(function.getNumParams());
@@ -84,6 +88,8 @@ auto function_effects(const clang::FunctionDecl& function) -> FunctionEffects {
             const auto* parameter = declaration->getParamDecl(i);
             if (annotated(*parameter, not_invalidating_annotation))
                 effects.stable_parameters[i] = true;
+            if (annotated(*parameter, "safety::invalidates"))
+                effects.invalidates_parameters[i] = true;
             if (parameter->hasAttr<clang::LifetimeBoundAttr>())
                 effects.borrows_parameters[i] = true;
             if (annotated(*parameter, consumes_annotation)) effects.consumes_parameters[i] = true;
@@ -103,6 +109,7 @@ auto function_effects(const clang::FunctionDecl& function) -> FunctionEffects {
         effects.consumes_receiver |= inherited.consumes_receiver;
         for (unsigned i = 0; i < function.getNumParams(); ++i) {
             if (inherited.stable_parameters[i]) effects.stable_parameters[i] = true;
+            if (inherited.invalidates_parameters[i]) effects.invalidates_parameters[i] = true;
             if (inherited.borrows_parameters[i]) effects.borrows_parameters[i] = true;
             if (inherited.consumes_parameters[i]) effects.consumes_parameters[i] = true;
             if (inherited.preserves_parameters[i]) effects.preserves_parameters[i] = true;
@@ -588,7 +595,8 @@ auto extract_invalidations(const clang::FunctionDecl& function,
                 if (writable_argument(call, effects, i) &&
                     ! bind(static_cast<int>(i),
                            call.arguments[i],
-                           consuming_argument(call, effects, i)))
+                           effects.invalidates_parameters[i] ||
+                               consuming_argument(call, effects, i)))
                     return false;
             recipe.calls.push_back(std::move(edge));
         }
@@ -689,6 +697,10 @@ struct LifetimeEnd {
     clang::SourceLocation location;
 };
 
+struct Destruction {
+    const clang::VarDecl* variable;
+};
+
 struct Invalidation {
     Place                 place;
     clang::SourceLocation location;
@@ -698,6 +710,7 @@ struct Invalidation {
 using Event = std::variant<Access,
                            Bind,
                            Invocation,
+                           Destruction,
                            LifetimeEnd,
                            Invalidation,
                            const clang::ReturnStmt*,
@@ -1435,6 +1448,7 @@ class FunctionAnalysis {
     EscapeRecipe*                                                       escape_recipe_ {};
     std::unordered_map<const clang::FunctionDecl*, const AliasEffects*> alias_effects_;
     std::unordered_map<const clang::FunctionDecl*, FunctionEffects>     effects_;
+    LiveViews                                                           destructors_;
     std::unordered_set<Origin>                                          stable_;
     std::unordered_set<Origin>                                          consumed_on_return_;
     std::unordered_set<Origin>                                          preserved_;
@@ -1524,6 +1538,24 @@ class FunctionAnalysis {
         });
     }
 
+    auto field_borrows(const FunctionState&  state,
+                       const clang::VarDecl* binding,
+                       const clang::Expr*    value,
+                       clang::QualType       type,
+                       bool                  trace_loan) -> BorrowState {
+        auto result = origins(state, value, binding, trace_loan);
+        if (! result.empty() || ! binding || ! destructors_.contains(binding) ||
+            ! native_borrow(type))
+            return result;
+        auto places = type->isPointerType() ? state.pointers.pointer(function_, value)
+                                            : state.pointers.storage(function_, value);
+        for (auto& place : places.places) {
+            result.push_back(storage_borrow(binding, std::move(place)));
+            result.back().lifetime_only = true;
+        }
+        return result;
+    }
+
     auto origins(const FunctionState&  state,
                  const clang::Expr*    expression,
                  const clang::VarDecl* binding    = nullptr,
@@ -1532,7 +1564,7 @@ class FunctionAnalysis {
         BorrowState result;
         if (value == nullptr) return result;
         if (check_loans_)
-            if (const auto* operand = owner_operand(value)) value = operand;
+            if (const auto* operand = owner_operand(value)) value = borrow_value(operand);
         if (const auto* choice = llvm::dyn_cast<clang::ConditionalOperator>(value)) {
             bool condition;
             if (choice->getCond()->EvaluateAsBooleanCondition(condition, function_.getASTContext()))
@@ -1546,11 +1578,11 @@ class FunctionAnalysis {
         }
         if (check_loans_ &&
             visit_borrow_initializers(
-                function_.getASTContext(), *value, [&](const auto* init, auto, auto part) {
+                function_.getASTContext(), *value, [&](const auto* init, auto type, auto part) {
                     auto path =
                         part ? effect_path({ *part }) : std::optional<EscapePath>(std::in_place);
                     if (! path) return;
-                    auto values = origins(state, init, binding, trace_loan);
+                    auto values = field_borrows(state, binding, init, type, trace_loan);
                     merge_borrows(result, project_borrow_values(std::move(values), {}, *path));
                 }))
             return result;
@@ -1562,7 +1594,7 @@ class FunctionAnalysis {
         const auto  result_type     = binding ? binding->getType() : function_.getReturnType();
         const auto  native =
             binding != nullptr
-                ? native_borrow(binding->getType())
+                ? native_borrow(binding->getType()) && ! destructors_.contains(binding)
                 : native_borrow(function_.getReturnType()) ||
                       (source_variable != nullptr && native_borrow(source_variable->getType())) ||
                       (call.function != nullptr && native_borrow(call.function->getReturnType()));
@@ -1580,6 +1612,9 @@ class FunctionAnalysis {
             result.push_back(std::move(projected));
         };
         if (call.function != nullptr) {
+            if (lock_guard_access(*call.function) && ! result_type->isReferenceType() &&
+                ! may_carry_borrow(function_.getASTContext(), value->getType()))
+                return result;
             const auto transfers = borrow_transfers(*call.function, effect_index_);
             if (call.receiver && result_type->isReferenceType() &&
                 element_access(*call.function).operation == ElementOperation::Read)
@@ -1625,6 +1660,17 @@ class FunctionAnalysis {
                 if (auto place = object_borrow_origin(function_, *source->getInit()))
                     record(std::move(*place));
             return result;
+        }
+        if (result_type->isReferenceType()) {
+            const auto* base = value;
+            while (const auto* field = llvm::dyn_cast<clang::MemberExpr>(base)) {
+                if (! llvm::isa<clang::FieldDecl>(field->getMemberDecl())) break;
+                base = field->getBase()->IgnoreParenImpCasts();
+                if (const auto* accessor = call_from(*base).function;
+                    accessor && lock_guard_access(*accessor))
+                    return origins(state, base, binding, trace_loan);
+                if (field->isArrow()) break;
+            }
         }
         if (check_loans_)
             if (const auto* part = projection_base(*value)) {
@@ -1956,13 +2002,19 @@ class FunctionAnalysis {
     }
 
     auto bind(FunctionState& flow, const Bind& bind_event) -> void {
-        auto&       state          = flow.borrows;
-        const auto& variable       = *bind_event.variable;
-        const auto* expression     = bind_event.expression;
-        const auto  trace_native   = ! bind_event.loan_value_only && alias_recipe_ != nullptr &&
-                                     native_borrow(variable.getType());
-        auto        binding        = origins(flow, expression, &variable, trace_native);
-        const auto  type           = variable.getType();
+        auto&       state        = flow.borrows;
+        const auto& variable     = *bind_event.variable;
+        const auto* expression   = bind_event.expression;
+        const auto  trace_native = ! bind_event.loan_value_only && alias_recipe_ != nullptr &&
+                                   native_borrow(variable.getType());
+        auto        binding =
+            bind_event.value_path.empty()
+                ? origins(flow, expression, &variable, trace_native)
+                : field_borrows(flow, &variable, expression, expression->getType(), trace_native);
+        const auto type = variable.getType();
+        // The guard needs the lock's storage until unlock. Mutating protected data is allowed.
+        if (type_annotation(type, "safety::lock_guard"))
+            for (auto& borrow : binding) borrow.lifetime_only = true;
         const auto* binding_source = borrow_value(expression);
         const auto* call           = llvm::dyn_cast_or_null<clang::CallExpr>(binding_source);
         const auto* callee         = call == nullptr ? nullptr : call->getDirectCallee();
@@ -2278,7 +2330,9 @@ class FunctionAnalysis {
                                        : signature->getParamType(index);
             if (permission != LoanPermission::Legacy && summary->borrows_parameters[index])
                 continue;
-            if ((summary == nullptr || summary->inferred == nullptr) && writable_pointee(type))
+            if ((summary == nullptr || summary->inferred == nullptr ||
+                 summary->invalidates_parameters[index]) &&
+                writable_pointee(type))
                 write(argument, static_cast<int>(index), type);
             const auto* operand = owner_operand(borrow_value(argument));
             const auto* address = llvm::dyn_cast_or_null<clang::UnaryOperator>(operand);
@@ -2382,11 +2436,12 @@ class FunctionAnalysis {
              i < std::min<std::size_t>(call.arguments.size(), call.function->getNumParams());
              ++i) {
             if (writable_argument(call, summary, i) &&
-                (summary.inferred == nullptr || consuming_argument(call, summary, i)))
-                invalidates(target_places(state,
-                                          call.arguments[i],
-                                          call.function->getParamDecl(i)->getType()),
-                            consuming_argument(call, summary, i));
+                (summary.inferred == nullptr || summary.invalidates_parameters[i] ||
+                 consuming_argument(call, summary, i)))
+                invalidates(
+                    target_places(
+                        state, call.arguments[i], call.function->getParamDecl(i)->getType()),
+                    summary.invalidates_parameters[i] || consuming_argument(call, summary, i));
         }
     }
 
@@ -2570,7 +2625,11 @@ class FunctionAnalysis {
                      function_.getLocation());
     }
 
-    auto build_events(const clang::CFG& cfg, bool uses_owner) -> BlockEvents {
+    auto
+    build_events(const clang::CFG&                                                     cfg,
+                 bool                                                                  uses_owner,
+                 const std::unordered_map<const clang::Stmt*, const clang::CFGBlock*>& handlers)
+        -> BlockEvents {
         std::unordered_set<const clang::Expr*>                      non_reads;
         std::unordered_map<const clang::Stmt*, std::vector<Access>> projected_reads;
         for (const auto* block : cfg)
@@ -2644,6 +2703,8 @@ class FunctionAnalysis {
                 if (const auto end = element.getAs<clang::CFGLifetimeEnds>()) {
                     const auto* variable = end->getVarDecl();
                     const auto* trigger  = end->getTriggerStmt();
+                    if (destructors_.contains(variable))
+                        events.emplace_back(Destruction { variable });
                     events.emplace_back(LifetimeEnd { variable,
                                                       trigger == nullptr ? variable->getLocation()
                                                                          : trigger->getEndLoc() });
@@ -2652,6 +2713,23 @@ class FunctionAnalysis {
                 const auto item = element.getAs<clang::CFGStmt>();
                 if (! item) continue;
                 const auto* statement = item->getStmt();
+                if (! destructors_.empty() &&
+                    function_.getASTContext().getLangOpts().CXXExceptions) {
+                    const auto* handler = static_cast<const clang::CFGBlock*>(nullptr);
+                    if (auto found = handlers.find(statement); found != handlers.end())
+                        handler = found->second;
+                    else if (llvm::isa<clang::CXXThrowExpr>(statement))
+                        handler = block->succ_empty() ? &cfg.getExit()
+                                                      : block->succ_begin()->getReachableBlock();
+                    else if (points.size() == block->size() && block->succ_size() >= 2 &&
+                             exceptional_call_edge(*block, *block->succ_rbegin(), cfg.getExit()) &&
+                             can_unwind(element))
+                        handler = block->succ_rbegin()->getReachableBlock();
+                    if (handler)
+                        for (const auto& [variable, _] : destructors_)
+                            if (destroyed_on_unwind(*variable, *statement, *handler))
+                                events.emplace_back(Destruction { variable });
+                }
                 if (const auto reads = projected_reads.find(statement);
                     reads != projected_reads.end())
                     for (auto& read : reads->second) events.emplace_back(std::move(read));
@@ -2696,11 +2774,16 @@ class FunctionAnalysis {
                         if (! type->isReferenceType() || carries_borrow || loan_value_only)
                             add_binding(variable, value, method, loan_value_only);
                     } else if (check_loans_) {
-                        const auto  place = resolve_place(function_, target, PlaceKind::Storage);
-                        const auto* root  = llvm::dyn_cast_or_null<clang::VarDecl>(place.root);
+                        const auto place =
+                            resolve_place(function_,
+                                          target,
+                                          target->getType()->isPointerType() ? PlaceKind::Owner
+                                                                             : PlaceKind::Storage);
+                        const auto* root = llvm::dyn_cast_or_null<clang::VarDecl>(place.root);
                         if (root && ! root->getType()->isReferenceType() && ! place.indirect &&
                             ! place.path.empty() && place.path.back().field &&
-                            ! field_lifetime(*place.path.back().field).empty() &&
+                            (destructors_.contains(root) ||
+                             ! field_lifetime(*place.path.back().field).empty()) &&
                             std::ranges::none_of(place.path, [](const Projection& part) {
                                 return part.is_unknown_index() ||
                                        (part.field && part.field->getType()->isReferenceType());
@@ -2758,7 +2841,24 @@ class FunctionAnalysis {
 
     auto transfer(FunctionState& state, const Event& event, bool uses_owner, bool handled_call)
         -> void {
-        if (const auto* end = std::get_if<LifetimeEnd>(&event)) {
+        if (const auto* destruction = std::get_if<Destruction>(&event)) {
+            if (! reporting_) return;
+            const auto* variable = destruction->variable;
+            const auto  moved    = moved_owner(state.owners, Place { variable, {} });
+            if (moved != state.owners.end() && ! moved->possible) return;
+            for (const auto& borrow : state.borrows) {
+                if (borrow.view != variable || borrow.diagnosed_at_move ||
+                    ! live_view(destructors_, borrow))
+                    continue;
+                const auto expired = borrow.invalidation.isValid()
+                                         ? borrow.invalidation
+                                         : earlier_expiry(*variable, borrow.owner);
+                if (expired.isValid()) {
+                    diagnose(SafetyProblem::DestructorBorrow, variable->getLocation(), expired);
+                    break;
+                }
+            }
+        } else if (const auto* end = std::get_if<LifetimeEnd>(&event)) {
             const auto* variable = end->variable;
             if (alias_recipe_ != nullptr) state.alias_views.erase(variable);
             if (! variable->getType()->isReferenceType() &&
@@ -2904,9 +3004,11 @@ class FunctionAnalysis {
     }
 
     auto track_live_views(const clang::CFG& cfg, const BlockEvents& events) -> void {
-        auto step = [](LiveViews& live, const Event& event) {
+        auto step = [&](LiveViews& live, const Event& event) {
             if (const auto* end = std::get_if<LifetimeEnd>(&event)) {
                 live.erase(end->variable);
+            } else if (const auto* destruction = std::get_if<Destruction>(&event)) {
+                live[destruction->variable].insert_range(destructors_.at(destruction->variable));
             } else if (const auto* binding = std::get_if<Bind>(&event)) {
                 if (binding->value_path.empty()) {
                     live.erase(binding->variable);
@@ -2997,10 +3099,11 @@ public:
     auto run(bool creates_borrow, bool uses_owner, const clang::CFG* cfg = nullptr) -> void {
         if (function_.getBody() == nullptr) return;
         const auto extracting = alias_recipe_ != nullptr || escape_recipe_ != nullptr;
-        coroutine_body_       = llvm::isa<clang::CoroutineBodyStmt>(function_.getBody());
-        check_objects_        = has_object_lifetime_operations(function_, effect_index_);
-        check_types_          = sema_ != nullptr && has_type_state_operations(function_);
-        check_handles_        = ! extracting && has_coroutine_frame_operations(function_);
+        if (! extracting) destructors_ = destructor_reads(function_);
+        coroutine_body_ = llvm::isa<clang::CoroutineBodyStmt>(function_.getBody());
+        check_objects_  = has_object_lifetime_operations(function_, effect_index_);
+        check_types_    = sema_ != nullptr && has_type_state_operations(function_);
+        check_handles_  = ! extracting && has_coroutine_frame_operations(function_);
         check_tasks_ =
             ! extracting && (coroutine_body_ || is_rstd_coroutine_task(function_.getReturnType()) ||
                              has_task_calls(function_.getBody()));
@@ -3011,7 +3114,7 @@ public:
             extracting ? escape_recipe_ != nullptr
                        : declared_lifetimes || has_escape_operations(function_, &effect_index_);
         returns_loan_         = loan_permission(function_);
-        check_loans_          = returns_loan_ != LoanPermission::Legacy ||
+        check_loans_          = ! destructors_.empty() || returns_loan_ != LoanPermission::Legacy ||
                                 has_loan_calls(function_.getBody(), effect_index_);
         check_native_borrows_ = ! effect_index_.returned_borrows.empty() &&
                                 has_native_borrow_calls(function_.getBody());
@@ -3058,13 +3161,13 @@ public:
         }
         if (! cfg) return;
 
-        const auto events = build_events(*cfg, uses_owner);
-        if ((uses_owner && creates_borrow) || check_loans_ || alias_recipe_ != nullptr)
-            track_live_views(*cfg, events);
         const auto handlers =
-            options.AddEHEdges && ! cfg->try_blocks().empty()
+            options.AddEHEdges && (! cfg->try_blocks().empty() || ! destructors_.empty())
                 ? throwing_constructors(function_, *cfg)
                 : std::unordered_map<const clang::Stmt*, const clang::CFGBlock*> {};
+        const auto events = build_events(*cfg, uses_owner, handlers);
+        if ((uses_owner && creates_borrow) || check_loans_ || alias_recipe_ != nullptr)
+            track_live_views(*cfg, events);
 
         std::vector<std::optional<FunctionState>> inputs(cfg->getNumBlockIDs());
         std::vector<const clang::CFGBlock*>       worklist { &cfg->getEntry() };

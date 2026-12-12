@@ -31,6 +31,7 @@ enum class Operation : unsigned
 {
     Annotation,
     InvalidatedBorrow,
+    DestructorBorrow,
     EscapingBorrow,
     StoredBorrow,
     OutputBorrow,
@@ -275,6 +276,15 @@ class Checker : public clang::RecursiveASTVisitor<Checker> {
                     report_with_origin(
                         Operation::BorrowPermissionContract,
                         "safety: borrowed result does not satisfy its permission contract");
+                    break;
+                case SafetyProblem::DestructorBorrow:
+                    if (report(location,
+                               Operation::DestructorBorrow,
+                               "safety: destructor may use an invalidated borrow"))
+                        diagnostics.Report(
+                            related,
+                            diagnostics.getCustomDiagID(clang::DiagnosticsEngine::Note,
+                                                        "borrowed source may expire here"));
                     break;
                 case SafetyProblem::InvalidatedBorrow:
                     if (report(location,

@@ -34,8 +34,11 @@ struct ElementAccess {
     unsigned         first_argument {};
 };
 auto element_access(const clang::FunctionDecl&) -> ElementAccess;
+auto lock_guard_access(const clang::FunctionDecl&) -> bool;
 auto has_borrow_writes(const clang::FunctionDecl&, const EffectIndex&) -> bool;
 
+// An empty list denotes an annotated carrier with opaque payloads.
+auto borrow_payloads(clang::QualType) -> std::optional<std::vector<clang::QualType>>;
 auto may_carry_borrow(const clang::ASTContext&, clang::QualType, unsigned depth = 8) -> bool;
 auto has_escape_operations(const clang::FunctionDecl&, const EffectIndex* = nullptr) -> bool;
 auto borrow_path_prefix(const EscapePath& prefix, const EscapePath& path) -> bool;

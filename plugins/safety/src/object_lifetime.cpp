@@ -337,6 +337,10 @@ auto can_unwind(const clang::CFGElement& element) -> bool {
     const auto  item = element.getAs<clang::CFGStmt>();
     const auto* call = item ? llvm::dyn_cast<clang::CallExpr>(item->getStmt()) : nullptr;
     if (call == nullptr) return true;
+    if (const auto* callee = call->getDirectCallee())
+        if (const auto* type = callee->getType()->getAs<clang::FunctionProtoType>();
+            type && type->isNothrow())
+            return false;
     // Clang models a scalar pseudo-destructor as a call, which can get an EH edge.
     return ! llvm::isa<clang::CXXPseudoDestructorExpr>(call->getCallee()->IgnoreParenImpCasts());
 }

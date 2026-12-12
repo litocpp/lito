@@ -237,6 +237,30 @@ through an index. A read can therefore report an expired source from another ele
 `clear()` removes the vector's dependencies on its elements. Previously copied views
 and values taken out with `pop()` still depend on their sources.
 
+For rstd's synchronous `Mutex` and `RwLock`, the lock must outlive its guard. A view
+or reference into the protected data depends on the current guard. Moving the guard,
+replacing it or leaving its scope can end that borrow. A `Condvar` wait can release
+the lock and reacquire it, even when the call returns a timeout. Take a fresh borrow
+before using the data again.
+
+```cpp
+auto guard = mutex.lock().unwrap();
+auto view = guard.deref();
+int before = view.get();
+changed.wait(guard);
+int after = guard.deref().get(); // Using the old view here would be diagnosed.
+```
+
+The checker also treats a local object's destructor as a use of the borrows it may
+read. For example, if a destructor logs a view, its source must still be alive when
+the object is destroyed. This includes early returns and exceptions that can bypass
+a later assignment. Declaring the source first lets it outlive the observer. Replacing
+the view before every exit also ends the dependency on the previous source.
+
+Trivial views have no such use at scope exit. When a destructor body is visible,
+the checker tracks the fields it may read, including through member destructors.
+An unavailable destructor body can keep all tracked borrows live.
+
 Coroutine suspension preserves the lifetime of objects still in scope in the frame. A
 `co_return` that exposes a pointer or a view into the frame is diagnosed. For rstd
 `async::coro<T>` and `CoroFuture<T>`, Lito follows known captured sources across local

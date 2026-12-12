@@ -20,26 +20,35 @@ auto borrow_path_prefix(const EscapePath& prefix, const EscapePath& path) -> boo
            });
 }
 
+auto borrow_payloads(clang::QualType type) -> std::optional<std::vector<clang::QualType>> {
+    const auto* annotation = type_annotation(type, "safety::borrow_carrier");
+    if (! annotation) return std::nullopt;
+    using Payloads = std::vector<clang::QualType>;
+    if (! annotation->args_size()) return Payloads {};
+    const auto* specialization =
+        llvm::dyn_cast_or_null<clang::ClassTemplateSpecializationDecl>(type->getAsCXXRecordDecl());
+    if (! specialization) return Payloads {};
+    const auto& arguments = specialization->getTemplateArgs();
+    Payloads    payloads;
+    for (const auto* argument : annotation->args()) {
+        const auto index = argument->getIntegerConstantExpr(specialization->getASTContext());
+        if (! index || index->isNegative() || index->uge(arguments.size())) return Payloads {};
+        const auto& payload = arguments.get(index->getZExtValue());
+        if (payload.getKind() != clang::TemplateArgument::Type) return Payloads {};
+        payloads.push_back(payload.getAsType());
+    }
+    return payloads;
+}
+
 auto may_carry_borrow(const clang::ASTContext& context, clang::QualType type, unsigned depth)
     -> bool {
     if (type.isNull() || type->isDependentType()) return false;
     if (type->isPointerType() || type->isReferenceType() || is_borrowed(type)) return true;
     if (depth == 0) return true;
-    if (const auto* annotation = type_annotation(type, "safety::borrow_carrier")) {
-        if (annotation->args_size() == 0) return true;
-        const auto* specialization = llvm::dyn_cast_or_null<clang::ClassTemplateSpecializationDecl>(
-            type->getAsCXXRecordDecl());
-        if (specialization == nullptr) return true;
-        const auto& arguments = specialization->getTemplateArgs();
-        for (const auto* argument : annotation->args()) {
-            const auto index = argument->getIntegerConstantExpr(context);
-            if (! index || index->isNegative() || index->uge(arguments.size())) return true;
-            const auto& payload = arguments.get(index->getZExtValue());
-            if (payload.getKind() != clang::TemplateArgument::Type ||
-                may_carry_borrow(context, payload.getAsType(), depth - 1))
-                return true;
-        }
-        return false;
+    if (const auto payloads = borrow_payloads(type)) {
+        return payloads->empty() || llvm::any_of(*payloads, [&](auto payload) {
+                   return may_carry_borrow(context, payload, depth - 1);
+               });
     }
     if (const auto* array = context.getAsArrayType(type))
         return may_carry_borrow(context, array->getElementType(), depth - 1);
@@ -438,6 +447,14 @@ auto lifetime_transfers(const clang::FunctionDecl&   function,
 
 } // namespace
 
+auto lock_guard_access(const clang::FunctionDecl& function) -> bool {
+    const auto* method = llvm::dyn_cast<clang::CXXMethodDecl>(&function);
+    return method && method->isImplicitObjectMemberFunction() && method->getNumParams() == 0 &&
+           (method->getOverloadedOperator() == clang::OO_Star ||
+            method->getOverloadedOperator() == clang::OO_Arrow) &&
+           type_annotation(method->getThisType()->getPointeeType(), "safety::lock_guard");
+}
+
 auto declared_borrow_transfers(const clang::FunctionDecl& function) -> EscapeFacts {
     if (has_lifetime_contract(function))
         return lifetime_transfers(function, lifetime_bindings(function));
@@ -455,9 +472,11 @@ auto declared_borrow_transfers(const clang::FunctionDecl& function) -> EscapeFac
     auto        facts    = EscapeFacts {};
     const auto* method   = llvm::dyn_cast<clang::CXXMethodDecl>(&function);
     const auto  receiver = method != nullptr && method->isImplicitObjectMemberFunction();
-    const auto  read     = [&](const clang::FunctionDecl& source) {
+    if (lock_guard_access(function)) return { EscapeFact { {}, { { -1, {} }, false } } };
+    const auto read = [&](const clang::FunctionDecl& source) {
         for (const auto* annotation : source.specific_attrs<clang::AnnotateAttr>()) {
-            if (annotation->getAnnotation() != "safety::borrow_transfer" ||
+            const auto carried = annotation->getAnnotation() == "safety::borrow_transfer";
+            if ((! carried && annotation->getAnnotation() != "safety::borrow_storage") ||
                 annotation->args_size() != 3)
                 continue;
             const auto args = annotation->args_begin();
@@ -468,7 +487,8 @@ auto declared_borrow_transfers(const clang::FunctionDecl& function) -> EscapeFac
                 continue;
             auto from = declared_path(**(args + 1));
             auto to   = declared_path(**(args + 2));
-            if (from && to) facts.insert({ std::move(*to), { { root, std::move(*from) }, true } });
+            if (from && to)
+                facts.insert({ std::move(*to), { { root, std::move(*from) }, carried } });
         }
     };
     for (const auto* declaration : function.redecls()) read(*declaration);

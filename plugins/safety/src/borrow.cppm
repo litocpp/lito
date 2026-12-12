@@ -17,6 +17,7 @@ inline constexpr char retains_annotation[]         = "safety::retains";
 enum class SafetyProblem
 {
     InvalidatedBorrow,
+    DestructorBorrow,
     EscapingBorrow,
     StoredBorrow,
     RetainedBorrow,

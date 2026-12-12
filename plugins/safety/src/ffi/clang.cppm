@@ -6,6 +6,7 @@ module;
 #include <clang/AST/Decl.h>
 #include <clang/AST/DeclCXX.h>
 #include <clang/AST/DeclTemplate.h>
+#include <clang/AST/EvaluatedExprVisitor.h>
 #include <clang/AST/Expr.h>
 #include <clang/AST/ExprCXX.h>
 #include <clang/AST/ExprConcepts.h>
@@ -123,6 +124,7 @@ export using clang::ClassTemplateSpecializationDecl;
 export using clang::CompilerInstance;
 export using clang::CompoundAssignOperator;
 export using clang::CompoundStmt;
+export using clang::ConstEvaluatedExprVisitor;
 export using clang::ConditionalOperator;
 export using clang::CoreturnStmt;
 export using clang::CoroutineBodyStmt;
@@ -157,6 +159,7 @@ export using clang::NoUniqueAddressAttr;
 export using clang::OO_Arrow;
 export using clang::OO_Call;
 export using clang::OO_Equal;
+export using clang::OO_Star;
 export using clang::ObjCMessageExpr;
 export using clang::ParmVarDecl;
 export using clang::ParsedAttr;
