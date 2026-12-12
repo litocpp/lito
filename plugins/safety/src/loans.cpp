@@ -246,10 +246,13 @@ auto transfer_loan(BorrowState&          state,
     }
 }
 
-auto expire_loan_binding(BorrowState& state, const clang::VarDecl& binding, bool loans_only)
-    -> void {
+auto expire_loan_binding(BorrowState&          state,
+                         const clang::VarDecl& binding,
+                         bool                  loans_only,
+                         const EscapePath&     path) -> void {
     const auto matches = [&](const Borrow& borrow) {
-        return borrow.view == &binding && (! loans_only || borrow.loan != nullptr);
+        return borrow.view == &binding && (! loans_only || borrow.loan != nullptr) &&
+               borrow_path_prefix(path, borrow.value_path);
     };
     for (auto& borrow : state)
         if (matches(borrow) && borrow.escaped) borrow.view = nullptr;

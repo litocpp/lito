@@ -5,6 +5,7 @@ import safety.ffi.clang;
 import :borrow;
 import :checker;
 import :effects;
+import :lifetimes;
 import :loans;
 import :scoped_noalias;
 
@@ -34,6 +35,7 @@ enum class Operation : unsigned
     StoredBorrow,
     OutputBorrow,
     BorrowContract,
+    LifetimeContract,
     MovedOwner,
     PossiblyMovedOwner,
     MoveWithBorrow,
@@ -304,6 +306,11 @@ class Checker : public clang::RecursiveASTVisitor<Checker> {
                     report_with_origin(
                         Operation::OutputBorrow,
                         "safety: storing a borrow in an output that may outlive its source");
+                    break;
+                case SafetyProblem::LifetimeContract:
+                    report_with_origin(
+                        Operation::LifetimeContract,
+                        "safety: borrow source does not match the declared lifetime");
                     break;
                 case SafetyProblem::BorrowContract:
                     if (report(location,
@@ -675,6 +682,7 @@ public:
                    Operation::Annotation,
                    "safety: declaration annotation requires a function");
         if (auto* callable = llvm::dyn_cast<clang::FunctionDecl>(node)) {
+            validate_lifetimes(*callable, compiler_.getSema());
             function(*callable);
             return true;
         }
@@ -685,6 +693,7 @@ public:
             return true;
         }
         if (const auto* record = llvm::dyn_cast<clang::CXXRecordDecl>(node)) {
+            validate_lifetimes(*record, compiler_.getSema());
             if (record->isDependentContext()) return true;
             const auto saved  = std::exchange(evaluation_, Evaluation {});
             const auto result = Visitor::TraverseDecl(node);

@@ -22,6 +22,7 @@ enum class SafetyProblem
     RetainedBorrow,
     OutputBorrow,
     BorrowContract,
+    LifetimeContract,
     MovedOwner,
     PossiblyMovedOwner,
     MoveWithBorrow,
@@ -48,6 +49,7 @@ using SafetyDiagnostic =
 
 auto type_annotation(clang::QualType, llvm::StringRef) -> const clang::AnnotateAttr*;
 auto is_borrowed(clang::QualType type) -> bool;
+auto has_lifetimebound_source(const clang::FunctionDecl&) -> bool;
 
 auto is_owner(clang::QualType type) -> bool;
 auto validate_owner_contract(

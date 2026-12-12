@@ -123,6 +123,48 @@ after possible invalidation, and a return of a view that borrows from a local ob
 Known field and built-in array projections let the checker distinguish borrows of independent
 parts of the same local object. An unknown array index can overlap any element of its array.
 
+Use named lifetimes when different fields of a value borrow from independent sources.
+`[[safety::lifetimes(key, value)]]` declares the names on a class. It also tells the checker
+that the class carries borrows. Mark each borrowing field with `[[safety::lifetime(name)]]`.
+Fields can share a name.
+
+```cpp
+struct [[safety::borrowed]] Text { int size() const; };
+
+struct [[safety::lifetimes(key, value)]] Entry {
+    [[safety::lifetime(key)]] Text k;
+    [[safety::lifetime(value)]] Text v;
+
+    [[safety::lifetimes(key = x, value = y)]]
+    Entry(Text x, Text y) : k(x), v(y) {}
+
+    [[safety::lifetimes(return = key)]]
+    Text get_key() const { return k; }
+
+    [[safety::lifetimes(return = this)]]
+    const Text& key_field() const { return k; }
+
+    [[safety::lifetimes(key = value, value = key)]]
+    Entry swapped() const { return Entry(v, k); }
+};
+```
+
+On a constructor or function, each `target = source` maps a lifetime of the constructed
+object or result to an input. Map each named result lifetime exactly once. Use `return`
+for a result with no named lifetimes. A source can name a
+parameter, a lifetime of the receiver, or the receiver itself (`this`). In this example,
+`get_key()` copies a view that can outlive the entry as long as its key source remains valid.
+`key_field()` returns a reference to the field itself, so the entry must also stay alive.
+The two mappings on `swapped()` exchange the sources of the returned entry.
+
+Put the mapping on the first declaration so callers can use it across module boundaries.
+Keep parameter names distinct from the receiver's lifetime names. Without a mapping
+or a known source, a call involving named lifetimes can retain multiple possible sources.
+For example, a function declared as `Text select(const Entry&)` can depend on both fields.
+The checker verifies constructor initializers and returned borrows against the declared
+sources when it sees the definition. A lifetime name does not extend an object's lifetime
+or grant exclusive access.
+
 `[[safety::borrow(shared)]]` and `[[safety::borrow(exclusive)]]` grant permissions to a view
 returned from one `[[clang::lifetimebound]]` source. Put the attribute on the first declaration.
 An exclusive borrow requires a writable source. Shared borrows can coexist, and a conflicting

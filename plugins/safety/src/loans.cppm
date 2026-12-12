@@ -65,8 +65,10 @@ auto transfer_loan(BorrowState&          state,
                    const clang::Expr&    operation,
                    bool                  moving,
                    SafetyDiagnostic      diagnose) -> void;
-auto expire_loan_binding(BorrowState& state, const clang::VarDecl& binding, bool loans_only = false)
-    -> void;
+auto expire_loan_binding(BorrowState&          state,
+                         const clang::VarDecl& binding,
+                         bool                  loans_only = false,
+                         const EscapePath&     path       = {}) -> void;
 auto same_loan(const Borrow& lhs, const Borrow& rhs) -> bool;
 
 } // namespace safety_plugin

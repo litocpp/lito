@@ -16,6 +16,7 @@ sources = [
   "src/safety/loans.cpp",
   "src/safety/local_places.cpp",
   "src/safety/local_pointers_and_borrow_escape.cpp",
+  "src/safety/named_lifetimes.cpp",
   "src/safety/object_lifetime.cpp",
   "src/safety/parameter_aliases.cpp",
   "src/safety/temporary_borrows.cpp",

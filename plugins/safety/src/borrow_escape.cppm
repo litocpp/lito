@@ -78,6 +78,7 @@ class BorrowEscapes {
                     const Value&,
                     clang::SourceLocation,
                     SafetyProblem storage_problem = SafetyProblem::StoredBorrow) const -> void;
+    auto check_lifetime(const Context&, const Value&, clang::SourceLocation) const -> void;
     auto make_call(const Context&, const Call&) const -> EscapeCall;
     auto instantiate(const Context&, const Call&, const EscapeFact&) const -> Value;
     auto apply_call(const Context&, const clang::Stmt&, const Call&) -> void;

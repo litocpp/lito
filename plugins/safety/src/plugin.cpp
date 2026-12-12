@@ -4,6 +4,7 @@ import std;
 import safety.ffi.clang;
 import :borrow;
 import :checker;
+import :lifetimes;
 import :loans;
 
 namespace safety_plugin
@@ -77,29 +78,40 @@ enum class Marker
     Retains
 };
 
+// Clang leaves C++ plugin attribute arguments in the source token stream.
+class AttributeTokens {
+    clang::Sema&          sema_;
+    clang::SourceLocation location_;
+
+public:
+    AttributeTokens(clang::Sema& sema, const clang::ParsedAttr& attribute)
+        : sema_(sema),
+          location_(sema.getSourceManager().getSpellingLoc(attribute.getRange().getEnd())) {}
+
+    auto next() -> clang::Token {
+        const auto token =
+            clang::Lexer::findNextToken(location_, sema_.getSourceManager(), sema_.getLangOpts());
+        if (! token) return {};
+        location_ = token->getLocation();
+        return *token;
+    }
+
+    auto identifier(llvm::StringRef keyword = {}) -> llvm::StringRef {
+        const auto token = next();
+        if (! token.is(clang::tok::raw_identifier)) return {};
+        const auto name = token.getRawIdentifier();
+        if (name != keyword && sema_.Context.Idents.get(name).isKeyword(sema_.getLangOpts()))
+            return {};
+        return name;
+    }
+};
+
 class BorrowAttribute final : public clang::ParsedAttrInfo {
     static auto permission(clang::Sema& sema, const clang::ParsedAttr& attribute) -> const char* {
-        const auto& sources  = sema.getSourceManager();
-        const auto& language = sema.getLangOpts();
-        auto        location = clang::Lexer::getLocForEndOfToken(
-            sources.getSpellingLoc(attribute.getRange().getEnd()), 0, sources, language);
-        auto       token = clang::Token {};
-        const auto next  = [&]() {
-            do {
-                if (location.isInvalid() ||
-                    clang::Lexer::getRawToken(location, token, sources, language, true))
-                    return false;
-                location =
-                    clang::Lexer::getLocForEndOfToken(token.getLocation(), 0, sources, language);
-            } while (token.is(clang::tok::comment));
-            return true;
-        };
-        // Clang preserves plugin attributes' argument tokens in the source range.
-        if (! next() || ! token.is(clang::tok::l_paren) || ! next() ||
-            ! token.is(clang::tok::raw_identifier))
-            return nullptr;
-        const auto name = token.getRawIdentifier();
-        if (! next() || ! token.is(clang::tok::r_paren)) return nullptr;
+        AttributeTokens tokens(sema, attribute);
+        if (! tokens.next().is(clang::tok::l_paren)) return nullptr;
+        const auto name = tokens.identifier();
+        if (! tokens.next().is(clang::tok::r_paren)) return nullptr;
         if (name == "shared") return shared_loan_annotation;
         if (name == "exclusive") return exclusive_loan_annotation;
         return nullptr;
@@ -134,6 +146,86 @@ public:
         }
         declaration->addAttr(clang::AnnotateAttr::Create(
             sema.Context, annotation, nullptr, 0, attribute.getRange()));
+        return AttributeApplied;
+    }
+};
+
+template<bool Field>
+class LifetimeAttribute final : public clang::ParsedAttrInfo {
+    static constexpr auto name = Field ? lifetime_annotation : lifetimes_annotation;
+
+    static auto arguments(clang::Sema&               sema,
+                          const clang::ParsedAttr&   attribute,
+                          bool                       mapping,
+                          std::vector<clang::Expr*>& args) -> bool {
+        const auto append = [&](llvm::StringRef value) {
+            auto type = sema.Context.getStringLiteralArrayType(sema.Context.CharTy, value.size());
+            args.push_back(clang::StringLiteral::Create(sema.Context,
+                                                        value,
+                                                        clang::StringLiteralKind::Ordinary,
+                                                        false,
+                                                        type,
+                                                        attribute.getLoc()));
+        };
+        AttributeTokens tokens(sema, attribute);
+        if (! tokens.next().is(clang::tok::l_paren)) return false;
+        for (;;) {
+            const auto target = tokens.identifier(mapping ? "return" : "");
+            if (target.empty()) return false;
+            append(target);
+            if (mapping) {
+                if (! tokens.next().is(clang::tok::equal)) return false;
+                const auto source = tokens.identifier("this");
+                if (source.empty()) return false;
+                append(source);
+            }
+            const auto separator = tokens.next();
+            if (separator.is(clang::tok::r_paren)) return true;
+            if (Field || ! separator.is(clang::tok::comma)) return false;
+        }
+    }
+
+public:
+    LifetimeAttribute() {
+        static constexpr Spelling spellings[] = { { clang::ParsedAttr::AS_CXX11, name } };
+        Spellings                             = spellings;
+    }
+
+    auto diagAppertainsToDecl(clang::Sema&             sema,
+                              const clang::ParsedAttr& attribute,
+                              const clang::Decl*       declaration) const -> bool override {
+        if constexpr (Field) {
+            if (llvm::isa<clang::FieldDecl>(declaration)) return true;
+            attribute_diagnostic(sema, attribute.getLoc(), "safety: lifetime applies to fields");
+        } else {
+            if (llvm::isa<clang::CXXRecordDecl, clang::FunctionDecl>(declaration) &&
+                ! llvm::isa<clang::CXXDestructorDecl>(declaration))
+                return true;
+            attribute_diagnostic(
+                sema, attribute.getLoc(), "safety: lifetimes applies to classes and functions");
+        }
+        return false;
+    }
+
+    auto handleDeclAttribute(clang::Sema&             sema,
+                             clang::Decl*             declaration,
+                             const clang::ParsedAttr& attribute) const -> AttrHandling override {
+        const auto                mapping = llvm::isa<clang::FunctionDecl>(declaration);
+        std::vector<clang::Expr*> args;
+        if (! arguments(sema, attribute, mapping, args)) {
+            attribute_diagnostic(sema,
+                                 attribute.getLoc(),
+                                 Field     ? "safety: lifetime requires one identifier"
+                                 : mapping ? "safety: lifetimes requires target = source bindings"
+                                           : "safety: lifetimes requires a list of identifiers");
+            return AttributeNotApplied;
+        }
+        if (! sema.ConstantFoldAttrArgs(attribute, args)) return AttributeNotApplied;
+        declaration->addAttr(clang::AnnotateAttr::Create(
+            sema.Context, name, args.data(), args.size(), attribute.getRange()));
+        if (! Field && ! mapping)
+            declaration->addAttr(clang::AnnotateAttr::Create(
+                sema.Context, borrowed_annotation, nullptr, 0, attribute.getRange()));
         return AttributeApplied;
     }
 };
@@ -293,5 +385,9 @@ static clang::ParsedAttrInfoRegistry::Add<
     retains_attribute("safety::retains", "marks an input whose contents can outlive the call");
 static clang::ParsedAttrInfoRegistry::Add<safety_plugin::BorrowAttribute>
     borrow_attribute("safety::borrow", "declares the borrowing permission of a returned view");
+static clang::ParsedAttrInfoRegistry::Add<safety_plugin::LifetimeAttribute<false>>
+    lifetimes_attribute("safety::lifetimes", "declares lifetime parameters or maps result borrows");
+static clang::ParsedAttrInfoRegistry::Add<safety_plugin::LifetimeAttribute<true>>
+    lifetime_attribute("safety::lifetime", "assigns a field to a lifetime parameter");
 static clang::FrontendPluginRegistry::Add<safety_plugin::Plugin>
     safety_plugin_registration("safety", "checks explicit unsafe operations");

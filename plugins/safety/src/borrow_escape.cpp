@@ -5,6 +5,7 @@ import safety.ffi.clang;
 import :borrow;
 import :borrow_escape;
 import :effects;
+import :lifetimes;
 import :local_pointers;
 import :place;
 
@@ -68,7 +69,8 @@ auto escape_value(const clang::Expr* expression) -> const clang::Expr* {
     if (const auto* temporary = llvm::dyn_cast<clang::CXXBindTemporaryExpr>(expression))
         return escape_value(temporary->getSubExpr());
     if (const auto* cast = llvm::dyn_cast<clang::CastExpr>(expression);
-        cast != nullptr && cast->getCastKind() == clang::CK_NoOp)
+        cast != nullptr && (cast->getCastKind() == clang::CK_NoOp ||
+                            cast->getCastKind() == clang::CK_ConstructorConversion))
         return escape_value(cast->getSubExpr());
     if (const auto* call = llvm::dyn_cast<clang::CallExpr>(expression);
         call != nullptr && value_category_cast(*call))
@@ -312,9 +314,82 @@ auto storage_type(const clang::FunctionDecl& function, const Place& place) -> cl
     return type;
 }
 
+struct LifetimePath {
+    EscapePath      path;
+    clang::QualType type;
+};
+
+auto lifetime_paths(clang::QualType type, const std::string& lifetime)
+    -> std::vector<LifetimePath> {
+    if (lifetime.empty()) return { { {}, type } };
+    std::vector<LifetimePath> paths;
+    const auto*               record = type.isNull() ? nullptr : type->getAsCXXRecordDecl();
+    if (record != nullptr && (record = record->getDefinition()) != nullptr)
+        for (const auto* field : record->fields())
+            if (field_lifetime(*field) == lifetime)
+                if (auto path = effect_path({ Projection { .field = field } }))
+                    paths.push_back({ std::move(*path), field->getType() });
+    return paths;
+}
+
+auto lifetime_transfers(const clang::FunctionDecl&   function,
+                        std::vector<LifetimeBinding> bindings = {}) -> EscapeFacts {
+    const auto* method = llvm::dyn_cast<clang::CXXMethodDecl>(&function);
+    const auto* ctor   = llvm::dyn_cast<clang::CXXConstructorDecl>(&function);
+    const auto  owner  = method != nullptr && method->isImplicitObjectMemberFunction()
+                             ? method->getThisType()->getPointeeType()
+                             : clang::QualType {};
+    const auto& ast    = function.getASTContext();
+    const auto  result = ctor ? ctor->getThisType()->getPointeeType() : function.getReturnType();
+    if (bindings.empty()) {
+        if (ctor && ctor->isCopyOrMoveConstructor()) return {};
+        auto targets = lifetime_params(result);
+        if (targets.empty()) {
+            if (ctor) return {};
+            const auto named = [](const auto* parameter) {
+                return ! lifetime_params(parameter->getType().getNonReferenceType()).empty();
+            };
+            if (lifetime_params(owner).empty() && ! llvm::any_of(function.parameters(), named))
+                return {};
+            targets.emplace_back();
+        }
+        if (! may_carry_borrow(ast, result) || (! ctor && has_lifetimebound_source(function)))
+            return {};
+        for (const auto& target : targets) {
+            if (! ctor && ! owner.isNull()) bindings.push_back({ target, -1, {} });
+            for (const auto* parameter : function.parameters())
+                if (may_carry_borrow(ast, parameter->getType()))
+                    bindings.push_back(
+                        { target, static_cast<int>(parameter->getFunctionScopeIndex()), {} });
+        }
+    }
+    EscapeFacts facts;
+    for (const auto& binding : bindings) {
+        const auto slot = binding.source;
+        for (const auto& [target, output] : lifetime_paths(result, binding.target)) {
+            if (slot == -1) {
+                if (binding.lifetime.empty()) facts.insert({ target, { { -1, {} }, false } });
+                for (const auto& source : lifetime_paths(owner, binding.lifetime))
+                    facts.insert({ target, { { -1, source.path }, true } });
+            } else {
+                const auto type = function.getParamDecl(static_cast<unsigned>(slot))->getType();
+                const auto carries =
+                    ! type->isPointerType() && may_carry_borrow(ast, type.getNonReferenceType());
+                if (carries) facts.insert({ target, { { slot, {} }, true } });
+                if (! carries || (type->isReferenceType() &&
+                                  (output->isReferenceType() || output->isPointerType())))
+                    facts.insert({ target, { { slot, {} }, false } });
+            }
+        }
+    }
+    return facts;
+}
+
 } // namespace
 
 auto declared_borrow_transfers(const clang::FunctionDecl& function) -> EscapeFacts {
+    if (has_lifetime_contract(function) || llvm::isa<clang::CXXConstructorDecl>(function))
+        return lifetime_transfers(function, lifetime_bindings(function));
     auto        facts    = EscapeFacts {};
     const auto* method   = llvm::dyn_cast<clang::CXXMethodDecl>(&function);
     const auto  receiver = method != nullptr && method->isImplicitObjectMemberFunction();
@@ -348,13 +423,17 @@ auto declared_borrow_transfers(const clang::FunctionDecl& function) -> EscapeFac
 auto borrow_transfers(const clang::FunctionDecl& function, const EffectIndex& index)
     -> EscapeFacts {
     auto facts = declared_borrow_transfers(function);
-    if (! facts.empty() || index.escapes.empty() || ! active_call({ &function }) ||
+    if (! facts.empty() || ! active_call({ &function }) ||
         ! may_carry_borrow(function.getASTContext(), function.getReturnType(), 8))
         return facts;
-    if (const auto summary = index.escapes.find(effect_symbol(function));
-        summary != index.escapes.end())
+    if (! index.escapes.empty()) {
+        const auto summary = index.escapes.find(effect_symbol(function));
+        if (summary == index.escapes.end()) return lifetime_transfers(function);
         for (const auto& fact : summary->second.returned)
             if (fact.origin.carried) facts.insert(fact);
+        if (! summary->second.unknown) return facts;
+    }
+    facts.merge(lifetime_transfers(function));
     return facts;
 }
 
@@ -535,7 +614,8 @@ auto BorrowEscapes::initialize(const clang::FunctionDecl& function) -> void {
              parameter->getType().getNonReferenceType(),
              ! parameter->getType()->isPointerType());
     if (const auto* method = llvm::dyn_cast<clang::CXXMethodDecl>(&function);
-        method != nullptr && method->isImplicitObjectMemberFunction())
+        method != nullptr && method->isImplicitObjectMemberFunction() &&
+        ! (llvm::isa<clang::CXXConstructorDecl>(method) && has_lifetime_contract(function)))
         seed({ &function, {} }, -1, method->getThisType()->getPointeeType(), true);
 }
 
@@ -599,8 +679,14 @@ auto BorrowEscapes::instantiate(const Context&    context,
     const auto* expression = argument_for(call, slot);
     if (expression == nullptr) return {};
     if (fact.origin.carried) {
-        auto value =
-            select(collect(context, expression, expression->getType()), fact.origin.input.path);
+        Value value;
+        if (slot == -1 && expression->getType()->isPointerType()) {
+            for (const auto& base : context.pointers.pointer(context.function, expression).places)
+                value.append_range(read(base));
+        } else {
+            value = collect(context, expression, expression->getType());
+        }
+        value = select(std::move(value), fact.origin.input.path);
         prefix(value, fact.path);
         return value;
     }
@@ -666,7 +752,7 @@ auto BorrowEscapes::collect(const Context&     context,
          construction->getConstructor()->isTrivial()))
         return collect(context, construction->getArg(0), value_type);
 
-    if (llvm::isa<clang::CallExpr>(value)) {
+    if (llvm::isa<clang::CallExpr, clang::CXXConstructExpr>(value)) {
         const auto call = call_from(*value);
         if (active_call(call) && may_carry_borrow(ast, value_type, 8)) {
             const auto declared = declared_borrow_transfers(*call.function);
@@ -674,14 +760,17 @@ auto BorrowEscapes::collect(const Context&     context,
                 for (const auto& fact : declared) append(instantiate(context, call, fact));
                 return result;
             }
-            if (context.extracting) {
+            if (llvm::isa<clang::CallExpr>(value) && context.extracting) {
                 auto edge = make_call(context, call);
                 if (bounded_call(edge, max_call_depth)) result.push_back({ {}, std::move(edge) });
-            } else if (const auto effect =
-                           context.index.escapes.find(effect_symbol(*call.function));
-                       effect != context.index.escapes.end()) {
-                for (const auto& fact : effect->second.returned)
-                    append(instantiate(context, call, fact));
+            } else if (llvm::isa<clang::CallExpr>(value)) {
+                const auto effect = context.index.escapes.find(effect_symbol(*call.function));
+                if (effect != context.index.escapes.end())
+                    for (const auto& fact : effect->second.returned)
+                        append(instantiate(context, call, fact));
+                if (effect == context.index.escapes.end() || effect->second.unknown)
+                    for (const auto& fact : lifetime_transfers(*call.function))
+                        append(instantiate(context, call, fact));
             }
         }
     }
@@ -807,6 +896,30 @@ auto BorrowEscapes::check_sink(const Context&                      context,
         }
 }
 
+auto BorrowEscapes::check_lifetime(const Context&        context,
+                                   const Value&          value,
+                                   clang::SourceLocation location) const -> void {
+    if (context.extracting || ! context.diagnose || ! has_lifetime_contract(context.function))
+        return;
+    const auto allowed = declared_borrow_transfers(context.function);
+    for (const auto& source : value) {
+        const auto actual = origin_for(context.function, source);
+        if (! actual) {
+            const auto* place = std::get_if<BorrowedPlace>(&source.origin);
+            if (place && ! shorter_lifetime(context.function, place->place, false)) continue;
+        } else if (std::ranges::any_of(allowed, [&](const EscapeFact& fact) {
+                       return borrow_path_prefix(fact.path, source.path) &&
+                              fact.origin.carried == actual->carried &&
+                              fact.origin.input.root == actual->input.root &&
+                              borrow_path_prefix(fact.origin.input.path, actual->input.path);
+                   })) {
+            continue;
+        }
+        context.diagnose(SafetyProblem::LifetimeContract, location, context.function.getLocation());
+        return;
+    }
+}
+
 auto BorrowEscapes::write(const Context&                 context,
                           const PlaceSet&                destinations,
                           const std::set<RelativePlace>& outward,
@@ -823,9 +936,16 @@ auto BorrowEscapes::write(const Context&                 context,
             check_sink(context, std::nullopt, value, location);
             continue;
         }
-        if (auto output = output_root(context.function, destination);
-            output && ! outward.contains(*output))
+        if (destination.root == &context.function &&
+            llvm::isa<clang::CXXConstructorDecl>(context.function) &&
+            has_lifetime_contract(context.function)) {
+            auto projected = value;
+            if (auto path = effect_path(destination.path)) prefix(projected, *path);
+            check_lifetime(context, projected, location);
+        } else if (auto output = output_root(context.function, destination);
+                   output && ! outward.contains(*output)) {
             check_sink(context, output, value, location);
+        }
         if (destination.root != &context.function &&
             (variable == nullptr || ! variable->hasLocalStorage() ||
              variable->getDeclContext() != &context.function))
@@ -958,11 +1078,28 @@ auto BorrowEscapes::transfer(const clang::FunctionDecl& function,
         });
         return;
     }
+    if (const auto init = element.getAs<clang::CFGInitializer>()) {
+        if (extracting || ! has_lifetime_contract(function)) return;
+        const auto* initializer = init->getInitializer();
+        const auto* field       = initializer->getMember();
+        if (! initializer->isDelegatingInitializer() &&
+            (field == nullptr || field_lifetime(*field).empty()))
+            return;
+        auto destination = Place { &function, {} };
+        if (field != nullptr) destination.path.push_back({ .field = field });
+        write(context,
+              { { destination } },
+              {},
+              collect(context, initializer->getInit(), storage_type(function, destination)),
+              initializer->getSourceLocation());
+        return;
+    }
     const auto item = element.getAs<clang::CFGStmt>();
     if (! item) return;
     const auto* statement = item->getStmt();
     if (const auto* returned = llvm::dyn_cast<clang::ReturnStmt>(statement)) {
         auto value = collect(context, returned->getRetValue(), function.getReturnType());
+        check_lifetime(context, value, returned->getReturnLoc());
         if (recipe != nullptr) merge_value(recipe->returned, recipe_for(function, value));
         for (const auto& source : value)
             if (const auto* place = std::get_if<BorrowedPlace>(&source.origin);

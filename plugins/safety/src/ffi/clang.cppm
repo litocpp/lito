@@ -72,6 +72,7 @@ export using clang::CFG;
 export using clang::CFGBlock;
 export using clang::CFGElement;
 export using clang::CFGImplicitDtor;
+export using clang::CFGInitializer;
 export using clang::CFGLifetimeEnds;
 export using clang::CFGNewAllocator;
 export using clang::CFGStmt;
@@ -172,6 +173,7 @@ export using clang::SourceLocation;
 export using clang::SourceManager;
 export using clang::Stmt;
 export using clang::StringLiteral;
+export using clang::StringLiteralKind;
 export using clang::TagType;
 export using clang::TemplateArgument;
 export using clang::Token;
@@ -209,7 +211,9 @@ export using clang::SrcMgr::C_User;
 
 namespace clang::tok
 {
+export using clang::tok::comma;
 export using clang::tok::comment;
+export using clang::tok::equal;
 export using clang::tok::l_paren;
 export using clang::tok::r_paren;
 export using clang::tok::raw_identifier;
