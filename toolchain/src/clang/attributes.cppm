@@ -853,6 +853,7 @@ auto clang_attribute_warnings(slice<frontend::AttributeUse>      attributes,
             return warnings;
     }
     for (const auto& attribute : attributes) {
+        if (attribute.scope == "safety"_str) continue;
         if (attribute.scope.is_empty() &&
             (attribute.name == "unsafe"_str || attribute.name == "__unsafe__"_str))
             continue;

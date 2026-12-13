@@ -1233,7 +1233,7 @@ TEST(ClangPreprocessor, ReportsUnknownAttributesAndKeepsUnsafeIndependentOfSuppo
 #if __has_cpp_attribute(nodiscard) != 201907 || !__has_cpp_attribute(gnu::cold) || !__has_cpp_attribute(_Clang::__annotate__)
 #error missing attribute support
 #endif
-#if __has_cpp_attribute(unsafe) || __has_cpp_attribute(attribute_typo)
+#if __has_cpp_attribute(unsafe) || __has_cpp_attribute(safety::borrowed) || __has_cpp_attribute(attribute_typo)
 #error unexpected attribute support
 #endif
 [[nodiscard]] int known();
@@ -1243,6 +1243,9 @@ TEST(ClangPreprocessor, ReportsUnknownAttributesAndKeepsUnsafeIndependentOfSuppo
 [[using clang: annotate("tag")]] int annotated;
 __attribute__((attribute_typo)) int gnu;
 [[other::unsafe]] int scoped_unsafe;
+struct [[safety::borrowed]] View {};
+struct [[using safety: owner]] Owner {};
+struct [[safety_extra::borrowed]] Unknown {};
 )cpp"_str.as_bytes())
                     .is_ok());
     auto created = ClangToolchain::create(lito::config::ToolchainSpec {
@@ -1268,11 +1271,13 @@ __attribute__((attribute_typo)) int gnu;
     auto& diagnostics = context.language.as_Cpp().options.diagnostics;
     auto  warnings    = clang_attribute_warnings(
         analyzed->result.attribute_uses.as_slice(), scopes.as_slice(), diagnostics);
-    ASSERT_EQ(warnings.len(), usize(3));
+    ASSERT_EQ(warnings.len(), usize(4));
     EXPECT_TRUE(warnings[usize {}].as_str().contains(
         ":10:3: warning: unknown attribute 'attribute_typo'"_str));
     EXPECT_TRUE(warnings[usize(1)].as_str().contains("unknown attribute 'attribute_typo'"_str));
     EXPECT_TRUE(warnings[usize(2)].as_str().contains("unknown attribute 'other::unsafe'"_str));
+    EXPECT_TRUE(
+        warnings[usize(3)].as_str().contains("unknown attribute 'safety_extra::borrowed'"_str));
     compiler::set_warning(diagnostics,
                           compiler::CompilerWarningOption {
                               .warning = compiler::CompilerWarning::UnknownAttributes,

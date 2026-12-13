@@ -76,11 +76,13 @@ This controls loading only; plugin dependencies are still resolved and built on 
 Attribute-only plugins must not require execution on sources without their scope. Lito validates
 the manifest name, but does not inspect or enforce attribute registrations inside a plugin's code.
 
-Lito reports unknown attributes from its source scan and disables Clang's duplicate
-`-Wunknown-attributes` warnings. Its known spellings cover LLVM 23 attributes; support
-queries still use the active compiler, language mode, and target. Plugin package scopes
-are handled by their plugins, and the unscoped `unsafe` attribute never produces an
-unknown-attribute warning. `-Wno-unknown-attributes` disables Lito's warnings too.
+Lito reports unknown attributes during source scanning and suppresses duplicate warnings
+from Clang. It recognizes LLVM 23 attribute spellings and leaves plugin scopes to their
+plugins. Even when safety checks are disabled, the scanner skips unknown-attribute warnings
+for unscoped `[[unsafe]]` and all attributes in the `safety` namespace, including
+`[[safety::borrowed]]` and `[[using safety: owner]]`. Support queries such as
+`__has_cpp_attribute` still use the active compiler, language mode, and target.
+`-Wno-unknown-attributes` disables Lito's warnings too.
 
 ### Project safety checks
 
