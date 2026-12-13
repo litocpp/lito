@@ -1,6 +1,12 @@
-<release version="0.8.16" date="2026-12-11">
+<release version="0.8.17" date="2026-12-13">
   <description>
     <ul>
+      <li>Support named lifetimes and Clang lifetime_capture_by annotations in safety checks.</li>
+      <li>Track borrows stored in Vec elements and read by destructors.</li>
+      <li>Check lock guard lifetimes and detect stale borrows after condition variable waits.</li>
+      <li>Resolve builtin pmacro support for packages installed from the Registry.</li>
+      <li>Use rstd's directory walker for source discovery, packaging, and cache cleanup.</li>
+      <li>Update the Litodoc revision used by lito doc.</li>
       <li>Set ELF RUNPATH for shared libraries loaded from the build directory.</li>
       <li>Rewrite ELF RUNPATH in an install copy when the new value fits.</li>
       <li>Relink install artifacts from recorded build inputs when a RUNPATH edit requires it.</li>
