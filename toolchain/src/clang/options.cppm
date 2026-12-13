@@ -77,14 +77,28 @@ constexpr auto standard_library(lito::config::StandardLibrary   value,
     return {};
 }
 
-constexpr auto standard_library_linker_option(lito::config::StandardLibrary   value,
-                                              const lito::system::TargetInfo& target,
-                                              bool link) noexcept -> ref<str> {
-    if (! link) return NO_STANDARD_LIBRARY;
-    if (target.is_msvc()) {
-        return value == lito::config::StandardLibrary::Libcxx ? "-lc++"_str : ref<str> {};
+inline void push_standard_library_linker_options(Vec<String>&                    command,
+                                                 lito::config::StandardLibrary   value,
+                                                 const lito::system::TargetInfo& target,
+                                                 bool                            link) {
+    if (link) {
+        if (target.is_msvc()) {
+            if (value == lito::config::StandardLibrary::Libcxx) command.push("-lc++"_Str);
+        } else if (auto option = standard_library(value, target); ! option.is_empty()) {
+            command.push(String::make(option));
+        }
+        return;
     }
-    return standard_library(value, target);
+
+    command.push(String::make(NO_STANDARD_LIBRARY));
+    if (! target.is_msvc()) return;
+    // COFF objects can request the C++ library through /DEFAULTLIB even with -nostdlib++.
+    constexpr auto defaults = array<ref<str>, 6> { "msvcprt"_str,  "msvcprtd"_str, "libcpmt"_str,
+                                                   "libcpmtd"_str, "c++"_str,      "libc++"_str };
+    for (auto library : defaults) {
+        command.push(String::make(LINKER_ARGUMENT));
+        command.push(rstd::format("/nodefaultlib:{}.lib", library));
+    }
 }
 
 constexpr auto bmi(cpp::BmiMode value) noexcept -> ref<str> {

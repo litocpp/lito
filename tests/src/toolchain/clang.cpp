@@ -971,27 +971,53 @@ TEST(ClangToolchain, RemovesTransientBmiOnlyObject) {
 }
 
 TEST(ClangToolchain, MapsStandardLibraryLinkPolicy) {
-    auto linux = lito::system::parse_target_info("x86_64-unknown-linux-gnu"_str);
-    auto msvc  = lito::system::parse_target_info("x86_64-pc-windows-msvc"_str);
-    auto mingw = lito::system::parse_target_info("x86_64-w64-windows-gnu"_str);
-    ASSERT_TRUE(linux.is_ok());
-    ASSERT_TRUE(msvc.is_ok());
-    ASSERT_TRUE(mingw.is_ok());
-    EXPECT_EQ(toolchain::clang_options::standard_library_linker_option(
-                  lito::config::StandardLibrary::Libcxx, *linux, false),
-              "-nostdlib++"_str);
-    EXPECT_EQ(toolchain::clang_options::standard_library_linker_option(
-                  lito::config::StandardLibrary::Libstdcxx, *linux, true),
-              "-stdlib=libstdc++"_str);
-    EXPECT_TRUE(toolchain::clang_options::standard_library_linker_option(
-                    lito::config::StandardLibrary::Msvc, *msvc, true)
-                    .is_empty());
-    EXPECT_EQ(toolchain::clang_options::standard_library_linker_option(
-                  lito::config::StandardLibrary::Libcxx, *msvc, true),
-              "-lc++"_str);
-    EXPECT_EQ(toolchain::clang_options::standard_library_linker_option(
-                  lito::config::StandardLibrary::Libcxx, *mingw, true),
-              "-stdlib=libc++"_str);
+    using Library = lito::config::StandardLibrary;
+    auto linux    = lito::system::parse_target_info("x86_64-unknown-linux-gnu"_str).unwrap();
+    auto msvc     = lito::system::parse_target_info("x86_64-pc-windows-msvc"_str).unwrap();
+    auto mingw    = lito::system::parse_target_info("x86_64-w64-windows-gnu"_str).unwrap();
+    auto check =
+        [](Library value, const lito::system::TargetInfo& target, bool link, ref<str> expected) {
+            auto command = Vec<String>::make();
+            toolchain::clang_options::push_standard_library_linker_options(
+                command, value, target, link);
+            if (expected.is_empty()) {
+                EXPECT_TRUE(command.is_empty());
+                return;
+            }
+            ASSERT_EQ(command.len(), usize(1));
+            EXPECT_EQ(command[usize {}].as_str(), expected);
+        };
+    check(Library::Libcxx, linux, false, "-nostdlib++"_str);
+    check(Library::Libstdcxx, linux, true, "-stdlib=libstdc++"_str);
+    check(Library::Msvc, msvc, true, ""_str);
+    check(Library::Libcxx, msvc, true, "-lc++"_str);
+    check(Library::Libcxx, mingw, true, "-stdlib=libc++"_str);
+    check(Library::Libcxx, mingw, false, "-nostdlib++"_str);
+}
+
+TEST(ClangToolchain, SuppressesCoffStandardLibraryDirectivesWithoutDisablingCrt) {
+    using Library  = lito::config::StandardLibrary;
+    auto target    = lito::system::parse_target_info("x86_64-pc-windows-msvc"_str).unwrap();
+    auto libraries = array<Library, 2> { Library::Msvc, Library::Libcxx };
+    auto expected  = strings("/nodefaultlib:msvcprt.lib"_str,
+                             "/nodefaultlib:msvcprtd.lib"_str,
+                             "/nodefaultlib:libcpmt.lib"_str,
+                             "/nodefaultlib:libcpmtd.lib"_str,
+                             "/nodefaultlib:c++.lib"_str,
+                             "/nodefaultlib:libc++.lib"_str);
+    for (auto library : libraries) {
+        auto command = Vec<String>::make();
+        toolchain::clang_options::push_standard_library_linker_options(
+            command, library, target, false);
+        ASSERT_EQ(command.len(), usize(1) + usize(2) * expected.len());
+        EXPECT_EQ(command[usize {}].as_str(), "-nostdlib++"_str);
+        auto index = usize(1);
+        for (const auto& option : expected) {
+            EXPECT_EQ(command[index].as_str(), "-Xlinker"_str);
+            EXPECT_EQ(command[index + usize(1)].as_str(), option.as_str());
+            index += usize(2);
+        }
+    }
 }
 
 TEST(ClangToolchain, PassesSystemLibrariesToTheLinker) {

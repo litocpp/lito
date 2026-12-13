@@ -112,5 +112,7 @@ Lito builds with hidden symbol visibility by default and derives exported behavi
 definitions and explicit compiler policy.
 
 Runnable target `link-stdlib` defaults to `true`. Set it to `false` only when the target owns a
-freestanding/no-standard-library link closure. The selected toolchain standard library is configured
-outside the manifest; see [Configuration keys](../config/keys.md).
+freestanding/no-standard-library link closure. On Microsoft ABI targets, disabling standard library
+linking also suppresses MSVC STL and libc++ default library directives from COFF inputs. The
+configured C runtime and VCRuntime remain available. See [Configuration keys](../config/keys.md) to select
+the toolchain standard library outside the manifest.

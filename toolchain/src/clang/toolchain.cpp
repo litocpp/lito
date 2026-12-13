@@ -846,12 +846,8 @@ auto ClangToolchain::resolve_standard_library(const cpp::CppCompileOptions& opti
         toolchain::command::push_option(probe_command, toolchain::clang_options::LINKER_ARGUMENT);
         toolchain::command::push_option(probe_command, "/nodefaultlib:libcmtd"_str);
         for (const auto& option : linker_options) probe_command.push(option.clone());
-        auto standard_library_linker_option =
-            toolchain::clang_options::standard_library_linker_option(
-                options.abi.standard_library, target, true);
-        if (! standard_library_linker_option.is_empty()) {
-            toolchain::command::push_option(probe_command, standard_library_linker_option);
-        }
+        toolchain::clang_options::push_standard_library_linker_options(
+            probe_command, options.abi.standard_library, target, true);
         toolchain::command::push_option(probe_command, toolchain::clang_options::LINKER_ARGUMENT);
         toolchain::command::push_option(probe_command, "/verbose"_str);
         toolchain::command::push_option(probe_command, "-x"_str);
@@ -1745,11 +1741,8 @@ auto ClangToolchain::link_executable(ref<rstd::path::Path>              output_p
         toolchain::command::push_option(command, "/nodefaultlib:libcmtd"_str);
     }
     if (language == lito::manifest::PackageLanguage::Cpp) {
-        auto stdlib_link_option = toolchain::clang_options::standard_library_linker_option(
-            standard_library, target, context.link_standard_library);
-        if (! stdlib_link_option.is_empty()) {
-            toolchain::command::push_option(command, stdlib_link_option);
-        }
+        toolchain::clang_options::push_standard_library_linker_options(
+            command, standard_library, target, context.link_standard_library);
         if (context.link_standard_library && target.platform == TargetPlatform::Android &&
             context.standard_library_runtime == lito::config::StandardLibraryRuntime::Static) {
             toolchain::command::push_option(command, "-static-libstdc++"_str);
