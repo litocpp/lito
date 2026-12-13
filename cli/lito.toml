@@ -13,7 +13,7 @@ lito-pack = { workspace = true, usage = "tool" }
 liresto = { workspace = true }
 rstd-std = { workspace = true }
 rstd-argparse = { workspace = true }
-rstd-nostd = { workspace = true, usage = "link" }
+rstd-nostd = { workspace = true, usage = "link", condition = "!build.link-stdlib" }
 
 [external-sources.builtin-pmacro]
 path = "../plugins/pmacro"

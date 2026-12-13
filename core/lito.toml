@@ -12,5 +12,5 @@ rstd-std = { workspace = true, pub = true }
 rstd-json = { workspace = true }
 rstd-serde = { workspace = true }
 rstd-toml = { workspace = true }
-rstd-nostd = { workspace = true, usage = "link" }
+rstd-nostd = { workspace = true, usage = "link", condition = "!build.link-stdlib" }
 licrypto = { workspace = true, pub = true }

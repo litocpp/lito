@@ -296,6 +296,7 @@ auto visit_target(const PackageMetadata& package,
 
 auto visit_link_target(const PackageMetadata& package,
                        TargetId               target,
+                       bool                   link_stdlib,
                        bool                   public_interface_only,
                        Vec<uint8_t>&          colors,
                        Vec<TargetId>&         target_order) -> lito::package::PackageResult<empty> {
@@ -310,7 +311,9 @@ auto visit_link_target(const PackageMetadata& package,
     for (auto pass = usize {}; pass < usize(2); ++pass) {
         const auto link_only = pass == usize {};
         for (const auto& dependency : package.targets[target].dependencies) {
-            if (! dependency.consumption.usage.uses_link()) continue;
+            if (! dependency.consumption.usage.uses_link() ||
+                ! dependency.links.matches(link_stdlib))
+                continue;
             if (public_interface_only && ! dependency.consumption.is_public) {
                 continue;
             }
@@ -328,7 +331,7 @@ auto visit_link_target(const PackageMetadata& package,
             const auto nested_public_interface_only =
                 package.targets[*found].artifact_kind == ArtifactKind::SharedLibrary;
             auto nested = visit_link_target(
-                package, *found, nested_public_interface_only, colors, target_order);
+                package, *found, link_stdlib, nested_public_interface_only, colors, target_order);
             if (nested.is_err()) return nested;
         }
     }
@@ -1477,7 +1480,8 @@ auto resolve_native_targets(const PackageMetadata& package, SourceTargetSelectio
             colors.emplace_back(uint8_t {});
         }
         auto dependency_order = Vec<TargetId>::make();
-        auto ordered          = visit_link_target(package, target, false, colors, dependency_order);
+        auto ordered          = visit_link_target(
+            package, target, package.targets[target].link_stdlib, false, colors, dependency_order);
         if (ordered.is_err()) return Err(rstd::move(ordered).unwrap_err());
         auto& inputs               = link_inputs[target];
         auto& requirements         = link_requirements[target];

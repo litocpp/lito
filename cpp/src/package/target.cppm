@@ -31,6 +31,13 @@ enum class ArtifactKind
 struct DependencySpec {
     lito::package::PackageTargetId          target;
     lito::dependency::DependencyConsumption consumption;
+    lito::package::LinkSelection            links;
+
+    auto clone() const -> DependencySpec {
+        return DependencySpec { .target      = target.clone(),
+                                .consumption = consumption,
+                                .links       = links };
+    }
 };
 
 struct ProcMacroDependencySpec {

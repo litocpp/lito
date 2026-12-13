@@ -83,6 +83,26 @@ auto dependency_condition_matches(const ResolvedPackage&          owner,
     return Ok(*matched);
 }
 
+auto required_dependency_matches(const ResolvedPackage&          owner,
+                                 ResolvedRequiredDependency&     dependency,
+                                 const lito::condition::Context& context,
+                                 bool                            host) -> PackageResult<bool> {
+    auto& activation = dependency.activation;
+    auto  name       = resolved_dependency_name(dependency);
+    if (activation.condition.is_none() ||
+        ! activation.condition->expression.references_key("build.link-stdlib"_str))
+        return dependency_condition_matches(owner, name, activation, context);
+
+    // Preserve the union for package selection. Each final link chooses its own edge.
+    auto  scoped = context.clone();
+    auto& links  = host ? activation.host_links : activation.target_links;
+    scoped.set_bool("build.link-stdlib"_Str, false);
+    links.without_stdlib = rstd_try(dependency_condition_matches(owner, name, activation, scoped));
+    scoped.set_bool("build.link-stdlib"_Str, true);
+    links.with_stdlib = rstd_try(dependency_condition_matches(owner, name, activation, scoped));
+    return Ok(links.with_stdlib || links.without_stdlib);
+}
+
 auto resolve_build_tool_conditions(ResolvedPackage&                package,
                                    const lito::condition::Context& context,
                                    bool host_instance) -> PackageResult<empty> {

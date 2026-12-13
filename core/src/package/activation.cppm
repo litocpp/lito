@@ -145,8 +145,8 @@ auto select_conditioned_packages(ResolvedPackageGraph&              graph,
         };
         usize declaration {};
         for (auto& dependency : package.dependencies) {
-            auto enabled = rstd_try(dependency_condition_matches(
-                package, resolved_dependency_name(dependency), dependency.activation, context));
+            auto enabled =
+                rstd_try(required_dependency_matches(package, dependency, context, host));
             (host ? dependency.activation.host : dependency.activation.target) = enabled;
             const auto edge_index                                              = declaration++;
             if (! enabled) continue;
@@ -195,9 +195,9 @@ auto select_conditioned_packages(ResolvedPackageGraph&              graph,
         if (! host && development.contains_key(current.as_str())) {
             declaration = usize {};
             for (auto& dependency : package.dev_dependencies) {
-                dependency.activation.target = rstd_try(dependency_condition_matches(
-                    package, resolved_dependency_name(dependency), dependency.activation, context));
-                const auto edge_index        = declaration++;
+                dependency.activation.target =
+                    rstd_try(required_dependency_matches(package, dependency, context, false));
+                const auto edge_index = declaration++;
                 if (! dependency.activation.target) continue;
                 auto provider_host = false;
                 requests.dependency(package, dependency);

@@ -29,12 +29,27 @@ enum class ProjectRootRole
     AssociatedTest,
 };
 
+struct LinkSelection {
+    bool with_stdlib { true };
+    bool without_stdlib { true };
+
+    constexpr auto matches(bool link_stdlib) const noexcept -> bool {
+        return link_stdlib ? with_stdlib : without_stdlib;
+    }
+};
+
 struct DependencyActivation {
     Option<lito::dependency::DependencyCondition> condition;
     bool                                          target { true };
     bool                                          host { true };
 
+    LinkSelection target_links;
+    LinkSelection host_links;
+
     auto active(bool host_instance) const noexcept -> bool { return host_instance ? host : target; }
+    auto links(bool host_instance) const noexcept -> LinkSelection {
+        return host_instance ? host_links : target_links;
+    }
 };
 
 template<typename T>

@@ -29,6 +29,24 @@ protected:
     }
 };
 
+TEST_F(Manifest, LinkStdlibRequiresLinkOnlyDependency) {
+    auto project = manifest("link-stdlib-usage"_str, R"toml([package]
+name = "app"
+version = "0.1.0"
+
+[[bin]]
+name = "app"
+sources = ["main.cpp"]
+
+[dependencies]
+runtime = { version = "1.0", usage = ["compile", "link"], condition = "false && build.link-stdlib" }
+)toml"_str);
+    ASSERT_TRUE(project.is_ok());
+    auto loaded = lito::manifest::load_package_manifest(project->root.as_path());
+    ASSERT_TRUE(loaded.is_err());
+    EXPECT_TRUE(error_chain_text(loaded.unwrap_err()).as_str().contains("build.link-stdlib"_str));
+}
+
 TEST_F(Manifest, TypedFieldSchemasRejectInvalidModesAndKeepPaths) {
     using Kind = rstd::serde::ErrorKind;
     struct Case {

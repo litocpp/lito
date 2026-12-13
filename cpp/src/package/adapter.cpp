@@ -744,10 +744,7 @@ auto clone_usage(const lito::dependency::DeclaredUsageRequirements& usage,
 auto clone_dependencies(const Vec<DependencySpec>& dependencies) -> Vec<DependencySpec> {
     auto result = Vec<DependencySpec>::with_capacity(dependencies.len());
     for (const auto& dependency : dependencies) {
-        result.push(DependencySpec {
-            .target      = dependency.target.clone(),
-            .consumption = dependency.consumption,
-        });
+        result.push(dependency.clone());
     }
     return result;
 }
@@ -1284,6 +1281,7 @@ auto adapt_package_graph_metadata(lito::package::ResolvedPackageGraph        gra
                     .usage = cpp_dependency.consumption.usage.library_usage().unwrap(),
                     .is_public = cpp_dependency.consumption.is_public,
                 },
+                .links = dependency.activation.links(package.host_view),
             });
         }
         auto proc_macro_dependencies = Vec<ProcMacroDependencySpec>::make();
@@ -1358,6 +1356,7 @@ auto adapt_package_graph_metadata(lito::package::ResolvedPackageGraph        gra
                         .usage = cpp_dependency.consumption.usage.library_usage().unwrap(),
                         .is_public = cpp_dependency.consumption.is_public,
                     },
+                .links = dependency.activation.links(package.host_view),
                 });
             }
         }
@@ -1396,10 +1395,7 @@ auto adapt_package_graph_metadata(lito::package::ResolvedPackageGraph        gra
             auto target_plugin_dependencies = clone_plugin_dependencies(plugin_dependencies);
             if (development_target(kind)) {
                 for (const auto& dependency : dev_dependencies) {
-                    target_dependencies.push(DependencySpec {
-                        .target      = dependency.target.clone(),
-                        .consumption = dependency.consumption,
-                    });
+                    target_dependencies.push(dependency.clone());
                 }
                 for (const auto& dependency : dev_proc_macro_dependencies) {
                     target_proc_macro_dependencies.push(dependency.clone());
@@ -1461,10 +1457,7 @@ auto adapt_package_graph_metadata(lito::package::ResolvedPackageGraph        gra
                 clone_proc_macro_dependencies(proc_macro_dependencies);
             auto compile_plugin_dependencies = clone_plugin_dependencies(plugin_dependencies);
             for (const auto& dependency : dev_dependencies) {
-                compile_dependencies.push(DependencySpec {
-                    .target      = dependency.target.clone(),
-                    .consumption = dependency.consumption,
-                });
+                compile_dependencies.push(dependency.clone());
             }
             for (const auto& dependency : dev_proc_macro_dependencies) {
                 compile_proc_macro_dependencies.push(dependency.clone());

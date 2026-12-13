@@ -932,6 +932,33 @@ TEST(PackageFeatures, ConditionsDistinguishHostAndTargetConsumers) {
     EXPECT_TRUE(graph.packages[usize {}].dependencies[usize {}].activation.host);
 }
 
+TEST(PackageFeatures, LinkStdlibConditionsKeepHostAndTargetSelectionsSeparate) {
+    auto edge = conditioned_dependency("runtime"_str, "build.cross != build.link-stdlib"_str);
+    edge.as_Cpp().value.consumption.usage = lito::dependency::DependencyUsage::link_only();
+    auto edges                            = Vec<lito::package::ResolvedRequiredDependency>::make();
+    edges.push(rstd::move(edge));
+    auto graph = lito::package::ResolvedPackageGraph {};
+    graph.packages.push(package("root"_str, {}, rstd::move(edges)));
+    graph.packages.push(package("runtime"_str));
+    auto targets = library_targets("root"_str);
+    targets.push({ .package = "root"_Str,
+                   .kind    = lito::package::PackageTargetKind::Plugin,
+                   .name    = "root-plugin"_Str });
+    auto environment = lito::package::PackageConditionEnvironment {};
+    environment.target.set_bool("build.cross"_Str, true);
+    environment.host.set_bool("build.cross"_Str, false);
+    auto selected = lito::package::select_conditioned_packages(
+        graph, names("root"_str), targets, nullptr, None(), {}, environment, false);
+    ASSERT_TRUE(selected.is_ok());
+    EXPECT_TRUE(selected_name(selected->target, "runtime"_str));
+    EXPECT_TRUE(selected_name(selected->host, "runtime"_str));
+    const auto& state = graph.packages[usize {}].dependencies[usize {}].activation;
+    EXPECT_TRUE(state.target_links.matches(false));
+    EXPECT_FALSE(state.target_links.matches(true));
+    EXPECT_FALSE(state.host_links.matches(false));
+    EXPECT_TRUE(state.host_links.matches(true));
+}
+
 TEST(PackageFeatures, ConditionsRespectDevelopmentAndRuntimePurposes) {
     auto dev = Vec<lito::package::ResolvedRequiredDependency>::make();
     dev.push(conditioned_dependency("dev"_str, "true"_str));

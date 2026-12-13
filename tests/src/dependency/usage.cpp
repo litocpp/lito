@@ -84,6 +84,51 @@ TEST(DependencyUsage, ExternalUsageSeparatesCompileVisibilityFromStaticLinkClosu
     EXPECT_TRUE(link_only_plan->link_inputs[usize(1)][usize(1)].is_External());
 }
 
+TEST(DependencyUsage, LinkStdlibFiltersTransitiveArchivesAndTheirRequirements) {
+    auto parser = lito::make_clang_cpp_argument_parser();
+    ASSERT_TRUE(parser.is_ok());
+    auto metadata = external_usage_metadata(lito::dependency::DependencyConsumption {}, *parser);
+    ASSERT_TRUE(metadata.is_ok());
+    auto& provider = metadata->targets[usize {}];
+    provider.usage.link_requirements.system_libraries.push(
+        lito::link::SystemLibraryRequirement { .name = "unwinder"_Str, .source = "runtime"_Str });
+    auto bridge = lito::cpp::ResolvedTarget {
+        .id            = { .package = "bridge"_Str,
+                           .kind    = lito::package::PackageTargetKind::Library,
+                           .name    = "bridge"_Str },
+        .artifact_name = "bridge"_Str,
+    };
+    bridge.dependencies.push(lito::cpp::DependencySpec {
+        .target      = provider.id.clone(),
+        .consumption = { .usage = lito::dependency::DependencyUsage::link_only() },
+        .links       = { .with_stdlib = false },
+    });
+    auto& app                         = metadata->targets[usize(1)];
+    app.dependencies[usize {}].target = bridge.id.clone();
+    auto other                        = lito::cpp::ResolvedTarget {
+        .id            = { .package = app.id.package.clone(),
+                           .kind    = lito::package::PackageTargetKind::Binary,
+                           .name    = "other"_Str },
+        .artifact_kind = lito::cpp::ArtifactKind::Executable,
+        .artifact_name = "other"_Str,
+        .link_stdlib   = false,
+    };
+    other.dependencies.push(app.dependencies[usize {}].clone());
+    metadata->default_targets.push(other.id.clone());
+    metadata->available_targets.push(other.id.clone());
+    metadata->targets.push(rstd::move(bridge));
+    metadata->targets.push(rstd::move(other));
+    auto plan = lito::cpp::resolve_native_targets(*metadata, "debug"_str, Vec<String>::make());
+    ASSERT_TRUE(plan.is_ok());
+    EXPECT_EQ(plan->target_order.len(), usize(4));
+    EXPECT_EQ(plan->link_inputs[usize(1)].len(), usize(1));
+    EXPECT_TRUE(plan->link_requirements[usize(1)].system_libraries.is_empty());
+    EXPECT_EQ(plan->link_inputs[usize(3)].len(), usize(3));
+    ASSERT_EQ(plan->link_requirements[usize(3)].system_libraries.len(), usize(1));
+    EXPECT_EQ(plan->link_requirements[usize(3)].system_libraries[usize {}].name.as_str(),
+              "unwinder"_str);
+}
+
 TEST(DependencyUsage, StaticLinkRequirementsReachTheFinalLinkClosure) {
     auto parser = lito::make_clang_cpp_argument_parser();
     ASSERT_TRUE(parser.is_ok());

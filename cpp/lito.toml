@@ -12,4 +12,4 @@ ligraph = { workspace = true }
 lito-core = { workspace = true, pub = true }
 lito-frontend = { workspace = true, pub = true }
 rstd-std = { workspace = true, pub = true }
-rstd-nostd = { workspace = true, usage = "link" }
+rstd-nostd = { workspace = true, usage = "link", condition = "!build.link-stdlib" }

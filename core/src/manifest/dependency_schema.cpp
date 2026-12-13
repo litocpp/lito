@@ -501,7 +501,7 @@ auto parse_package_dependency_source(wire::DependencyFields& specification,
     });
 }
 
-auto parse_dependency_condition(Option<String> source, ref<str> context)
+auto parse_dependency_condition(Option<String> source, ref<str> context, bool link_only = false)
     -> ManifestSchemaResult<Option<lito::dependency::DependencyCondition>> {
     if (source.is_none()) {
         return Ok(Option<lito::dependency::DependencyCondition> {});
@@ -510,6 +510,12 @@ auto parse_dependency_condition(Option<String> source, ref<str> context)
     if (expression.is_err()) {
         return Err(ManifestSchemaError::Domain(rstd::format(
             "{} condition '{}': {}", context, source->as_str(), expression.unwrap_err())));
+    }
+    if (! link_only && expression->references_key("build.link-stdlib"_str)) {
+        return Err(
+            ManifestSchemaError::Domain(rstd::format("{} condition may use build.link-stdlib only "
+                                                     "for package dependencies with usage = 'link'",
+                                                     context)));
     }
     return Ok(Some(lito::dependency::DependencyCondition {
         .source     = rstd::move(source).unwrap(),
@@ -557,6 +563,11 @@ auto parse_package_dependencies(
             return Err(ManifestSchemaError::Domain(
                 rstd::format("{}.pub must be false when usage is 'tool'", context)));
         }
+        auto condition = rstd_try(parse_dependency_condition(
+            rstd::move(specification.condition),
+            context.as_str(),
+            parsed_usage.is_some() &&
+                *parsed_usage == lito::dependency::DependencyUsage::link_only()));
         if (specification.workspace.is_some()) {
             result.workspace_dependencies.push(WorkspaceDependencyReference {
                 .name             = name.clone(),
@@ -564,8 +575,7 @@ auto parse_package_dependencies(
                 .is_public        = parsed_public,
                 .features         = rstd::move(specification.features),
                 .default_features = specification.default_features,
-                .condition        = rstd_try(parse_dependency_condition(
-                    rstd::move(specification.condition), context.as_str())),
+                .condition        = rstd::move(condition),
             });
         } else {
             auto source = rstd_try(
@@ -577,8 +587,7 @@ auto parse_package_dependencies(
                 .is_public        = parsed_public,
                 .features         = rstd::move(specification.features),
                 .default_features = specification.default_features,
-                .condition        = rstd_try(parse_dependency_condition(
-                    rstd::move(specification.condition), context.as_str())),
+                .condition        = rstd::move(condition),
             });
         }
     }

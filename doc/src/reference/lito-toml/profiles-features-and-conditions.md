@@ -161,6 +161,18 @@ Package and external dependency conditions share the same context:
 - `profile.name`: the selected profile;
 - `toolchain.compiler`, `toolchain.stdlib`, `toolchain.stdlib-runtime`: the resolved toolchain policy.
 
+Normal and development package dependencies with only `usage = "link"` also accept
+`build.link-stdlib`. This boolean uses the final link target's `link-stdlib` value, including
+through static dependencies. Each shared library evaluates its private dependencies for its own
+link. Package selection retains the dependency and its feature requests if either boolean value
+matches. Both modes share the same compiled library. Only matching edges contribute archives,
+system libraries and other transitive inputs to each link.
+
+```toml
+[dependencies]
+rstd-nostd = { workspace = true, usage = "link", condition = "!build.link-stdlib" }
+```
+
 Host and target instances can select different edges while sharing the existing package feature
 union. A dependency providing a host tool is still selected using its consumer's environment.
 Unknown keys and incompatible value types are errors when evaluated; boolean operators retain
