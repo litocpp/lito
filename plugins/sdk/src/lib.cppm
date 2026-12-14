@@ -201,6 +201,7 @@ export using clang::ParsedAttrInfo;
 export using clang::ParsedAttrInfoRegistry;
 export using clang::PluginASTAction;
 export using clang::Preprocessor;
+export using clang::PresumedLoc;
 export using clang::PrintingPolicy;
 export using clang::QualType;
 export using clang::RQ_LValue;
@@ -324,10 +325,10 @@ export namespace lito::plugin
 {
 inline constexpr unsigned llvm_version_major = LLVM_VERSION_MAJOR;
 
-auto report(clang::DiagnosticsEngine&       diagnostics,
-            clang::SourceLocation           location,
-            clang::DiagnosticsEngine::Level level,
-            llvm::StringRef                 message) -> void {
+inline auto report(clang::DiagnosticsEngine&       diagnostics,
+                   clang::SourceLocation           location,
+                   clang::DiagnosticsEngine::Level level,
+                   llvm::StringRef                 message) -> void {
     // Custom warning IDs do not survive PCM diagnostic mapping serialization.
     using Engine = clang::DiagnosticsEngine;
     unsigned id;
@@ -342,19 +343,19 @@ auto report(clang::DiagnosticsEngine&       diagnostics,
     diagnostics.Report(location, id) << message;
 }
 
-auto report_error(clang::DiagnosticsEngine& diagnostics,
-                  clang::SourceLocation     location,
-                  llvm::StringRef           message) -> void {
+inline auto report_error(clang::DiagnosticsEngine& diagnostics,
+                         clang::SourceLocation     location,
+                         llvm::StringRef           message) -> void {
     report(diagnostics, location, clang::DiagnosticsEngine::Error, message);
 }
 
-auto declaration_usr(const clang::Decl& declaration) -> llvm::SmallString<128> {
+inline auto declaration_usr(const clang::Decl& declaration) -> llvm::SmallString<128> {
     llvm::SmallString<128> usr;
     if (clang::index::generateUSRForDecl(&declaration, usr)) return {};
     return usr;
 }
 
-auto type_usr(clang::QualType type, clang::ASTContext& context) -> llvm::SmallString<128> {
+inline auto type_usr(clang::QualType type, clang::ASTContext& context) -> llvm::SmallString<128> {
     llvm::SmallString<128> usr;
     if (clang::index::generateUSRForType(type, context, usr)) return {};
     return usr;
@@ -363,6 +364,14 @@ auto type_usr(clang::QualType type, clang::ASTContext& context) -> llvm::SmallSt
 auto file_char_range(const clang::CompilerInstance& compiler,
                      clang::CharSourceRange         range,
                      bool* non_contiguous = nullptr) -> clang::CharSourceRange;
+auto target_triple(const clang::ASTContext& context) -> std::string;
+auto module_name(const clang::Decl& declaration) -> llvm::StringRef;
+auto declaration_location(const clang::Decl& declaration) -> clang::PresumedLoc;
+auto exported_functions(const clang::ASTContext& context)
+    -> llvm::SmallVector<const clang::FunctionDecl*>;
+auto is_exported_tag(const clang::TagDecl& tag) -> bool;
+auto is_field_aggregate(const clang::CXXRecordDecl& record) -> bool;
+auto has_distinct_values(const clang::EnumDecl& enumeration) -> bool;
 auto lexical_context(const clang::Decl& declaration) -> const clang::DeclContext*;
 auto type_name(clang::QualType type, const clang::ASTContext& context) -> std::string;
 auto type_id(clang::QualType type, const clang::ASTContext& context) -> std::string;

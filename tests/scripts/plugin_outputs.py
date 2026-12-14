@@ -14,6 +14,27 @@ PLUGIN = r'''
 #include <clang/AST/Decl.h>
 #include <clang/Frontend/FrontendPluginRegistry.h>
 #include <fstream>
+import lito.plugin;
+
+static llvm::StringRef exported_component(clang::ASTContext& context) {
+    using namespace lito::plugin;
+    const auto functions = exported_functions(context);
+    if (functions.size() != 2 || functions[0]->getNumParams() != 4 || functions[1]->getNumParams() != 1)
+        return {};
+    const auto& fn = *functions[0];
+    auto name = fn.getName();
+    if (name != functions[1]->getName() || !name.consume_front("component_") ||
+        module_name(fn) != "example.producer" || target_triple(context).empty() ||
+        declaration_location(fn).getLine() != 117)
+        return {};
+    auto arg = [&](unsigned i) { return fn.getParamDecl(i)->getType(); };
+    const auto& record = *arg(0)->getAsCXXRecordDecl();
+    if (!is_exported_tag(record) || !is_field_aggregate(record) ||
+        is_field_aggregate(*arg(1)->getAsCXXRecordDecl()) ||
+        !has_distinct_values(*arg(2)->getAsEnumDecl()) || has_distinct_values(*arg(3)->getAsEnumDecl()))
+        return {};
+    return name;
+}
 
 class Emit final : public clang::ASTConsumer {
     std::string components;
@@ -30,6 +51,12 @@ public:
             if (!alias || alias->isFromASTFile()) continue;
             auto name = alias->getName();
             if (!name.consume_front("component_")) continue;
+            if (name == "from_exports") {
+                name = exported_component(context);
+                if (name.empty())
+                    return lito::plugin::report_error(context.getDiagnostics(), alias->getLocation(),
+                                                       "unexpected plugin SDK declaration results");
+            }
             std::ofstream(components) << name.str();
             if (name != "16") std::ofstream(audit) << "audit:" << name.str();
             return;
@@ -187,7 +214,25 @@ helpers = {{ path = "../helpers" }}
 {provider}
 ''')
 
-    write("producer/producer.cppm", "export module example.producer;\nimport helpers;\nusing component_1 = Value;\n")
+    write("producer/producer.cppm", '''export module example.producer;
+import helpers;
+using component_from_exports = Value;
+export namespace api {
+struct Outer { struct Point { Value x; }; };
+struct Bits { unsigned tag : 2; };
+enum class Mode { A = -1, B = 1 };
+enum class Alias { A, B = 0 };
+#line 117
+int component_1(Outer::Point, Bits, Mode, Alias);
+int component_1(Outer::Point, Bits, Mode, Alias) { return 0; }
+int component_1(int);
+template<class T> int generic(T);
+consteval int constant() { return 0; }
+int removed() = delete;
+int variadic(...);
+}
+int hidden();
+''')
     write("producer/first.cpp", "using component_2 = int;\n")
     write("producer/second.cpp", "using component_4 = int;\n")
 

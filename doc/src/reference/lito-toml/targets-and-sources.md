@@ -160,6 +160,19 @@ Keep any cache or source mapping local to that invocation. The helpers in
 `lito::plugin` operate directly on those objects.
 
 - `report` takes a Clang diagnostic level and source location. `report_error` emits an error.
+- `module_name` returns the primary interface name of a declaration's owning module,
+  or an empty string if the declaration has no owner. `target_triple` returns the current
+  compilation target. `declaration_location` returns Clang's presumed file and line
+  location. Check `isValid()` before using it.
+- `exported_functions(context)` lists named, non-template free functions exported
+  by the current interface unit. It visits namespace, export and linkage scopes,
+  skips implicit, invalid, deleted, consteval and variadic declarations, and picks
+  the first matching declaration for each canonical function. Imported declarations
+  are excluded. Call it in `HandleTranslationUnit` to see the completed unit.
+- `is_exported_tag` checks the visibility and public nesting of an exported tag.
+  `is_field_aggregate` accepts a non-union aggregate with no bases whose fields
+  are public, named and addressable. `has_distinct_values` checks for enum aliases.
+  Pass the record or enum definition to these last two helpers.
 - `lexical_context` skips enclosing export and language linkage declarations.
   `type_name` prints a type for display. `type_id` requests a qualified C++ type spelling
   and returns an empty string for null, dependent, undeduced or unnameable types.
