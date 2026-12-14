@@ -2047,8 +2047,39 @@ archive = "sample"
     EXPECT_EQ(parsed->package, package);
     EXPECT_EQ(parsed->version, version);
     EXPECT_EQ(parsed->archive.checksum, first->archive.checksum);
+    EXPECT_TRUE(parsed->attribute_prefix.allow.is_none());
+    EXPECT_TRUE(parsed->attribute_prefix.attributes.is_empty());
     ASSERT_TRUE(parsed->metadata.readme.is_some());
     EXPECT_EQ(parsed->metadata.readme->checksum, first->candidate.metadata.readme->checksum);
+
+    auto rejects = [](const rstd::json::Value& value) {
+        auto bytes = rstd::json::to_string(value);
+        return lito::registry::parse_verified_publish_candidate(bytes.as_str().as_bytes()).is_err();
+    };
+    auto legacy = json.clone();
+    legacy.as_object_mut().unwrap()->insert(
+        "protocol"_Str, rstd::json::Value::String("lito.registry.inspect.v6"_Str));
+    EXPECT_TRUE(rejects(legacy));
+    auto missing = json.clone();
+    missing.as_object_mut().unwrap()->remove("attribute_prefix"_str);
+    EXPECT_TRUE(rejects(missing));
+    constexpr ref<str> invalid[] = {
+        R"({"attributes":[]})"_str,
+        R"({"allow":null})"_str,
+        R"({"allow":["z","a"],"attributes":[]})"_str,
+        R"({"allow":["sample"],"attributes":[]})"_str,
+        R"({"allow":[],"attributes":["ui::compose","ui::compose"]})"_str,
+        R"({"allow":null,"attributes":["ui::compose","ui0::open"]})"_str,
+        R"({"allow":null,"attributes":["Bad::compose"]})"_str,
+        R"({"allow":null,"attributes":["ui::bad-name"]})"_str,
+    };
+    for (auto entry : invalid) {
+        SCOPED_TRACE(entry);
+        auto bad = json.clone();
+        bad.as_object_mut().unwrap()->insert("attribute_prefix"_Str,
+                                             rstd::json::from_str(entry).unwrap());
+        EXPECT_TRUE(rejects(bad));
+    }
 
     constexpr auto version_four_candidate =
         R"json({"schema":"lito.registry.verified-publish-candidate.v4"})json"_str;
@@ -2059,7 +2090,56 @@ archive = "sample"
         rstd::json::from_str(lito::registry::registry_inspector_capabilities_json().as_str())
             .unwrap();
     EXPECT_EQ(capabilities["schema"_str].as_str().unwrap(),
-              "lito.registry.inspector-capabilities.v6"_str);
+              "lito.registry.inspector-capabilities.v7"_str);
+}
+
+TEST(RegistryArchive, PreservesAttributePrefixGrantsAndClaims) {
+    auto temporary = rstd::test::TempDir::make();
+    ASSERT_TRUE(temporary.is_ok());
+    auto               owner   = rstd::move(temporary).unwrap();
+    constexpr ref<str> lists[] = { R"(["z-preview", "a-widget"])"_str, "[]"_str };
+    for (auto list : lists) {
+        SCOPED_TRACE(list);
+        auto tree     = lito::source::SourceTree::make();
+        auto manifest = rstd::format(R"toml([package]
+name = "sample"
+version = "1.0.0"
+[package.attribute-prefix]
+allow = {}
+[plugin]
+module = "sample"
+sources = ["plugin.cppm"]
+attributes = ["ui::content", "ui::compose", "ui0::open"]
+)toml",
+                                     list);
+        ASSERT_TRUE(tree.add_text("lito.toml"_str, manifest.as_str()).is_ok());
+        ASSERT_TRUE(tree.add_text("plugin.cppm"_str, "export module sample;\n"_str).is_ok());
+        auto clear   = list == "[]"_str;
+        auto file    = PathBuf::from(clear ? "clear.tar.zst"_str : "allow.tar.zst"_str);
+        auto archive = lito::registry::PackageArchiveBuilder::build(
+            tree,
+            registry_package("sample"_str),
+            registry_version("1.0.0"_str),
+            PathBuf::from(owner.path()).join(file.as_path()));
+        ASSERT_TRUE(archive.is_ok());
+        auto protocol = lito::registry::serialize_verified_publish_candidate(*archive);
+        auto parsed =
+            lito::registry::parse_verified_publish_candidate(protocol.as_str().as_bytes());
+        ASSERT_TRUE(parsed.is_ok());
+        const auto& prefix = parsed->attribute_prefix;
+        ASSERT_TRUE(prefix.allow.is_some());
+        if (clear) {
+            EXPECT_TRUE(prefix.allow->is_empty());
+        } else {
+            ASSERT_EQ(prefix.allow->len(), usize(2));
+            EXPECT_EQ((*prefix.allow)[usize {}].as_str(), "a-widget"_str);
+            EXPECT_EQ((*prefix.allow)[usize(1)].as_str(), "z-preview"_str);
+        }
+        ASSERT_EQ(prefix.attributes.len(), usize(3));
+        EXPECT_EQ(prefix.attributes[usize {}].as_str(), "ui0::open"_str);
+        EXPECT_EQ(prefix.attributes[usize(1)].as_str(), "ui::compose"_str);
+        EXPECT_EQ(prefix.attributes[usize(2)].as_str(), "ui::content"_str);
+    }
 }
 
 TEST(RegistryArchive, PreservesPkgConfigAndCMakeDependencies) {

@@ -4278,6 +4278,7 @@ public:
     MarkerAttribute() {
         static constexpr Spelling spellings[] = {
             { clang::ParsedAttr::AS_CXX11, "marker_plugin::required" },
+            { clang::ParsedAttr::AS_CXX11, "ui::required" },
         };
         Spellings = spellings;
     }
@@ -4367,6 +4368,18 @@ static clang::FrontendPluginRegistry::Add<MarkerPlugin>
     ASSERT_TRUE(contents.is_ok());
     auto prefix = contents->as_str().strip_suffix("attribute-only = true\n"_str);
     ASSERT_TRUE(prefix.is_some());
+    auto delegated = contents->clone();
+    delegated.push_str("attributes = [\"marker_plugin::required\", \"ui::required\"]\n"_str);
+    ASSERT_TRUE(rstd::fs::write(plugin_manifest.as_path(), delegated.as_str().as_bytes()).is_ok());
+    ASSERT_TRUE(
+        rstd::fs::write(plain.as_path(), "[[using ui: required]] int plain;\n"_str.as_bytes())
+            .is_ok());
+    auto delegated_required = lito::build(request);
+    ASSERT_TRUE(delegated_required.is_err());
+    EXPECT_TRUE(error_chain_text(delegated_required.unwrap_err())
+                    .as_str()
+                    .contains("marker_plugin loaded for plain.cpp"_str));
+
     auto always = String::make(*prefix);
     always.push_str("attribute-only = false\n"_str);
     ASSERT_TRUE(rstd::fs::write(plugin_manifest.as_path(), always.as_str().as_bytes()).is_ok());

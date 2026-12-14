@@ -3461,12 +3461,81 @@ module = "fixture.mixed_plugin_support"
     }
 }
 
+TEST_F(Manifest, AttributePrefixGrantsSurviveStandalonePackaging) {
+    auto make = [&](ref<str> name, ref<str> owner, ref<str> fields) {
+        return manifest(
+            name,
+            rstd::format(
+                "[package]\nname = \"{}\"\nversion = \"0.1.0\"\n{}\n[lib]\nmodule = \"ui\"\n",
+                owner,
+                fields)
+                .as_str());
+    };
+    const ref<str> declarations[] = {
+        ""_str,
+        "[package.attribute-prefix]\nallow = []"_str,
+        "[package.attribute-prefix]\nallow = [\"widget-plugin\", \"ui_preview\"]"_str,
+    };
+    auto index = usize {};
+    for (auto fields : declarations) {
+        SCOPED_TRACE(fields);
+        auto project = make(rstd::format("attribute-grants-{}", index).as_str(), "ui"_str, fields);
+        ASSERT_TRUE(project.is_ok());
+        auto loaded = lito::manifest::load_package_manifest(project->root.as_path());
+        ASSERT_TRUE(loaded.is_ok());
+        EXPECT_TRUE(loaded->dependencies.is_empty());
+        auto serialized = lito::manifest::serialize_standalone_package_manifest(
+            *loaded,
+            lito::manifest::StandaloneManifestOptions {
+                .owner_registry =
+                    lito::registry::RegistryId::parse("https://registry.example/"_str).unwrap(),
+            });
+        ASSERT_TRUE(serialized.is_ok());
+        auto copy = manifest(rstd::format("grants-copy-{}", index).as_str(), serialized->as_str());
+        ASSERT_TRUE(copy.is_ok());
+        auto restored = lito::manifest::load_package_manifest(copy->root.as_path());
+        ASSERT_TRUE(restored.is_ok());
+        const auto& allow = restored->attribute_prefix_allow;
+        ASSERT_EQ(allow.is_some(), index != usize {});
+        if (index == usize(1)) EXPECT_TRUE(allow->is_empty());
+        if (index == usize(2)) {
+            ASSERT_EQ(allow->len(), usize(2));
+            EXPECT_EQ((*allow)[usize {}].as_str(), "widget-plugin"_str);
+            EXPECT_EQ((*allow)[usize(1)].as_str(), "ui_preview"_str);
+        }
+        ++index;
+    }
+    const struct {
+        ref<str> owner;
+        ref<str> fields;
+    } invalid[] = {
+        { "ui"_str, ""_str },
+        { "ui"_str, "allow = true"_str },
+        { "ui"_str, "allow = [\"ui\"]"_str },
+        { "ui"_str, "allow = [\"plugin\", \"plugin\"]"_str },
+        { "ui"_str, "allow = [\"bad/name\"]"_str },
+        { "ui"_str, "allow = [\"Plugin\"]"_str },
+        { "ui"_str, "allow = []\nprefix = \"other\""_str },
+        { "clang"_str, "allow = [\"plugin\"]"_str },
+        { "bad-name"_str, "allow = [\"plugin\"]"_str },
+    };
+    for (auto item : invalid) {
+        SCOPED_TRACE(item.fields);
+        auto project = make(rstd::format("invalid-grant-{}", index++).as_str(),
+                            item.owner,
+                            rstd::format("[package.attribute-prefix]\n{}", item.fields).as_str());
+        ASSERT_TRUE(project.is_ok());
+        EXPECT_TRUE(lito::manifest::load_package_manifest(project->root.as_path()).is_err());
+    }
+}
+
 TEST_F(Manifest, PluginAttributesDescribeScopedSpellings) {
     constexpr auto prefix = R"toml([package]
 name = "component-plugin"
 version = "0.1.0"
 [plugin]
 module = "component.plugin"
+attribute-only = true
 attributes = )toml"_str;
     auto           create = [&](ref<str> name, ref<str> entries) {
         return manifest(name, rstd::format("{}{}\n", prefix, entries).as_str());
@@ -3475,6 +3544,7 @@ attributes = )toml"_str;
     ASSERT_TRUE(project.is_ok());
     auto loaded = lito::manifest::load_package_manifest(project->root.as_path());
     ASSERT_TRUE(loaded.is_ok());
+    EXPECT_TRUE(loaded->targets[usize {}].as_Plugin().attribute_only);
     const auto& attributes = loaded->targets[usize {}].as_Plugin().attributes;
     ASSERT_EQ(attributes.len(), usize(2));
     EXPECT_EQ(attributes[usize {}].scope.as_str(), "ui"_str);
@@ -3598,7 +3668,6 @@ attribute-only = true
     }
     constexpr ref<str> invalid_fields[] = {
         "[plugin]\nmodule = \"example.plugin\"\nattribute-only = \"true\"\n"_str,
-        "[plugin]\nmodule = \"example.plugin\"\nattribute-only = true\nattributes = [\"other::marker\"]\n"_str,
         "[plugin]\nmodule = \"example.plugin\"\nattribute-prefix = \"custom\"\n"_str,
         "[pmacro]\nmodule = \"example.plugin\"\nattribute-only = true\n"_str,
         "[lib]\nmodule = \"example.plugin\"\nattribute-only = true\n"_str,

@@ -62,12 +62,14 @@ module = "example.plugin"
 attribute-only = true
 ```
 
-An attribute-only plugin must register its C++ attributes under its exact package name, such as
-`[[example_plugin::marker]]` or `[[using example_plugin: marker]]`. The attribute name does not
-affect selection. No custom prefix or name normalization is supported: `example-plugin` cannot
-opt in, and it is never mapped to `example_plugin`. The package name must start with an ASCII
-letter and contain only ASCII letters, digits, and underscores, without `__`. The reserved scopes
-`clang`, `gnu`, `msvc`, `gsl`, `omp`, and `std` cannot opt in.
+An attribute-only plugin with an explicit `attributes` list loads when a compile unit uses
+any declared scope. Selection operates on scopes, so an unknown name in a declared scope also
+triggers loading. With the list omitted, the scope defaults to the exact package name, such as
+`[[example_plugin::marker]]` or `[[using example_plugin: marker]]`. A hyphenated package
+such as `example-plugin` needs explicit attributes to opt in.
+
+A scope must start with an ASCII letter and contain only ASCII letters, digits, and underscores,
+without `__`. The scopes `clang`, `gnu`, `msvc`, `gsl`, `omp`, and `std` are reserved.
 
 Lito uses frontend facts from the source, expanded macros, and included headers to choose plugins
 per compile unit. A scoped `__has_cpp_attribute` query also keeps that plugin loaded. Missing or
@@ -89,11 +91,14 @@ attributes = ["ui::compose", "ui::content"]
 ```
 
 The list must be nonempty and contain unique `scope::name` entries. Each part follows the
-identifier rules above. The reserved scopes remain unavailable. When `attribute-only = true`,
-every scope must match the package name. Declaring attributes affects diagnostics in
-`lito scan` and builds for targets depending on that plugin. It leaves plugin loading and
-`__has_cpp_attribute` queries unchanged. With the field omitted, the scanner retains the
-original behavior of accepting all attributes under the plugin's exact package name.
+identifier rules above. The reserved scopes remain unavailable. When publishing a plugin
+using another package's scope, that package must have
+[granted permission](workspace-and-package.md#packageattribute-prefix) in the same registry.
+
+Declaring attributes affects diagnostics in `lito scan` and builds for targets depending on
+that plugin. With the field omitted, the scanner retains the original behavior of accepting
+all attributes under the plugin's exact package name. The declaration leaves the result of
+`__has_cpp_attribute` queries unchanged.
 
 Lito reports unknown attributes during source scanning and suppresses duplicate warnings
 from Clang. It recognizes LLVM 23 attribute spellings. Even when safety checks are disabled,

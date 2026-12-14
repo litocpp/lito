@@ -327,10 +327,10 @@ auto install(InstallRequest request) -> InstallResult<InstallSummary> {
         auto available = rstd::thread::available_parallelism();
         if (available.is_ok()) jobs = available->get();
     }
-    auto registry         = request.source.registry_graph.is_some()
-                                ? request.source.registry_graph->provider()
-                                : lito::registry::RegistryGraphProvider {};
-    auto resolved         = rstd_try(install_project_failure(resolve_build_project(
+    auto       registry         = request.source.registry_graph.is_some()
+                                      ? request.source.registry_graph->provider()
+                                      : lito::registry::RegistryGraphProvider {};
+    auto       resolved         = rstd_try(install_project_failure(resolve_build_project(
         request.build.selection,
         *request.build.profile,
         request.build.configuration,
@@ -346,10 +346,10 @@ auto install(InstallRequest request) -> InstallResult<InstallSummary> {
         Some(rstd::move(request.source.project.catalog)),
         request.build.registries.is_some() ? rstd::addressof(*request.build.registries) : nullptr,
         registry)));
-    auto effective_target = resolved.session.platform.effective_target.clone();
-    auto recipes          = rstd_try(resolve_install_recipes(
+    auto       effective_target = resolved.session.platform.effective_target.clone();
+    auto       recipes          = rstd_try(resolve_install_recipes(
         resolved.session.project.selection, effective_target, request.binaries, profile));
-    auto requirements     = rstd_try(resolve_install_requirements(
+    auto       requirements     = rstd_try(resolve_install_requirements(
         resolved.session.project.selection, recipes, effective_target, request.build));
     const auto format  = lito::artifact::product_format(lito::artifact::ProductKind::SharedLibrary,
                                                         effective_target);

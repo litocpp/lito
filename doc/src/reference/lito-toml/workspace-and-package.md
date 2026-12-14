@@ -83,6 +83,39 @@ standard = "c++23"
 target = { family = "unix", not-os = "android" }
 ```
 
+## `[package.attribute-prefix]`
+
+A registry package owns its exact package name as an attribute scope when the name is a valid
+[plugin attribute scope](targets-and-sources.md#plugin). The owner can grant other plugin
+packages in the same registry permission to declare attributes in that scope.
+
+```toml
+[package]
+name = "ui"
+version = "1.0.0"
+
+[package.attribute-prefix]
+allow = ["component-plugin", "ui-preview"]
+```
+
+The `ui` package can now authorize `component-plugin` to declare `ui::compose` in its
+[plugin attributes](targets-and-sources.md#pluginattributes). Each full attribute name
+belongs to one plugin package. Later versions of the same plugin can reuse it.
+
+If the table is present, `allow` must contain unique registry package names and must exclude
+the owner itself. The registry applies the list when the owner publishes a release. Omitting
+the table preserves the current grants. An explicit `allow = []` revokes all grants for
+future releases. Previously published releases and the assignment of full names are retained.
+
+Publish the scope owner's grant before publishing a plugin that uses it. An existing
+recipient is identified by its package in the same registry. If the recipient does not
+exist yet, the owner who granted permission must also own and publish the recipient
+to activate the grant. A matching author string or a similar package name grants no access.
+A recipient cannot pass the grant to another plugin.
+
+A grant adds no build dependency. Local builds and scans do not consult the registry for
+permission. The registry checks grants and attribute ownership during publication.
+
 ## `[profile]`
 
 Package and workspace manifests may both declare project profile policy. See

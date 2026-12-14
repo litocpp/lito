@@ -14,13 +14,13 @@ using namespace rstd::literals;
 export namespace lito::registry
 {
 
-inline constexpr auto REGISTRY_INSPECTION_PROTOCOL       = "lito.registry.inspect.v6"_str;
-inline constexpr auto REGISTRY_INSPECTION_REQUEST_SCHEMA = "lito.registry.inspect-request.v6"_str;
+inline constexpr auto REGISTRY_INSPECTION_PROTOCOL       = "lito.registry.inspect.v7"_str;
+inline constexpr auto REGISTRY_INSPECTION_REQUEST_SCHEMA = "lito.registry.inspect-request.v7"_str;
 inline constexpr auto REGISTRY_INSPECTION_CANDIDATE_SCHEMA =
-    "lito.registry.verified-publish-candidate.v6"_str;
+    "lito.registry.verified-publish-candidate.v7"_str;
 inline constexpr auto REGISTRY_INSPECTION_FAILURE_SCHEMA =
-    "lito.registry.package-check-failure.v6"_str;
-inline constexpr auto REGISTRY_INSPECTOR_RECEIPT = "lito.registry.inspector-receipt.v6"_str;
+    "lito.registry.package-check-failure.v7"_str;
+inline constexpr auto REGISTRY_INSPECTOR_RECEIPT = "lito.registry.inspector-receipt.v7"_str;
 
 struct RegistryInspectionProtocolError {
     String                  message;
@@ -44,6 +44,7 @@ struct VerifiedRegistryPackageDescriptor {
     RegistryPackageArchive                    archive;
     Vec<RegistryDependencyProjection>         dependencies;
     RegistryPackageMetadata                   metadata;
+    RegistryAttributePrefix                   attribute_prefix;
     Vec<RegistryExternalDependencyProjection> externals;
     usize                                     file_count {};
     u64                                       unpacked_size {};
@@ -429,6 +430,70 @@ auto parse_candidate_metadata(const Json& value)
     });
 }
 
+auto parse_attribute_names(const Json& value, ref<str> key, const auto& valid)
+    -> RegistryInspectionProtocolResult<Vec<String>> {
+    auto array = value.as_array();
+    if (array.is_none()) {
+        return Err(RegistryInspectionProtocolError {
+            .message = rstd::format("candidate.attribute_prefix.{} must be an array", key) });
+    }
+    auto result = Vec<String>::with_capacity((*array)->len());
+    for (usize index {}; index < (*array)->len(); ++index) {
+        auto name = (**array)[index].as_str();
+        if (name.is_none() || ! valid(*name)) {
+            return Err(RegistryInspectionProtocolError {
+                .message =
+                    rstd::format("candidate.attribute_prefix.{}[{}] is invalid", key, index) });
+        }
+        auto entry = String::make(*name);
+        if (index != usize {} && ! (result[index - usize(1)] < entry)) {
+            return Err(RegistryInspectionProtocolError {
+                .message =
+                    rstd::format("candidate.attribute_prefix.{} must be strictly sorted", key) });
+        }
+        result.push(rstd::move(entry));
+    }
+    return Ok(rstd::move(result));
+}
+
+auto parse_candidate_attribute_prefix(const Json& value, const RegistryPackageName& package)
+    -> RegistryInspectionProtocolResult<RegistryAttributePrefix> {
+    constexpr auto context = "candidate.attribute_prefix"_str;
+    rstd_try(reject_unknown(value, context, { "allow"_str, "attributes"_str }));
+    auto allow  = rstd_try(member(value, "allow"_str, context));
+    auto prefix = RegistryAttributePrefix {};
+    if (! allow->is_null()) {
+        if (! lito::manifest::package_attribute_scope_is_valid(package.as_str())) {
+            return Err(RegistryInspectionProtocolError {
+                .message = "candidate.package cannot be an attribute scope"_Str });
+        }
+        prefix.allow = Some(rstd_try(parse_attribute_names(*allow, "allow"_str, [&](ref<str> name) {
+            return name != package.as_str() && RegistryPackageName::parse(name).is_ok();
+        })));
+    }
+    auto attributes = rstd_try(member(value, "attributes"_str, context));
+    prefix.attributes =
+        rstd_try(parse_attribute_names(*attributes, "attributes"_str, [](ref<str> name) {
+            auto parts = name.split_once("::"_str);
+            return parts.is_some() && RegistryPackageName::parse(parts->get<0>()).is_ok() &&
+                   lito::manifest::package_attribute_scope_is_valid(parts->get<0>()) &&
+                   lito::manifest::plugin_attribute_identifier_is_valid(parts->get<1>());
+        }));
+    return Ok(rstd::move(prefix));
+}
+
+auto candidate_attribute_prefix_json(const RegistryAttributePrefix& prefix) -> Json {
+    const auto names = [](const Vec<String>& values) {
+        auto result = rstd::json::Array::with_capacity(values.len());
+        for (const auto& value : values) result.push(string_json(value.as_str()));
+        return Json::Array(rstd::move(result));
+    };
+    auto object = JsonMap::make();
+    object.insert("allow"_Str, prefix.allow.is_some() ? names(*prefix.allow) : Json::Null());
+    object.insert("attributes"_Str, names(prefix.attributes));
+    return Json::Object(rstd::move(object));
+}
+
 auto candidate_metadata_json(const RegistryPackageMetadata& metadata) -> Json {
     auto authors = rstd::json::Array::make();
     for (const auto& author : metadata.authors) authors.push(string_json(author.as_str()));
@@ -460,7 +525,7 @@ auto lito::registry::registry_inspector_capabilities_json() -> String {
     auto formats = rstd::json::Array::make();
     formats.push(string_json(RegistryArchiveFormat::TAR_ZSTD_V1));
     auto root = JsonMap::make();
-    root.insert("schema"_Str, string_json("lito.registry.inspector-capabilities.v6"_str));
+    root.insert("schema"_Str, string_json("lito.registry.inspector-capabilities.v7"_str));
     root.insert("protocols"_Str, Json::Array(rstd::move(protocols)));
     root.insert("archive_formats"_Str, Json::Array(rstd::move(formats)));
     return rstd::json::to_string(Json::Object(rstd::move(root)));
@@ -583,6 +648,7 @@ auto lito::registry::parse_verified_publish_candidate(slice<u8> input)
                               "archive"_str,
                               "dependencies"_str,
                               "metadata"_str,
+                              "attribute_prefix"_str,
                               "externals"_str,
                               "file_count"_str,
                               "unpacked_size"_str,
@@ -632,6 +698,8 @@ auto lito::registry::parse_verified_publish_candidate(slice<u8> input)
     }
     auto metadata = rstd_try(
         parse_candidate_metadata(*rstd_try(member(root, "metadata"_str, "candidate"_str))));
+    auto prefix = rstd_try(parse_candidate_attribute_prefix(
+        *rstd_try(member(root, "attribute_prefix"_str, "candidate"_str)), package));
     auto externals =
         rstd_try(parse_registry_value(parse_registry_external_inventory(*rstd_try(
                                           member(root, "externals"_str, "candidate"_str))),
@@ -654,11 +722,12 @@ auto lito::registry::parse_verified_publish_candidate(slice<u8> input)
                 .size     = rstd::move(size),
                 .format   = rstd::move(format),
             },
-        .dependencies  = rstd::move(dependencies),
-        .metadata      = rstd::move(metadata),
-        .externals     = rstd::move(externals),
-        .file_count    = usize(file_count.to_primitive()),
-        .unpacked_size = rstd_try(canonical_size(root, "unpacked_size"_str, "candidate"_str)),
+        .dependencies     = rstd::move(dependencies),
+        .metadata         = rstd::move(metadata),
+        .attribute_prefix = rstd::move(prefix),
+        .externals        = rstd::move(externals),
+        .file_count       = usize(file_count.to_primitive()),
+        .unpacked_size    = rstd_try(canonical_size(root, "unpacked_size"_str, "candidate"_str)),
     });
 }
 
@@ -683,6 +752,8 @@ auto lito::registry::serialize_verified_publish_candidate(const InspectedRegistr
     root.insert("archive"_Str, Json::Object(rstd::move(archive)));
     root.insert("dependencies"_Str, Json::Array(rstd::move(dependencies)));
     root.insert("metadata"_Str, candidate_metadata_json(candidate.metadata));
+    root.insert("attribute_prefix"_Str,
+                candidate_attribute_prefix_json(candidate.attribute_prefix));
     root.insert("externals"_Str, registry_external_inventory_json(candidate.externals.as_slice()));
     root.insert("file_count"_Str, string_json(rstd::format("{}", candidate.file_count).as_str()));
     root.insert("unpacked_size"_Str,

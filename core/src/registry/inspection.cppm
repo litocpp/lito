@@ -37,11 +37,17 @@ struct RegistryPackageMetadata {
     Option<RegistryReadmeMetadata> readme;
 };
 
+struct RegistryAttributePrefix {
+    Option<Vec<String>> allow;
+    Vec<String>         attributes;
+};
+
 struct VerifiedRegistrySourceCandidate {
     RegistryPackageId                         package;
     SemanticVersion                           version;
     Vec<RegistryDependencyProjection>         dependencies;
     RegistryPackageMetadata                   metadata;
+    RegistryAttributePrefix                   attribute_prefix;
     Vec<RegistryExternalDependencyProjection> externals;
     lito::manifest::PackageManifest           manifest;
     usize                                     file_count {};
@@ -199,6 +205,31 @@ auto projection_equal(const RegistryDependencyProjection& left,
         if (left.features[index] != right.features[index]) return false;
     }
     return true;
+}
+
+auto project_attribute_prefix(const lito::manifest::PackageManifest& manifest,
+                              const RegistryPackageId&               package)
+    -> RegistryArtifactResult<RegistryAttributePrefix> {
+    auto prefix = RegistryAttributePrefix { .allow = manifest.attribute_prefix_allow.clone() };
+    if (prefix.allow.is_some()) {
+        rstd::slice_::sort_unstable(prefix.allow->as_mut_slice().as_mut_ref());
+    }
+    for (const auto& target : manifest.targets) {
+        if (! target.is_Plugin()) continue;
+        for (const auto& attribute : target.as_Plugin().attributes) {
+            if (RegistryPackageName::parse(attribute.scope.as_str()).is_err()) {
+                return inspection_failure<RegistryAttributePrefix>(
+                    RegistryArtifactErrorKind::Manifest,
+                    package,
+                    rstd::format("plugin attribute scope '{}' must be a Registry package name",
+                                 attribute.scope.as_str()));
+            }
+            prefix.attributes.push(
+                rstd::format("{}::{}", attribute.scope.as_str(), attribute.name.as_str()));
+        }
+    }
+    rstd::slice_::sort_unstable(prefix.attributes.as_mut_slice().as_mut_ref());
+    return Ok(rstd::move(prefix));
 }
 
 auto validate_description(const lito::manifest::PackageMetadata& value,
@@ -442,14 +473,15 @@ auto inspect_registry_source_tree_impl(const lito::source::SourceTree& tree,
             expected_package,
             rstd::format("{}", externals.unwrap_err()));
     return Ok(VerifiedRegistrySourceCandidate {
-        .package       = expected_package.clone(),
-        .version       = expected_version.clone(),
-        .dependencies  = rstd::move(dependencies),
-        .metadata      = rstd_try(inspect_package_metadata(manifest, tree, expected_package)),
-        .externals     = rstd::move(externals).unwrap(),
-        .manifest      = rstd::move(manifest),
-        .file_count    = file_count,
-        .unpacked_size = unpacked_size,
+        .package          = expected_package.clone(),
+        .version          = expected_version.clone(),
+        .dependencies     = rstd::move(dependencies),
+        .metadata         = rstd_try(inspect_package_metadata(manifest, tree, expected_package)),
+        .attribute_prefix = rstd_try(project_attribute_prefix(manifest, expected_package)),
+        .externals        = rstd::move(externals).unwrap(),
+        .manifest         = rstd::move(manifest),
+        .file_count       = file_count,
+        .unpacked_size    = unpacked_size,
     });
 }
 

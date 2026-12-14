@@ -294,8 +294,8 @@ auto attach_target_compiler_plugins(const cpp::PackageSpec&         package,
             for (auto unit : target_units[target]) {
                 if (dependency.attribute_only && unit < scans.len() && scans[unit].unit == unit &&
                     scans[unit].language.is_Cpp() &&
-                    ! scans[unit].language.as_Cpp().facts.attribute_scopes.may_use(
-                        dependency.package.as_str()))
+                    ! dependency.may_use_attributes(
+                        scans[unit].language.as_Cpp().facts.attribute_scopes))
                     continue;
                 auto invocation = compile_plan_invocation(compile_plan, unit);
                 if (invocation == nullptr) {

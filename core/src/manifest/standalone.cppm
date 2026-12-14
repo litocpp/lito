@@ -512,6 +512,13 @@ auto lito::manifest::serialize_standalone_package_manifest(const PackageManifest
     replace_package_metadata("description"_str, manifest.description);
     replace_package_metadata("repository"_str, manifest.repository);
     replace_package_metadata("documentation"_str, manifest.documentation);
+    if (manifest.attribute_prefix_allow.is_some()) {
+        auto prefix = Table::make();
+        prefix.insert("allow"_Str, string_array(*manifest.attribute_prefix_allow));
+        package_table->insert("attribute-prefix"_Str, Toml::Table(rstd::move(prefix)));
+    } else {
+        package_table->remove("attribute-prefix"_str);
+    }
     if (manifest.readme.archive_path.is_some()) {
         package_table->insert("readme"_Str, string_value(manifest.readme.archive_path->as_str()));
     } else if (manifest.readme.source == PackageReadmeSource::Disabled) {

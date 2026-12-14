@@ -7,6 +7,8 @@ import rstd;
 import :manifest.wire.common;
 import :manifest.error;
 import :manifest.package;
+import :manifest.name;
+import :registry.identity;
 import :manifest.workspace;
 import :manifest.language;
 import :package.identity;
@@ -229,6 +231,33 @@ auto parse_workspace_package_readme(Option<wire::ReadmeValue> value, ref<rstd::p
         .path    = enabled ? PathBuf::from(root).join(PathBuf::from("README.md"_str).as_path())
                            : PathBuf::make(),
     }));
+}
+
+auto parse_attribute_prefix_allow(Option<wire::AttributePrefix> declared, ref<str> package)
+    -> ManifestSchemaResult<Option<Vec<String>>> {
+    if (declared.is_none()) return Ok(None());
+    if (! package_attribute_scope_is_valid(package)) {
+        return Err(ManifestSchemaError::Domain(
+            "package.attribute-prefix requires a non-reserved attribute scope as the package name"_Str));
+    }
+    auto seen = rstd::collections::BTreeMap<String, empty>::make();
+    for (const auto& name : declared->allow) {
+        if (lito::registry::RegistryPackageName::parse(name.as_str()).is_err()) {
+            return Err(ManifestSchemaError::Domain(rstd::format(
+                "package.attribute-prefix.allow contains an invalid registry package name '{}'",
+                name.as_str())));
+        }
+        if (name == package) {
+            return Err(ManifestSchemaError::Domain(
+                "package.attribute-prefix.allow cannot include the package itself"_Str));
+        }
+        if (seen.contains_key(name.as_str())) {
+            return Err(ManifestSchemaError::Domain(rstd::format(
+                "package.attribute-prefix.allow repeats package '{}'", name.as_str())));
+        }
+        seen.insert(name.clone(), empty {});
+    }
+    return Ok(Some(rstd::move(declared->allow)));
 }
 
 auto parse_package_publish(Option<wire::Publish> declared) -> ManifestSchemaResult<PackagePublish> {

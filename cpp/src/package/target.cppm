@@ -5,6 +5,7 @@ export module lito.cpp:package.target;
 
 import rstd;
 import lito.core;
+import lito.frontend;
 import :build.scan;
 import :compiler.option;
 import :source.discovery;
@@ -55,6 +56,13 @@ struct CompilerPluginDependencySpec {
     bool                                         attribute_only {};
     Vec<lito::manifest::PluginAttributeManifest> attributes;
     Vec<lito::manifest::PluginOutputManifest>    outputs;
+
+    auto may_use_attributes(const frontend::AttributeScopeUsage& usage) const -> bool {
+        if (attributes.is_empty()) return usage.may_use(package.as_str());
+        for (const auto& attribute : attributes)
+            if (usage.may_use(attribute.scope.as_str())) return true;
+        return false;
+    }
 
     auto provides_attribute(ref<str> scope, ref<str> name) const noexcept -> bool {
         if (attributes.is_empty()) return package == scope;

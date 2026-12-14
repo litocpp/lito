@@ -99,6 +99,7 @@ struct PackageManifest {
     PackageMetadata                                    documentation;
     PackageReadme                                      readme;
     PackagePublish                                     publish;
+    Option<Vec<String>>                                attribute_prefix_allow;
     Option<PackageStandardRequirement>                 standard;
     PathBuf                                            root;
     PathBuf                                            source_root;

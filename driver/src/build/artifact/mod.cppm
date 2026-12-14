@@ -106,8 +106,8 @@ struct BuiltArtifact {
     Vec<lito::package::PackageTargetId> native_runtime_dependencies;
 
     auto clone() const -> BuiltArtifact {
-        auto copied = companions.iter()
-                          .map([](auto file) {
+        auto copied       = companions.iter()
+                                .map([](auto file) {
                               return file->clone();
                                 })
                                 .collect<Vec<BuiltArtifactFile>>();

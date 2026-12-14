@@ -103,6 +103,10 @@ struct Impl<serde::Deserialize, lito::manifest::wire::IncludeDirectory> {
 
 export namespace lito::manifest::wire
 {
+struct AttributePrefix {
+    Vec<String> allow;
+};
+
 struct Publish {
     Option<Vec<String>> include;
     Option<Vec<String>> exclude;
@@ -110,6 +114,17 @@ struct Publish {
 } // namespace lito::manifest::wire
 export namespace rstd
 {
+template<>
+struct Impl<serde::Deserialize, lito::manifest::wire::AttributePrefix> {
+    template<typename D>
+    static auto deserialize(D& d)
+        -> Result<lito::manifest::wire::AttributePrefix, typename D::error_type> {
+        auto allow = serde::RequiredField<Vec<String>>("allow"_str);
+        rstd_try(serde::deserialize_record(d, serde::UnknownFieldPolicy::Reject, allow));
+        return Ok(lito::manifest::wire::AttributePrefix { .allow = rstd_try(allow.take(d)) });
+    }
+};
+
 template<>
 struct Impl<serde::Deserialize, lito::manifest::wire::Publish> {
     template<typename D>
@@ -267,6 +282,7 @@ struct Package {
     Option<Inherited<String>>      documentation;
     Option<String>                 standard;
     Option<Publish>                publish;
+    Option<AttributePrefix>        attribute_prefix;
 };
 template<bool Embedded>
 struct PackageInput {
@@ -295,6 +311,7 @@ struct Impl<serde::Deserialize, lito::manifest::wire::PackageInput<Embedded>> {
         auto documentation    = serde::OptionalField<Inherited<String>>("documentation"_str);
         auto standard         = serde::OptionalField<String>("standard"_str);
         auto publish          = serde::OptionalField<Publish>("publish"_str);
+        auto attribute_prefix = serde::OptionalField<AttributePrefix>("attribute-prefix"_str);
         rstd_try(serde::deserialize_record(d,
                                            serde::UnknownFieldPolicy::Reject,
                                            name,
@@ -309,20 +326,22 @@ struct Impl<serde::Deserialize, lito::manifest::wire::PackageInput<Embedded>> {
                                            repository,
                                            documentation,
                                            standard,
-                                           publish));
+                                           publish,
+                                           attribute_prefix));
         auto value = Package {
-            .name          = rstd_try(name.take(d)),
-            .autoexamples  = autoexamples.take(),
-            .version       = version.take(),
-            .target        = target.take(),
-            .license       = license.take(),
-            .authors       = authors.take(),
-            .description   = description.take(),
-            .readme        = readme.take(),
-            .repository    = repository.take(),
-            .documentation = documentation.take(),
-            .standard      = standard.take(),
-            .publish       = publish.take(),
+            .name             = rstd_try(name.take(d)),
+            .autoexamples     = autoexamples.take(),
+            .version          = version.take(),
+            .target           = target.take(),
+            .license          = license.take(),
+            .authors          = authors.take(),
+            .description      = description.take(),
+            .readme           = readme.take(),
+            .repository       = repository.take(),
+            .documentation    = documentation.take(),
+            .standard         = standard.take(),
+            .publish          = publish.take(),
+            .attribute_prefix = attribute_prefix.take(),
         };
         auto declared_root = source_root.take();
         if constexpr (! Embedded) value.source_root = rstd::move(declared_root);

@@ -252,6 +252,24 @@
       ],
       "properties": {
         "autoexamples": { "type": "boolean", "default": true },
+        "attribute-prefix": {
+          "type": "object",
+          "required": ["allow"],
+          "properties": {
+            "allow": {
+              "description": "Registry package names allowed to provide attributes under this package's own prefix. An empty list revokes all grants.",
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "maxLength": 64,
+                "pattern": "^[a-z0-9]([a-z0-9_-]*[a-z0-9])?$",
+                "not": { "pattern": "^(con|prn|aux|nul|com[1-9]|lpt[1-9])$" }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
         "name": {
           "$ref": "#/definitions/packageName"
         },

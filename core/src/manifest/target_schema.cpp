@@ -597,9 +597,7 @@ auto valid_plugin_output_part(ref<str> value, bool allow_leading_digit) -> bool 
     return true;
 }
 
-auto parse_plugin_attributes(const Option<Vec<String>>& value,
-                             ref<str>                   package,
-                             bool                       attribute_only)
+auto parse_plugin_attributes(const Option<Vec<String>>& value)
     -> ManifestSchemaResult<Vec<PluginAttributeManifest>> {
     if (value.is_none()) return Ok(Vec<PluginAttributeManifest>::make());
     auto path = DataPath().with_field("plugin"_str).with_field("attributes"_str);
@@ -618,11 +616,6 @@ auto parse_plugin_attributes(const Option<Vec<String>>& value,
         }
         auto scope = parts->get<0>();
         auto name  = parts->get<1>();
-        if (attribute_only && scope != package) {
-            return Err(ManifestSchemaError::Data(rstd::serde::Error::invalid_value(
-                path.with_index(index),
-                "attribute-only requires the package name as the attribute scope"_str)));
-        }
         for (const auto& existing : result) {
             if (existing.scope == scope && existing.name == name) {
                 return Err(ManifestSchemaError::Data(rstd::serde::Error::invalid_value(
@@ -675,19 +668,19 @@ auto parse_plugin_target(Option<wire::PluginTarget> value,
     }
     auto wire           = rstd::move(value).unwrap();
     auto attribute_only = wire.attribute_only;
-    if (attribute_only && ! package_attribute_scope_is_valid(package_name)) {
+    if (attribute_only && wire.attributes.is_none() &&
+        ! package_attribute_scope_is_valid(package_name)) {
         return Err(ManifestSchemaError::Domain(
-            "manifest.plugin.attribute-only requires the package name to be a non-reserved "
-            "attribute scope; the scope must match the package name exactly"_Str));
+            "manifest.plugin.attribute-only requires explicit attributes or a package name "
+            "that is a non-reserved attribute scope"_Str));
     }
-    auto attributes =
-        rstd_try(parse_plugin_attributes(wire.attributes, package_name, attribute_only));
-    auto outputs = rstd_try(parse_plugin_outputs(rstd::move(wire.outputs)));
-    auto source  = rstd_try(parse_target_source(rstd::move(wire),
-                                                "manifest.plugin"_str,
-                                                DataPath().with_field("plugin"_str),
-                                                true,
-                                                language));
+    auto attributes = rstd_try(parse_plugin_attributes(wire.attributes));
+    auto outputs    = rstd_try(parse_plugin_outputs(rstd::move(wire.outputs)));
+    auto source     = rstd_try(parse_target_source(rstd::move(wire),
+                                                   "manifest.plugin"_str,
+                                                   DataPath().with_field("plugin"_str),
+                                                   true,
+                                                   language));
     return Ok(Some(PackageTargetManifest::Plugin(String::make(package_name),
                                                  rstd::move(source),
                                                  attribute_only,

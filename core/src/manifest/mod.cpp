@@ -322,6 +322,8 @@ auto assemble_manifest_document(PathBuf                               root,
         return Err(ManifestSchemaError::Domain(
             "package.name must contain only ASCII letters, digits, '-' or '_'"_Str));
     }
+    auto attribute_prefix_allow = rstd_try(
+        parse_attribute_prefix_allow(rstd::move(package_value.attribute_prefix), name.as_str()));
     auto standard = rstd_try(parse_package_standard(rstd::move(package_value.standard)));
     auto target_language =
         standard.is_some() ? package_standard_language(*standard) : PackageLanguage::Cpp;
@@ -720,6 +722,7 @@ auto assemble_manifest_document(PathBuf                               root,
             .documentation              = rstd::move(documentation).unwrap(),
             .readme                     = rstd::move(readme).unwrap(),
             .publish                    = rstd::move(publish).unwrap(),
+            .attribute_prefix_allow     = rstd::move(attribute_prefix_allow),
             .standard                   = rstd::move(standard),
             .root                       = root.clone(),
             .source_root                = rstd::move(source_root).unwrap(),
