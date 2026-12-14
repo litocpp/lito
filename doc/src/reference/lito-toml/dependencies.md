@@ -8,9 +8,27 @@ A normal package dependency has exactly one source. `NAME` is always the provide
 package aliases are not supported:
 
 - `path = "RELATIVE"`;
+- `builtin = "ID"` for a package supplied by Lito;
 - `git = "URL"`, optionally with exactly one of `branch`, `tag`, `rev`, or `commit`;
 - `version = "REQUIREMENT"` for a Registry package, optionally with `registry = "NAME"`;
 - `workspace = true` to reuse `[workspace.dependencies.NAME]`.
+
+An explicit builtin dependency has no Registry version. For example, a library that provides
+Clang support to plugins can request the embedded SDK when its `clang` feature is active.
+
+```toml
+[features.clang]
+default = false
+
+[dependencies]
+lito-plugin-sdk = { builtin = "lito-plugin-sdk", condition = "feature.clang" }
+```
+
+Source archives retain explicit normal and runtime builtin dependencies, including their
+conditions and feature requests. The Registry index lists only Registry dependencies. Lito
+resolves builtins from the archived manifest using the consumer's toolchain and configuration.
+Development dependencies without a Registry version stay local. A `[plugin]` target already
+receives the SDK implicitly and must not declare it again.
 
 A dependency from the default Registry may use its version requirement directly as a string:
 

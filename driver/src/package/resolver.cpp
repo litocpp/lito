@@ -562,11 +562,18 @@ class PackageGraphResolver {
         for (const auto& source : selected) {
             auto package = source.catalog.package(source.package.name.as_str());
             if (package.is_none()) continue;
-            // The Registry index has declared edges, but not the selected package's target kind.
+            // Builtins are supplied by Lito and have no Registry index entry.
+            const auto discover = [&](const auto& dependency) -> PackageResult<empty> {
+                if (! dependency.source.resolution.is_Builtin() ||
+                    builtin_packages_.contains_key(dependency.name.as_str()))
+                    return Ok(empty {});
+                return queue_dependency(**package, dependency, requests);
+            };
+            for (const auto& dependency : (*package)->dependencies) rstd_try(discover(dependency));
+            for (const auto& dependency : (*package)->runtime_dependencies)
+                rstd_try(discover(dependency));
             auto support = rstd_try(compiler_support_dependency(**package));
-            if (support.is_some() && ! builtin_packages_.contains_key(support->name.as_str())) {
-                rstd_try(queue_dependency(**package, *support, requests));
-            }
+            if (support.is_some()) rstd_try(discover(*support));
         }
         return discover_dependency_sources(rstd::move(requests));
     }

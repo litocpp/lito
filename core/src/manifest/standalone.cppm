@@ -126,10 +126,24 @@ auto registry_identity(const StandaloneManifestOptions& options, ref<str> value)
     return None();
 }
 
-auto package_source_table(const PackageManifest&                          manifest,
-                          const lito::source::PackageRegistryRequirement& source,
-                          ref<str>                                        dependency_name,
+auto package_source_table(const PackageManifest&           manifest,
+                          const PackageDependencySource&   dependency,
+                          ref<str>                         dependency_name,
+                          ref<str>                         kind,
                           const StandaloneManifestOptions& options) -> ManifestResult<Table> {
+    auto table = Table::make();
+    if (dependency.resolution.is_Builtin()) {
+        table.insert("builtin"_Str, string_value(dependency.resolution.as_Builtin().id.as_str()));
+        return Ok(rstd::move(table));
+    }
+    if (dependency.publication.is_none()) {
+        return standalone_failure<Table>(
+            manifest,
+            rstd::format("published {} dependency '{}' must declare a Registry version",
+                         kind,
+                         dependency_name));
+    }
+    const auto& source = *dependency.publication;
     if (source.package.as_str() != dependency_name) {
         return standalone_failure<Table>(
             manifest,
@@ -137,7 +151,6 @@ auto package_source_table(const PackageManifest&                          manife
                          dependency_name,
                          source.package.as_str()));
     }
-    auto table = Table::make();
     table.insert("version"_Str, string_value(source.requirement.text()));
     if (source.registry.is_some()) {
         auto identity = registry_identity(options, source.registry->as_str());
@@ -159,15 +172,9 @@ auto dependency_table(const PackageManifest&           manifest,
                       const DeclaredDependency&        dependency,
                       bool                             development,
                       const StandaloneManifestOptions& options) -> ManifestResult<Option<Toml>> {
-    if (dependency.source.publication.is_none()) {
-        if (development) return Ok(Option<Toml> {});
-        return standalone_failure<Option<Toml>>(
-            manifest,
-            rstd::format("published normal dependency '{}' must declare a Registry version",
-                         dependency.name.as_str()));
-    }
+    if (development && dependency.source.publication.is_none()) return Ok(Option<Toml> {});
     auto table = rstd_try(package_source_table(
-        manifest, *dependency.source.publication, dependency.name.as_str(), options));
+        manifest, dependency.source, dependency.name.as_str(), "normal"_str, options));
     if (dependency.usage.is_some() &&
         ! (*dependency.usage == lito::dependency::DependencyUsage::compile_and_link())) {
         table.insert("usage"_Str, dependency_usage_value(*dependency.usage));
@@ -209,14 +216,8 @@ auto runtime_dependencies(const PackageManifest& manifest, const StandaloneManif
     if (manifest.runtime_dependencies.is_empty()) return Ok(Option<Toml> {});
     auto table = Table::make();
     for (const auto& dependency : manifest.runtime_dependencies) {
-        if (dependency.source.publication.is_none()) {
-            return standalone_failure<Option<Toml>>(
-                manifest,
-                rstd::format("published runtime dependency '{}' must declare a Registry version",
-                             dependency.name.as_str()));
-        }
         auto entry = rstd_try(package_source_table(
-            manifest, *dependency.source.publication, dependency.name.as_str(), options));
+            manifest, dependency.source, dependency.name.as_str(), "runtime"_str, options));
         if (dependency.condition.is_some())
             entry.insert("condition"_Str, string_value(dependency.condition->source.as_str()));
         if (dependency.features.is_some())

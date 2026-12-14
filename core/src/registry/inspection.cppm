@@ -446,6 +446,7 @@ auto inspect_registry_source_tree_impl(const lito::source::SourceTree& tree,
     }
     auto dependencies = Vec<RegistryDependencyProjection>::make();
     for (const auto& dependency : manifest.dependencies) {
+        if (dependency.source.resolution.is_Builtin()) continue;
         rstd_try(append_dependency(
             dependencies, dependency, RegistryDependencyKind::Normal, expected_package));
     }
@@ -454,6 +455,7 @@ auto inspect_registry_source_tree_impl(const lito::source::SourceTree& tree,
             dependencies, dependency, RegistryDependencyKind::Development, expected_package));
     }
     for (const auto& dependency : manifest.runtime_dependencies) {
+        if (dependency.source.resolution.is_Builtin()) continue;
         rstd_try(append_runtime_dependency(dependencies, dependency, expected_package));
     }
     rstd::slice_::sort_unstable_by(dependencies.as_mut_slice().as_mut_ref(), dependency_less);
