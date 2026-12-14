@@ -69,8 +69,11 @@ auto replace_text(ref<str> text, ref<str> from, ref<str> to) -> String {
 }
 
 class SafetyBuild : public ProjectFixture {
-    Vec<u8> archive_;
-    String  descriptor_;
+    struct EmbeddedSource {
+        Vec<u8> archive;
+        String  descriptor;
+    };
+    EmbeddedSource safety_, plugin_sdk_;
 
     static auto report_failure(ref<str> message) -> bool {
         rstd::test::fail_current(message, __FILE__, __LINE__, false);
@@ -79,22 +82,25 @@ class SafetyBuild : public ProjectFixture {
 
     static auto resolve_package(void* context, ref<str> name) noexcept
         -> Option<lito::registry::EmbeddedPackageInput> {
-        if (name != "safety"_str) return None();
+        if (name != "safety"_str && name != "lito-plugin-sdk"_str) return None();
         const auto& fixture = *static_cast<const SafetyBuild*>(context);
+        const auto& source  = name == "safety"_str ? fixture.safety_ : fixture.plugin_sdk_;
         return Some(lito::registry::EmbeddedPackageInput {
-            .archive    = fixture.archive_.as_slice(),
-            .descriptor = fixture.descriptor_.as_str().as_bytes(),
+            .archive    = source.archive.as_slice(),
+            .descriptor = source.descriptor.as_str().as_bytes(),
         });
     }
 
-    auto package_safety_plugin() -> bool {
-        auto root = rstd::fs::canonicalize(PathBuf::from("../plugins/safety"_str).as_path());
+    auto package_source(ref<str> name, EmbeddedSource& source) -> bool {
+        auto root =
+            rstd::fs::canonicalize(PathBuf::from(rstd::format("../plugins/{}", name)).as_path());
         if (root.is_err())
-            root = rstd::fs::canonicalize(PathBuf::from("plugins/safety"_str).as_path());
+            root =
+                rstd::fs::canonicalize(PathBuf::from(rstd::format("plugins/{}", name)).as_path());
         if (root.is_err()) return report_failure(error_chain_text(root.unwrap_err()).as_str());
 
-        auto output =
-            PathBuf::from(temp_root()).join(PathBuf::from("safety.tar.zst"_str).as_path());
+        auto output  = PathBuf::from(temp_root())
+                           .join(PathBuf::from(rstd::format("{}.tar.zst", name)).as_path());
         auto package = lito::pack_package(lito::PackPackageRequest {
             .root   = rstd::move(root).unwrap(),
             .output = Some(output.clone()),
@@ -111,8 +117,9 @@ class SafetyBuild : public ProjectFixture {
         auto archive = rstd::fs::read(output.as_path());
         if (archive.is_err())
             return report_failure(error_chain_text(archive.unwrap_err()).as_str());
-        archive_    = rstd::move(archive).unwrap();
-        descriptor_ = lito::registry::serialize_verified_publish_candidate(*package->artifact);
+        source.archive = rstd::move(archive).unwrap();
+        source.descriptor =
+            lito::registry::serialize_verified_publish_candidate(*package->artifact);
         return true;
     }
 
@@ -166,7 +173,7 @@ protected:
     auto project(const ProjectFile (&files)[Size]) -> bool {
         auto added = materialize("project"_str, files);
         if (added.is_err()) return report_failure(error_chain_text(added.unwrap_err()).as_str());
-        return package_safety_plugin();
+        return package_source("safety"_str, safety_) && package_source("sdk"_str, plugin_sdk_);
     }
 
     auto passes(ref<str> configuration = "incremental"_str) -> bool {

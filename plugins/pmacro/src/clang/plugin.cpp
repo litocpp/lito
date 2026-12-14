@@ -1,31 +1,7 @@
-module;
-
-#include <clang/AST/ASTConsumer.h>
-#include <clang/AST/Attr.h>
-#include <clang/AST/Decl.h>
-#include <clang/AST/DeclTemplate.h>
-#include <clang/AST/Expr.h>
-#include <clang/AST/DeclCXX.h>
-#include <clang/Lex/Preprocessor.h>
-#include <clang/Lex/PPCallbacks.h>
-#include <clang/Parse/Parser.h>
-#include <clang/Parse/RAIIObjectsForParser.h>
-#include <clang/Sema/SemaConsumer.h>
-#include <llvm/Support/MemoryBuffer.h>
-#include <clang/Basic/Diagnostic.h>
-#include <clang/Basic/DiagnosticFrontend.h>
-#include <clang/Frontend/CompilerInstance.h>
-#include <clang/Frontend/FrontendPluginRegistry.h>
-#include <clang/Lex/Lexer.h>
-#include <clang/Lex/LiteralSupport.h>
-#include <clang/Sema/ParsedAttr.h>
-#include <clang/Sema/Sema.h>
-#include <llvm/ADT/StringExtras.h>
-#include <llvm/Support/raw_ostream.h>
-
 module pmacro;
 
 import std;
+import lito.plugin;
 
 #include "declarations.hpp"
 
@@ -47,16 +23,7 @@ constexpr llvm::StringLiteral attr_arguments_annotation = "pmacro.attr.arguments
 constexpr llvm::StringLiteral derive_annotation         = "pmacro.derive:";
 constexpr llvm::StringLiteral invoke_annotation         = "pmacro.invoke:";
 
-auto report(clang::DiagnosticsEngine&       diagnostics,
-            clang::SourceLocation           location,
-            clang::DiagnosticsEngine::Level level,
-            llvm::StringRef                 message) -> void {
-    // Custom warning IDs do not survive PCM diagnostic mapping serialization.
-    const auto id = level == clang::DiagnosticsEngine::Warning ? clang::diag::warn_fe_backend_plugin
-                    : level == clang::DiagnosticsEngine::Note  ? clang::diag::note_fe_backend_plugin
-                                                               : clang::diag::err_fe_backend_plugin;
-    diagnostics.Report(location, id) << message;
-}
+using lito::plugin::report;
 
 struct ParsedStringArguments {
     std::vector<std::string> values;
@@ -97,69 +64,37 @@ auto parse_string_arguments(clang::Sema&             sema,
         return result;
     }
 
-    auto&       manager  = sema.getSourceManager();
-    const auto& language = sema.getLangOpts();
-    auto        location = clang::Lexer::getLocForEndOfToken(
-        generated_spelling(sema, attribute.getRange().getEnd()), 0, manager, language);
-    auto token = clang::Token {};
-    if (clang::Lexer::getRawToken(location, token, manager, language, true) ||
-        ! token.is(clang::tok::l_paren)) {
+    llvm::SmallVector<clang::Token> tokens;
+    auto&                           pp = sema.getPreprocessor();
+    if (! lito::plugin::lex_attribute_arguments(
+            pp, generated_spelling(sema, attribute.getRange().getEnd()), tokens))
+        return std::nullopt;
+    if (tokens.empty()) {
         if (allow_empty) return result;
         return std::nullopt;
     }
-    location = clang::Lexer::getLocForEndOfToken(token.getLocation(), 0, manager, language);
-    auto       tail_begin       = clang::SourceLocation {};
-    auto       depth            = 0u;
-    auto       argument_tokens  = 0u;
-    auto       validating       = true;
-    auto       argument_literal = std::optional<std::string> {};
-    const auto finish_argument  = [&]() -> bool {
-        if (! validating) return true;
-        if (argument_tokens != 1 || ! argument_literal.has_value() || argument_literal->empty())
-            return false;
-        result.values.push_back(std::move(*argument_literal));
-        argument_tokens  = 0;
-        argument_literal = std::nullopt;
-        if (first_only) validating = false;
-        return true;
-    };
-    for (;;) {
-        if (clang::Lexer::getRawToken(location, token, manager, language, true) ||
-            token.is(clang::tok::eof))
-            return std::nullopt;
-        if (token.is(clang::tok::r_paren) && depth == 0) {
-            if ((! allow_empty || argument_tokens != 0 || ! result.values.empty()) &&
-                ! finish_argument())
-                return std::nullopt;
-            result.range.setEnd(token.getLocation());
-            if (first_only)
-                result.tail = clang::CharSourceRange::getCharRange(
-                    tail_begin.isValid() ? tail_begin : token.getLocation(), token.getLocation());
+    const auto end = tokens.back().getLocation();
+    result.range.setEnd(end);
+    auto args = llvm::ArrayRef<clang::Token>(tokens).drop_front().drop_back();
+    while (! args.empty()) {
+        auto value = lito::plugin::string_literal(pp, args.front());
+        if (! value || value->empty()) return std::nullopt;
+        result.values.push_back(std::move(*value));
+        args = args.drop_front();
+        if (! args.empty() && ! args.front().is(clang::tok::comma)) return std::nullopt;
+        if (first_only) {
+            const auto begin = args.empty()
+                                   ? end
+                                   : clang::Lexer::getLocForEndOfToken(args.front().getLocation(),
+                                                                       0,
+                                                                       sema.getSourceManager(),
+                                                                       sema.getLangOpts());
+            result.tail      = clang::CharSourceRange::getCharRange(begin, end);
             break;
         }
-        if (token.is(clang::tok::comma) && depth == 0) {
-            if (! finish_argument()) return std::nullopt;
-            if (first_only && tail_begin.isInvalid())
-                tail_begin =
-                    clang::Lexer::getLocForEndOfToken(token.getLocation(), 0, manager, language);
-            location = clang::Lexer::getLocForEndOfToken(token.getLocation(), 0, manager, language);
-            continue;
-        }
-        if (validating) {
-            ++argument_tokens;
-            if (argument_tokens == 1 && token.is(clang::tok::string_literal)) {
-                const auto parser = clang::StringLiteralParser(
-                    llvm::ArrayRef<clang::Token>(&token, 1), sema.getPreprocessor());
-                if (! parser.hadError) argument_literal = parser.GetString().str();
-            }
-        }
-        if (token.isOneOf(clang::tok::l_paren, clang::tok::l_square, clang::tok::l_brace)) {
-            ++depth;
-        } else if (token.isOneOf(clang::tok::r_paren, clang::tok::r_square, clang::tok::r_brace)) {
-            if (depth == 0) return std::nullopt;
-            --depth;
-        }
-        location = clang::Lexer::getLocForEndOfToken(token.getLocation(), 0, manager, language);
+        if (args.empty()) break;
+        args = args.drop_front();
+        if (args.empty()) return std::nullopt;
     }
     if (result.values.empty() && ! allow_empty) {
         auto message = spelling.str();
@@ -242,111 +177,22 @@ public:
     auto handleDeclAttribute(clang::Sema&             sema,
                              clang::Decl*             declaration,
                              const clang::ParsedAttr& attribute) const -> AttrHandling override {
-        auto identity_text  = std::string {};
-        auto arguments_text = std::string {};
-        auto semantic_range = attribute.getRange();
-        if (attribute.getNumArgs() == 0) {
-            auto&       source_manager = sema.getSourceManager();
-            const auto& language       = sema.getLangOpts();
-            auto        location       = clang::Lexer::getLocForEndOfToken(
-                generated_spelling(sema, attribute.getRange().getEnd()),
-                0,
-                source_manager,
-                language);
-            auto token = clang::Token {};
-            if (! clang::Lexer::getRawToken(location, token, source_manager, language, true) &&
-                token.is(clang::tok::l_paren)) {
-                location = clang::Lexer::getLocForEndOfToken(
-                    token.getLocation(), 0, source_manager, language);
-                if (! clang::Lexer::getRawToken(location, token, source_manager, language, true) &&
-                    token.is(clang::tok::string_literal)) {
-                    const auto parser = clang::StringLiteralParser(
-                        llvm::ArrayRef<clang::Token>(&token, 1), sema.getPreprocessor());
-                    if (! parser.hadError) identity_text = parser.GetString().str();
-                    location = clang::Lexer::getLocForEndOfToken(
-                        token.getLocation(), 0, source_manager, language);
-                    if (clang::Lexer::getRawToken(
-                            location, token, source_manager, language, true)) {
-                        identity_text.clear();
-                    } else if (token.is(clang::tok::r_paren)) {
-                        semantic_range.setEnd(token.getLocation());
-                    } else if (token.is(clang::tok::comma)) {
-                        const auto arguments_begin = clang::Lexer::getLocForEndOfToken(
-                            token.getLocation(), 0, source_manager, language);
-                        auto arguments_end = clang::SourceLocation {};
-                        auto depth         = 0u;
-                        location           = arguments_begin;
-                        for (;;) {
-                            if (clang::Lexer::getRawToken(
-                                    location, token, source_manager, language, true) ||
-                                token.is(clang::tok::eof)) {
-                                identity_text.clear();
-                                break;
-                            }
-                            if (token.isOneOf(clang::tok::l_paren,
-                                              clang::tok::l_square,
-                                              clang::tok::l_brace)) {
-                                ++depth;
-                            } else if (token.is(clang::tok::r_paren) && depth == 0) {
-                                arguments_end = token.getLocation();
-                                semantic_range.setEnd(token.getLocation());
-                                break;
-                            } else if (token.isOneOf(clang::tok::r_paren,
-                                                     clang::tok::r_square,
-                                                     clang::tok::r_brace) &&
-                                       depth != 0) {
-                                --depth;
-                            }
-                            location = clang::Lexer::getLocForEndOfToken(
-                                token.getLocation(), 0, source_manager, language);
-                        }
-                        if (arguments_end.isValid()) {
-                            arguments_text =
-                                clang::Lexer::getSourceText(clang::CharSourceRange::getCharRange(
-                                                                arguments_begin, arguments_end),
-                                                            source_manager,
-                                                            language)
-                                    .trim()
-                                    .str();
-                        }
-                    } else {
-                        identity_text.clear();
-                    }
-                }
-            }
-        }
-        if (attribute.getNumArgs() == 0 && identity_text.empty()) {
+        auto parsed = parse_string_arguments(sema, attribute, "'pmacro::attr'", true);
+        if (! parsed) {
             report(sema.getDiagnostics(),
                    attribute.getLoc(),
                    clang::DiagnosticsEngine::Error,
-                   "'pmacro::attr' requires an ordinary string literal macro identity");
+                   attribute.getNumArgs() == 0
+                       ? "'pmacro::attr' requires an ordinary string literal macro identity"
+                       : "first argument to 'pmacro::attr' must be a string literal");
             return AttributeNotApplied;
         }
-        if (attribute.getNumArgs() != 0) {
-            auto* identity =
-                llvm::dyn_cast<clang::StringLiteral>(attribute.getArgAsExpr(0)->IgnoreParenCasts());
-            if (identity == nullptr) {
-                report(sema.getDiagnostics(),
-                       attribute.getLoc(),
-                       clang::DiagnosticsEngine::Error,
-                       "first argument to 'pmacro::attr' must be a string literal");
-                return AttributeNotApplied;
-            }
-            identity_text = identity->getString().str();
-            if (attribute.getNumArgs() > 1) {
-                auto&       source_manager = sema.getSourceManager();
-                const auto& language       = sema.getLangOpts();
-                arguments_text             = clang::Lexer::getSourceText(
-                                                 clang::CharSourceRange::getTokenRange(
-                                                     attribute.getArgAsExpr(1)->getSourceRange().getBegin(),
-                                                     attribute.getArgAsExpr(attribute.getNumArgs() - 1)
-                                                         ->getSourceRange()
-                                                         .getEnd()),
-                                                 source_manager,
-                                                 language)
-                                                 .str();
-            }
-        }
+        const auto& identity_text  = parsed->values.front();
+        const auto  semantic_range = parsed->range;
+        auto        arguments_text =
+            clang::Lexer::getSourceText(parsed->tail, sema.getSourceManager(), sema.getLangOpts())
+                .trim()
+                .str();
 
         auto annotation = std::string(attr_annotation);
         annotation.append(identity_text);

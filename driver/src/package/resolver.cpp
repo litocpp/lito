@@ -522,9 +522,8 @@ class PackageGraphResolver {
         }
         for (const auto& dependency : package.runtime_dependencies)
             rstd_try(queue_dependency(package, dependency, requests));
-        auto pmacro_support = rstd_try(pmacro_support_dependency(package));
-        if (pmacro_support.is_some())
-            rstd_try(queue_dependency(package, *pmacro_support, requests));
+        auto support = rstd_try(compiler_support_dependency(package));
+        if (support.is_some()) rstd_try(queue_dependency(package, *support, requests));
         return discover_dependency_sources(rstd::move(requests));
     }
 
@@ -564,7 +563,7 @@ class PackageGraphResolver {
             auto package = source.catalog.package(source.package.name.as_str());
             if (package.is_none()) continue;
             // The Registry index has declared edges, but not the selected package's target kind.
-            auto support = rstd_try(pmacro_support_dependency(**package));
+            auto support = rstd_try(compiler_support_dependency(**package));
             if (support.is_some() && ! builtin_packages_.contains_key(support->name.as_str())) {
                 rstd_try(queue_dependency(**package, *support, requests));
             }
@@ -586,10 +585,11 @@ class PackageGraphResolver {
         rstd_try(discover_source(roots.primary));
         if (roots.tests.is_some()) rstd_try(discover_source(*roots.tests));
         if (registry_requirements_.is_empty()) return Ok(empty {});
-        auto       resolved          = rstd_try(resolve_registry_sources());
-        const auto requirement_count = registry_requirements_.len();
-        rstd_try(discover_registry_builtins(resolved.as_slice()));
-        if (registry_requirements_.len() != requirement_count) {
+        auto resolved = rstd_try(resolve_registry_sources());
+        for (;;) {
+            const auto requirement_count = registry_requirements_.len();
+            rstd_try(discover_registry_builtins(resolved.as_slice()));
+            if (registry_requirements_.len() == requirement_count) break;
             resolved = rstd_try(resolve_registry_sources());
         }
         for (auto& selected : resolved) {
@@ -680,45 +680,50 @@ class PackageGraphResolver {
         return nullptr;
     }
 
-    auto validate_pmacro_support_contract(const lito::manifest::DeclaredDependency& declaration,
-                                          const lito::manifest::PackageManifest&    provider) const
+    auto validate_compiler_support(const lito::manifest::DeclaredDependency& declaration,
+                                   const lito::manifest::PackageManifest&    provider) const
         -> PackageResult<empty> {
-        if (! declaration.source.resolution.is_Builtin() ||
-            declaration.source.resolution.as_Builtin().id != "pmacro"_str) {
-            return Ok(empty {});
+        if (! declaration.source.resolution.is_Builtin()) return Ok(empty {});
+        auto id = declaration.source.resolution.as_Builtin().id.as_str();
+        if (id == "pmacro"_str && plugin_target(provider) == nullptr)
+            return Err(PackageError::Message(
+                rstd::format("builtin package 'pmacro' at '{}' must provide [plugin]",
+                             provider.manifest_path.as_path())));
+        if (id == "lito-plugin-sdk"_str) {
+            for (const auto& target : provider.targets)
+                if (target.is_Library() && target.as_Library().output.is_Static())
+                    return Ok(empty {});
+            return Err(PackageError::Message(rstd::format(
+                "builtin package 'lito-plugin-sdk' at '{}' must provide a static [lib]",
+                provider.manifest_path.as_path())));
         }
-        if (plugin_target(provider) != nullptr) return Ok(empty {});
-        return Err(PackageError::Message(
-            rstd::format("builtin package 'pmacro' at '{}' must provide [plugin]",
-                         provider.manifest_path.as_path())));
+        return Ok(empty {});
     }
 
-    auto pmacro_support_dependency(const lito::manifest::PackageManifest& package)
+    auto compiler_support_dependency(const lito::manifest::PackageManifest& package)
         -> PackageResult<Option<lito::manifest::DeclaredDependency>> {
-        if (! package_has_proc_macro(package)) {
+        const bool macro = package_has_proc_macro(package);
+        if (! macro && plugin_target(package) == nullptr)
             return Ok(None<lito::manifest::DeclaredDependency>());
-        }
-        for (const auto& dependency : package.dependencies) {
-            if (dependency.name == "pmacro"_str) {
-                return Err(PackageError::Message(rstd::format(
-                    "pmacro package '{}' must not declare the compiler-support package 'pmacro'; "
-                    "configure builtin package 'pmacro' instead",
-                    package.name.as_str())));
-            }
-        }
-        for (const auto& dependency : package.dev_dependencies) {
-            if (dependency.name == "pmacro"_str) {
-                return Err(PackageError::Message(rstd::format(
-                    "pmacro package '{}' must not declare the compiler-support package 'pmacro'; "
-                    "configure builtin package 'pmacro' instead",
-                    package.name.as_str())));
+        auto name = macro ? "pmacro"_str : "lito-plugin-sdk"_str;
+        for (const auto* declarations : { &package.dependencies, &package.dev_dependencies }) {
+            for (const auto& dependency : *declarations) {
+                if (dependency.name == name)
+                    return Err(PackageError::Message(rstd::format(
+                        "{} package '{}' must not declare the compiler-support package '{}'; "
+                        "configure builtin package '{}' instead",
+                        macro ? "pmacro"_str : "plugin"_str,
+                        package.name.as_str(),
+                        name,
+                        name)));
             }
         }
         return Ok(Some(lito::manifest::DeclaredDependency {
-            .name = "pmacro"_Str,
+            .name = String::make(name),
             .source =
                 lito::manifest::PackageDependencySource {
-                    .resolution  = lito::source::PackageSourceRequirement::Builtin("pmacro"_Str),
+                    .resolution =
+                        lito::source::PackageSourceRequirement::Builtin(String::make(name)),
                     .publication = None(),
                 },
             .usage            = None(),
@@ -794,7 +799,7 @@ class PackageGraphResolver {
             return Err(PackageError::Message(rstd::format(
                 "resolved dependency '{}' is missing from the package graph", declaration.name)));
         }
-        rstd_try(validate_pmacro_support_contract(declaration, provider->manifest));
+        rstd_try(validate_compiler_support(declaration, provider->manifest));
         if (provider->manifest.script.is_some()) {
             if (kind == PackageDependencyKind::Development) {
                 return Err(PackageError::Message(rstd::format(
@@ -1048,10 +1053,7 @@ public:
                              loaded.package.name.as_str(),
                              source_identity.as_str())));
         }
-        auto pmacro_support = rstd_try(pmacro_support_dependency(loaded.package));
-        if (pmacro_support.is_some()) {
-            loaded.package.dependencies.push(rstd::move(pmacro_support).unwrap());
-        }
+        auto support    = rstd_try(compiler_support_dependency(loaded.package));
         auto coordinate = package_coordinate(loaded);
         if (coordinate.is_err()) return Err(rstd::move(coordinate).unwrap_err());
         auto candidate = rstd::move(coordinate).unwrap();
@@ -1072,30 +1074,10 @@ public:
         auto fetch_requests = Vec<lito::source::PackageSourceFetchRequest>::with_capacity(
             loaded.package.dependencies.len() + development_dependencies.len() +
             loaded.package.runtime_dependencies.len());
-        const auto append_fetch_requests =
-            [&](slice<lito::manifest::DeclaredDependency> declarations) -> PackageResult<empty> {
-            for (const auto& dependency : declarations) {
-                auto declaring_root = loaded.package.root.clone();
-                if (dependency.declaration_root.is_some()) {
-                    declaring_root = dependency.declaration_root->clone();
-                }
-                fetch_requests.push(lito::source::PackageSourceFetchRequest {
-                    .owner  = loaded.package.name.clone(),
-                    .name   = dependency.name.clone(),
-                    .source = rstd_try(
-                        effective_source(dependency.source.resolution, dependency.name.as_str())),
-                    .declaring_root = rstd::move(declaring_root),
-                });
-            }
-            return Ok(empty {});
-        };
-        rstd_try(append_fetch_requests(loaded.package.dependencies.as_slice()));
-        rstd_try(append_fetch_requests(development_dependencies));
-        for (const auto& dependency : loaded.package.runtime_dependencies) {
+        const auto append_fetch_request = [&](const auto& dependency) -> PackageResult<empty> {
             auto declaring_root = loaded.package.root.clone();
-            if (dependency.declaration_root.is_some()) {
+            if (dependency.declaration_root.is_some())
                 declaring_root = dependency.declaration_root->clone();
-            }
             fetch_requests.push(lito::source::PackageSourceFetchRequest {
                 .owner  = loaded.package.name.clone(),
                 .name   = dependency.name.clone(),
@@ -1103,12 +1085,21 @@ public:
                     effective_source(dependency.source.resolution, dependency.name.as_str())),
                 .declaring_root = rstd::move(declaring_root),
             });
-        }
+            return Ok(empty {});
+        };
+        for (const auto& dependency : loaded.package.dependencies)
+            rstd_try(append_fetch_request(dependency));
+        if (support.is_some()) rstd_try(append_fetch_request(*support));
+        for (const auto& dependency : development_dependencies)
+            rstd_try(append_fetch_request(dependency));
+        for (const auto& dependency : loaded.package.runtime_dependencies)
+            rstd_try(append_fetch_request(dependency));
         auto fetched_sources = rstd_try(acquire_frontier(rstd::move(fetch_requests)));
         auto source_offset   = usize {};
         auto dependencies =
             Vec<ResolvedRequiredDependency>::with_capacity(loaded.package.dependencies.len());
-        for (const auto& dependency : loaded.package.dependencies) {
+        const auto append_normal =
+            [&](const lito::manifest::DeclaredDependency& dependency) -> PackageResult<empty> {
             rstd_try(resolve_acquired(fetched_sources[source_offset++],
                                       dependency.source,
                                       loaded.package.name.as_str(),
@@ -1118,7 +1109,11 @@ public:
             if (dependency.condition.is_some())
                 edge.activation.condition = Some(dependency.condition->clone());
             dependencies.push(rstd::move(edge));
-        }
+            return Ok(empty {});
+        };
+        for (const auto& dependency : loaded.package.dependencies)
+            rstd_try(append_normal(dependency));
+        if (support.is_some()) rstd_try(append_normal(*support));
         rstd::slice_::sort_unstable_by(
             dependencies.as_mut_slice().as_mut_ref(),
             [](const ResolvedRequiredDependency& left, const ResolvedRequiredDependency& right) {

@@ -7,6 +7,7 @@ import lito.driver;
 import lito.core;
 import lito.cpp;
 import lito.system;
+import lito.toolchain;
 import lito.test.support;
 
 using namespace rstd::prelude;
@@ -70,6 +71,52 @@ TEST_F(BuildEnvironment, HostPlacementKeepsWholeClosuresInTwoEnvironments) {
     EXPECT_EQ(host.selected_package_names[usize(1)].as_str(), "different"_str);
 }
 
+TEST_F(BuildEnvironment, CompilerPluginAndToolLinkingOneLibraryRequireSeparateOptions) {
+    using namespace lito::package;
+    auto       project = ResolvedPackageSelection {};
+    auto       host    = ResolvedPackageSelection {};
+    const auto names   = strings("generator"_str, "marker"_str, "support"_str);
+    for (const auto& name : names) {
+        ResolvedPackageSelection* selections[] = { &project, &host };
+        for (auto* selection : selections) {
+            auto package            = ResolvedPackage {};
+            package.manifest.name   = name.clone();
+            package.manifest.root   = PathBuf::from(name.as_str());
+            package.source_identity = name.clone();
+            if (name == "support"_str)
+                package.manifest.targets.push(lito::manifest::PackageTargetManifest::Library(
+                    name.clone(),
+                    lito::manifest::LibraryOutput::Static(name.clone()),
+                    lito::manifest::TargetSourceManifest {},
+                    false,
+                    Vec<String>::make()));
+            selection->graph.packages.push(rstd::move(package));
+        }
+        host.selected_package_names.push(name.clone());
+    }
+    for (usize index {}; index < usize(2); ++index) {
+        auto id = PackageTargetId { names[index].clone(),
+                                    index == usize {} ? PackageTargetKind::Binary
+                                                      : PackageTargetKind::Plugin,
+                                    names[index].clone() };
+        host.effective_targets.push(id.clone());
+        host.selected_targets.push(rstd::move(id));
+        host.active_graph.dependencies.push(SelectedPackageDependency {
+            .consumer     = { index, true },
+            .provider     = { usize(2), true },
+            .kind         = DependencyKind::Normal,
+            .type         = DependencyType::Cpp,
+            .uses_library = true,
+        });
+    }
+    auto placements = merge_host_build_selection(project, host, None(), Some("RTTI differs"_str));
+    ASSERT_TRUE(placements.is_ok());
+    ASSERT_EQ(placements->len(), usize(2));
+    EXPECT_TRUE((*placements)[usize {}].shared);
+    EXPECT_FALSE((*placements)[usize(1)].shared);
+    EXPECT_EQ((*placements)[usize(1)].reason.as_str(), "support: RTTI differs"_str);
+}
+
 TEST_F(BuildEnvironment, SharedBuildRequiresMoreThanBmiCompatibility) {
     auto project = lito::cpp::ProfileSpec {};
     auto host    = lito::cpp::ProfileSpec {};
@@ -114,6 +161,32 @@ TEST_F(BuildEnvironment, HostPlacementSeparatesProductsOfTheSamePackage) {
     EXPECT_EQ(project.effective_targets[usize {}], tool);
     ASSERT_EQ(host.effective_targets.len(), usize(1));
     EXPECT_EQ(host.effective_targets[usize {}], plugin);
+}
+
+TEST_F(BuildEnvironment, ResolvesHeadersWithoutPluginLinkInputs) {
+    if (! rstd::fs::exists(PathBuf::from("/bin/sh"_str).as_path()).unwrap_or(false))
+        GTEST_SKIP() << "Requires /bin/sh";
+    const ProjectFile files[] = {
+        { "bin/llvm-config"_str,
+          "#!/bin/sh\n[ \"$1\" = --includedir ] || exit 1\necho include\n"_str,
+          lito::source::SourceFileMode::Executable },
+        { "include/llvm/Config/llvm-config.h"_str, "#define LLVM_VERSION_MAJOR 22\n"_str },
+    };
+    auto project = materialize("llvm-headers"_str, files);
+    ASSERT_TRUE(project.is_ok());
+    auto compiler = lito::CompilerIdentity {
+        .path           = project->root.join(PathBuf::from("bin/clang++"_str).as_path()),
+        .target         = "x86_64-unknown-linux-gnu"_Str,
+        .build_identity = "local-compiler"_Str,
+    };
+    auto environment =
+        lito::system::ResolvedProcessEnvironment::resolve(lito::system::ProcessEnvironmentSpec {});
+    ASSERT_TRUE(environment.is_ok());
+    auto headers = lito::resolve_llvm_headers(compiler, *environment);
+    ASSERT_TRUE(headers.is_ok());
+    EXPECT_EQ(headers->include_directory.as_path(),
+              headers->prefix.join(PathBuf::from("include"_str).as_path()).as_path());
+    EXPECT_TRUE(lito::resolve_clang_sdk(compiler, *environment).is_err());
 }
 
 TEST_F(BuildEnvironment, PathBuildToolsUseOwnerAndEffectivePathIdentity) {

@@ -35,6 +35,7 @@ local function embed(id, source_name)
   lito.target_add_generated_source(target, generated.outputs[3])
 end
 
+embed("plugin_sdk", "builtin-plugin-sdk")
 embed("pmacro", "builtin-pmacro")
 embed("safety", "builtin-safety")
 embed("libxml2", "builtin-libxml2")

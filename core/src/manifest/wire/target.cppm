@@ -50,6 +50,7 @@ struct TargetFields : TargetSource {
     Vec<String>                   linker_options;
     bool                          link_stdlib { true };
     bool                          host_tool {};
+    bool                          llvm_dev {};
     bool                          attribute_only {};
     Option<Vec<String>>           attributes;
     Option<PluginOutputs>         outputs;
@@ -132,7 +133,9 @@ struct Impl<serde::Deserialize, lito::manifest::wire::Target<Kind>> {
             auto archive        = serde::OptionalField<String>("archive"_str);
             auto artifact       = serde::OptionalField<String>("artifact"_str);
             auto linker_options = serde::DefaultedField<Vec<String>>("linker-options"_str, {});
-            rstd_try(read(name, kind, archive, artifact, linker_options));
+            auto llvm_dev       = serde::DefaultedField<bool>("llvm-dev"_str, false);
+            rstd_try(read(name, kind, archive, artifact, linker_options, llvm_dev));
+            result.llvm_dev       = llvm_dev.take();
             result.name           = name.take();
             result.kind           = kind.take();
             result.archive        = archive.take();

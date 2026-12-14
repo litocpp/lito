@@ -3,6 +3,7 @@ export module lito.core:manifest.package;
 import rstd;
 import lito.system;
 import :manifest.profile;
+import :registry.version;
 import :manifest.language;
 import :manifest.target;
 import :manifest.dependency;
@@ -92,6 +93,7 @@ struct PackagePublish {
 struct PackageManifest {
     String                                             name;
     PackageVersion                                     version;
+    Option<lito::registry::SemanticVersion>            lito_version;
     PackageLicense                                     license;
     PackageAuthors                                     authors;
     PackageMetadata                                    description;

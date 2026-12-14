@@ -3,6 +3,8 @@ import argparse
 from pathlib import Path
 import subprocess
 
+from plugin_sdk import compile_plugin_sdk
+
 parser = argparse.ArgumentParser(description="Check in-compiler expansion through public Clang entry points")
 parser.add_argument("--cxx", required=True)
 parser.add_argument("--sdk", type=Path, required=True)
@@ -36,8 +38,20 @@ def run(name, arguments, expected=None, absent=None, failures=None):
 for source, name in [(args.std_module_source, "std"), (root / "src/lib.cppm", "pmacro")]:
     run(name, flags + ["-x", "c++-module", "--precompile", str(source), "-o", str(build / f"{name}.pcm")])
     run(f"{name}-object", flags + ["-c", str(build / f"{name}.pcm"), "-o", str(build / f"{name}.o")])
-objects = ["std", "pmacro", "declarations", "fragment", "plugin"]
-for name in objects[2:]:
+sdk_objects = compile_plugin_sdk(run, flags, args.sdk / "include", build)
+run("standalone-sdk", flags + ["-shared", str(root / "tests/compiler/sdk.cpp")] +
+    [str(build / f"{name}.o") for name in sdk_objects] + ["-o", str(build / "sdk.so")])
+standalone = build / "standalone.cpp"
+standalone.write_text("""namespace other { struct Value {}; }
+namespace example {
+[[sdk::mirror]] void bind(const other::Value&);
+static_assert(__is_same(mirrored, const other::Value&));
+}
+""")
+run("standalone-insertion", flags + [f"-fplugin={build / 'sdk.so'}", "-fsyntax-only", str(standalone)])
+objects = ["std", "pmacro", *sdk_objects]
+for name in ("declarations", "fragment", "plugin"):
+    objects.append(name)
     run(name, flags + ["-isystem", str(args.sdk / "include"), "-c", str(root / f"src/clang/{name}.cpp"),
                       "-o", str(build / f"{name}.o")])
 run("plugin-link", flags + ["-shared"] + [str(build / f"{name}.o") for name in objects] +

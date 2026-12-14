@@ -1,7 +1,7 @@
 module safety;
 
 import std;
-import safety.ffi.clang;
+import lito.plugin;
 import :local_pointers;
 import :place;
 

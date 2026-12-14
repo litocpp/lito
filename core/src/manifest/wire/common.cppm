@@ -272,6 +272,7 @@ struct Package {
     String                         name;
     bool                           autoexamples { true };
     Option<Inherited<String>>      version;
+    Option<String>                 lito_version;
     Option<String>                 source_root;
     Option<Predicate>              target;
     Option<Inherited<String>>      license;
@@ -300,6 +301,7 @@ struct Impl<serde::Deserialize, lito::manifest::wire::PackageInput<Embedded>> {
         auto name             = serde::RequiredField<String>("name"_str);
         auto autoexamples     = serde::DefaultedField<bool>("autoexamples"_str, true);
         auto version          = serde::OptionalField<Inherited<String>>("version"_str);
+        auto lito_version     = serde::OptionalField<String>("lito-version"_str);
         using SourceRootInput = mtp::cond<Embedded, serde::Ignored, String>;
         auto source_root      = serde::OptionalField<SourceRootInput>("source-root"_str);
         auto target           = serde::OptionalField<Predicate>("target"_str);
@@ -317,6 +319,7 @@ struct Impl<serde::Deserialize, lito::manifest::wire::PackageInput<Embedded>> {
                                            name,
                                            autoexamples,
                                            version,
+                                           lito_version,
                                            source_root,
                                            target,
                                            license,
@@ -332,6 +335,7 @@ struct Impl<serde::Deserialize, lito::manifest::wire::PackageInput<Embedded>> {
             .name             = rstd_try(name.take(d)),
             .autoexamples     = autoexamples.take(),
             .version          = version.take(),
+            .lito_version     = lito_version.take(),
             .target           = target.take(),
             .license          = license.take(),
             .authors          = authors.take(),

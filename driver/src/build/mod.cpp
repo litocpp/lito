@@ -970,12 +970,8 @@ auto execute_build(const BuildRequest&                       request,
         toolchain.set_preprocessor_plugin(*safety_plugin);
     }
     const auto* safety = safety_plugin.is_some() ? rstd::addressof(*safety_plugin) : nullptr;
-    auto        compiler_plugin_sdk =
-        prepare_compiler_plugin_sdk(metadata, native_target_plan, toolchain, process_environment);
-    if (compiler_plugin_sdk.is_err()) {
-        return Err(rstd::move(compiler_plugin_sdk).unwrap_err());
-    }
-    auto plugin_sdk = rstd::move(compiler_plugin_sdk).unwrap();
+    auto llvm_sdk = prepare_llvm_sdk(metadata, native_target_plan, toolchain, process_environment);
+    if (llvm_sdk.is_err()) return Err(rstd::move(llvm_sdk).unwrap_err());
 
     auto needs_strip_tool = false;
     for (const auto target : selected->target_order) {
@@ -1122,10 +1118,7 @@ auto execute_build(const BuildRequest&                       request,
     if (toolchain_header_roots.is_err()) {
         return Err(rstd::move(toolchain_header_roots).unwrap_err());
     }
-    if (plugin_sdk.is_some()) {
-        for (const auto& root : plugin_sdk->header_roots)
-            toolchain_header_roots->push(root.clone());
-    }
+    for (const auto& root : llvm_sdk->header_roots) toolchain_header_roots->push(root.clone());
     auto header_ownership = cpp::resolve_header_ownership(
         metadata, native_target_plan.target_order.as_slice(), toolchain_header_roots->clone());
     auto analysis_service = FrontendAnalysisService::make(
@@ -1286,7 +1279,7 @@ auto execute_build(const BuildRequest&                       request,
                                                     project.platform,
                                                     layout,
                                                     toolchain,
-                                                    plugin_sdk->sdk,
+                                                    *llvm_sdk->plugin,
                                                     package,
                                                     package_plan,
                                                     library_paths,

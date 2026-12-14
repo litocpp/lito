@@ -252,6 +252,11 @@
       ],
       "properties": {
         "autoexamples": { "type": "boolean", "default": true },
+        "lito-version": {
+          "type": "string",
+          "description": "Minimum supported Lito version, inclusive.",
+          "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?$"
+        },
         "attribute-prefix": {
           "type": "object",
           "required": ["allow"],
@@ -397,6 +402,11 @@
     "libraryTarget": {
       "type": "object",
       "properties": {
+        "llvm-dev": {
+          "type": "boolean",
+          "default": false,
+          "description": "Use the compiler's LLVM and Clang headers privately for this library."
+        },
         "name": {
           "$ref": "#/definitions/packageName"
         },

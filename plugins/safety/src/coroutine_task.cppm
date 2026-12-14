@@ -1,6 +1,6 @@
 module safety:coroutine_task;
 
-import safety.ffi.clang;
+import lito.plugin;
 import :place;
 
 namespace safety_plugin

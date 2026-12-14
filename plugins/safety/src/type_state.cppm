@@ -1,7 +1,7 @@
 module safety:type_state;
 
 import std;
-import safety.ffi.clang;
+import lito.plugin;
 import :borrow;
 import :place;
 

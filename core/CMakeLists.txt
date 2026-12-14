@@ -1,4 +1,5 @@
 add_library(lito.core STATIC)
+set_source_files_properties(src/manifest/mod.cpp PROPERTIES COMPILE_DEFINITIONS "LITO_PKG_VERSION=\"${PROJECT_VERSION}\"")
 target_compile_features(lito.core PUBLIC cxx_std_20)
 target_sources(
   lito.core

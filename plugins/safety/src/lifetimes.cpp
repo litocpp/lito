@@ -1,7 +1,7 @@
 module safety;
 
 import std;
-import safety.ffi.clang;
+import lito.plugin;
 import :borrow;
 import :borrow_escape;
 import :lifetimes;
@@ -14,8 +14,7 @@ namespace
 using Attribute = clang::AnnotateAttr;
 
 auto diagnose(clang::Sema* sema, clang::SourceLocation location, llvm::StringRef message) -> void {
-    if (sema != nullptr)
-        sema->getDiagnostics().Report(location, clang::diag::err_fe_backend_plugin) << message;
+    if (sema != nullptr) lito::plugin::report_error(sema->getDiagnostics(), location, message);
 }
 
 auto annotation(const clang::Decl& declaration, llvm::StringRef name, clang::Sema* sema = nullptr)

@@ -1,7 +1,7 @@
 module safety;
 
 import std;
-import safety.ffi.clang;
+import lito.plugin;
 import :borrow;
 import :effects;
 import :object_lifetime;
@@ -196,9 +196,9 @@ auto potentially_overlapping(const Place& place) -> bool {
 
 auto object_type_key(clang::ASTContext& context, clang::QualType type) -> std::string {
     if (type.isNull() || type->isDependentType()) return {};
-    type = context.getCanonicalType(type).getUnqualifiedType();
-    llvm::SmallString<128> usr;
-    if (clang::index::generateUSRForType(type, context, usr)) return {};
+    type     = context.getCanonicalType(type).getUnqualifiedType();
+    auto usr = lito::plugin::type_usr(type, context);
+    if (usr.empty()) return {};
     if (const auto* tag_type = type->getAs<clang::TagType>()) {
         const auto* module = tag_type->getDecl()->getOwningModuleForLinkage();
         if (module != nullptr && module->isNamedModule()) {

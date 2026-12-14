@@ -93,13 +93,18 @@ struct ClangSdkLayout {
     PathBuf llvm_config;
 };
 
+struct LlvmHeaders {
+    PathBuf prefix;
+    PathBuf llvm_config;
+    PathBuf include_directory;
+    String  identity;
+};
+
 struct ClangSdk {
-    PathBuf                       prefix;
+    LlvmHeaders                   headers;
     PathBuf                       cmake_search_path;
-    PathBuf                       include_directory;
     PathBuf                       clang_cpp;
     Option<PathBuf>               plugin_link_library;
-    PathBuf                       llvm_config;
     lito::config::StandardLibrary standard_library { lito::config::StandardLibrary::Libstdcxx };
     bool                          exceptions { false };
     bool                          rtti { false };
@@ -114,69 +119,89 @@ struct LlvmSdkCertification {
     String                        identity;
 };
 
-auto inspect_clang_sdk(const CompilerIdentity&           compiler,
-                       const TargetInfo&                 target,
-                       ref<rstd::path::Path>             prefix,
-                       const ClangSdkLayout&             layout,
-                       const ResolvedProcessEnvironment& environment) -> ToolchainResult<ClangSdk> {
+auto query_llvm_config(ref<rstd::path::Path>             executable,
+                       ref<str>                          option,
+                       ref<str>                          description,
+                       const ResolvedProcessEnvironment& environment) -> ToolchainResult<String> {
+    auto command = Vec<String>::make();
+    rstd_try(toolchain::command::push_path(command, executable));
+    toolchain::command::push_option(command, option);
+    return toolchain::command::tool_output(rstd::move(command), description, environment);
+}
+
+auto inspect_llvm_headers(const CompilerIdentity&           compiler,
+                          ref<rstd::path::Path>             prefix,
+                          ref<rstd::path::Path>             config_path,
+                          const ResolvedProcessEnvironment& environment)
+    -> ToolchainResult<LlvmHeaders> {
     auto canonical_prefix = rstd::fs::canonicalize(prefix);
     if (canonical_prefix.is_err()) {
         return Err(ToolchainError::Io("resolve Clang SDK prefix"_Str,
                                       PathBuf::from(prefix),
                                       rstd::move(canonical_prefix).unwrap_err()));
     }
-    auto cmake_search_path = canonical_prefix->join(layout.cmake.as_path());
-    auto clang_config =
-        cmake_search_path.join(PathBuf::from("clang/ClangConfig.cmake"_str).as_path());
-    auto clang_cpp   = canonical_prefix->join(layout.clang_cpp.as_path());
-    auto llvm_config = canonical_prefix->join(layout.llvm_config.as_path());
-    rstd_try(require_contained_sdk_file(
-        canonical_prefix->as_path(), clang_config.as_path(), "Clang CMake package"_str));
-    rstd_try(require_contained_sdk_file(
-        canonical_prefix->as_path(), clang_cpp.as_path(), "libclang-cpp"_str));
+    auto llvm_config = canonical_prefix->join(config_path);
     rstd_try(require_contained_sdk_file(
         canonical_prefix->as_path(), llvm_config.as_path(), "llvm-config"_str));
-
-    const auto query_llvm_config = [&](ref<str> option,
-                                       ref<str> description) -> ToolchainResult<String> {
-        auto command = Vec<String>::make();
-        command.push(String::make(llvm_config.as_path().to_str().unwrap()));
-        command.push(String::make(option));
-        auto output = run_command(command, environment);
-        if (output.is_err())
-            return Err(rstd::into<ToolchainError>(rstd::move(output).unwrap_err()));
-        if (output->exit_code != i32 {}) {
-            return Err(ToolchainError::Execution(description.into(),
-                                                 output->exit_code,
-                                                 rstd::move(output->standard_output),
-                                                 rstd::move(output->standard_error)));
-        }
-        return Ok(trim_ascii(rstd::move(output->standard_output)));
-    };
-
-    auto include_text =
-        rstd_try(query_llvm_config("--includedir"_str, "query Clang SDK include directory"_str));
+    auto include_text = rstd_try(query_llvm_config(llvm_config.as_path(),
+                                                   "--includedir"_str,
+                                                   "query LLVM SDK include directory"_str,
+                                                   environment));
     auto include_path = PathBuf::from(include_text.as_str());
     if (! include_path.as_path().is_absolute()) {
         include_path = canonical_prefix->join(include_path.as_path());
     }
     auto include_directory = rstd_try(require_contained_sdk_directory(
         canonical_prefix->as_path(), include_path.as_path(), "Clang SDK include directory"_str));
-    auto plugin_header     = include_directory.join(
+    auto config_header =
+        include_directory.join(PathBuf::from("llvm/Config/llvm-config.h"_str).as_path());
+    rstd_try(require_contained_sdk_file(
+        canonical_prefix->as_path(), config_header.as_path(), "LLVM configuration header"_str));
+    auto identity = rstd::format("llvm-headers-v1\ncompiler={}\ninclude={}",
+                                 compiler.build_identity.as_str(),
+                                 include_directory.as_path());
+    return Ok(LlvmHeaders {
+        .prefix            = rstd::move(canonical_prefix).unwrap(),
+        .llvm_config       = rstd::move(llvm_config),
+        .include_directory = rstd::move(include_directory),
+        .identity          = rstd::move(identity),
+    });
+}
+
+auto inspect_clang_sdk(const CompilerIdentity&           compiler,
+                       const TargetInfo&                 target,
+                       ref<rstd::path::Path>             prefix,
+                       const ClangSdkLayout&             layout,
+                       const ResolvedProcessEnvironment& environment) -> ToolchainResult<ClangSdk> {
+    auto headers =
+        rstd_try(inspect_llvm_headers(compiler, prefix, layout.llvm_config.as_path(), environment));
+    const auto& canonical_prefix  = headers.prefix;
+    auto        cmake_search_path = canonical_prefix.join(layout.cmake.as_path());
+    auto        clang_config =
+        cmake_search_path.join(PathBuf::from("clang/ClangConfig.cmake"_str).as_path());
+    auto clang_cpp = canonical_prefix.join(layout.clang_cpp.as_path());
+    rstd_try(require_contained_sdk_file(
+        canonical_prefix.as_path(), clang_config.as_path(), "Clang CMake package"_str));
+    rstd_try(require_contained_sdk_file(
+        canonical_prefix.as_path(), clang_cpp.as_path(), "libclang-cpp"_str));
+    auto plugin_header = headers.include_directory.join(
         PathBuf::from("clang/Frontend/FrontendPluginRegistry.h"_str).as_path());
     rstd_try(require_contained_sdk_file(
-        canonical_prefix->as_path(), plugin_header.as_path(), "Clang frontend plugin header"_str));
+        canonical_prefix.as_path(), plugin_header.as_path(), "Clang frontend plugin header"_str));
 
     auto plugin_link_library = Option<PathBuf> {};
     if (target.family == TargetFamily::Windows) {
         auto import_library =
-            canonical_prefix->join(PathBuf::from("lib/clang-cpp.lib"_str).as_path());
+            canonical_prefix.join(PathBuf::from("lib/clang-cpp.lib"_str).as_path());
         rstd_try(require_contained_sdk_file(
-            canonical_prefix->as_path(), import_library.as_path(), "Clang C++ import library"_str));
+            canonical_prefix.as_path(), import_library.as_path(), "Clang C++ import library"_str));
         plugin_link_library = Some(rstd::move(import_library));
     }
 
-    auto cxxflags = rstd_try(query_llvm_config("--cxxflags"_str, "query Clang SDK C++ flags"_str));
+    auto cxxflags         = rstd_try(query_llvm_config(headers.llvm_config.as_path(),
+                                                       "--cxxflags"_str,
+                                                       "query Clang SDK C++ flags"_str,
+                                                       environment));
     auto standard_library = rstd_try(
         resolve_standard_library_selection(lito::config::StandardLibrarySelection::Auto, target));
     if (! target.is_msvc()) {
@@ -199,7 +224,7 @@ auto inspect_clang_sdk(const CompilerIdentity&           compiler,
     auto identity = rstd::format("clang-sdk-v2\ncompiler={}\ninclude={}\nlibrary={}\nsize={}\n"
                                  "plugin-link={}\ncxxflags={}",
                                  compiler.build_identity.as_str(),
-                                 include_directory.as_path(),
+                                 headers.include_directory.as_path(),
                                  clang_cpp.as_path(),
                                  library_metadata->len(),
                                  plugin_link_library.is_some()
@@ -207,12 +232,10 @@ auto inspect_clang_sdk(const CompilerIdentity&           compiler,
                                      : "<host-symbols>"_str,
                                  cxxflags.as_str());
     return Ok(ClangSdk {
-        .prefix              = rstd::move(canonical_prefix).unwrap(),
+        .headers             = rstd::move(headers),
         .cmake_search_path   = rstd::move(cmake_search_path),
-        .include_directory   = rstd::move(include_directory),
         .clang_cpp           = rstd::move(clang_cpp),
         .plugin_link_library = rstd::move(plugin_link_library),
-        .llvm_config         = rstd::move(llvm_config),
         .standard_library    = standard_library,
         .exceptions          = exceptions,
         .rtti                = rtti,
@@ -220,12 +243,11 @@ auto inspect_clang_sdk(const CompilerIdentity&           compiler,
     });
 }
 
-auto attach_clang_plugin_sdk(cpp::CompileContext& context,
-                             const ClangSdk&      sdk,
-                             bool                 include_directory) -> ToolchainResult<empty> {
+auto attach_llvm_headers(cpp::CompileContext& context,
+                         const LlvmHeaders&   sdk,
+                         bool                 include_directory) -> ToolchainResult<empty> {
     if (! context.language.is_Cpp()) {
-        return Err(
-            ToolchainError::Message("Clang compiler plugins require a C++ compile context"_Str));
+        return Err(ToolchainError::Message("LLVM headers require a C++ compile context"_Str));
     }
     if (include_directory) {
         auto& includes = context.language.as_Cpp().options.preprocessor.include_directories;
@@ -255,19 +277,19 @@ auto attach_clang_plugin_sdk(cpp::CompileContext& context,
     return Ok(empty {});
 }
 
-auto clang_plugin_sdk_header_root(const ClangSdk& sdk, const lito::package::PackageTargetId& target)
+auto llvm_header_root(const LlvmHeaders& sdk, const lito::package::PackageTargetId& target)
     -> cpp::ResolvedHeaderRoot {
     return cpp::ResolvedHeaderRoot {
         .root       = sdk.include_directory.clone(),
         .owner      = cpp::HeaderOwner::Toolchain(sdk.identity.clone()),
         .access     = cpp::HeaderAccess::TargetPrivate(target.clone()),
         .kind       = cpp::HeaderIncludeKind::System,
-        .provenance = "Clang compiler plugin SDK"_Str,
+        .provenance = "LLVM SDK"_Str,
     };
 }
 
-auto resolve_clang_sdk(const CompilerIdentity&           compiler,
-                       const ResolvedProcessEnvironment& environment) -> ToolchainResult<ClangSdk> {
+auto compiler_sdk_prefix(const CompilerIdentity& compiler)
+    -> ToolchainResult<ref<rstd::path::Path>> {
     auto binary_directory = compiler.path.as_path().parent();
     if (binary_directory.is_none()) {
         return Err(ToolchainError::Message(rstd::format(
@@ -278,20 +300,38 @@ auto resolve_clang_sdk(const CompilerIdentity&           compiler,
         return Err(ToolchainError::Message(
             rstd::format("Clang executable '{}' has no SDK prefix", compiler.path.as_path())));
     }
+    return Ok(*prefix);
+}
+
+auto llvm_config_path(const TargetInfo& target) -> PathBuf {
+    return PathBuf::from(target.family == TargetFamily::Windows ? "bin/llvm-config.exe"_str
+                                                                : "bin/llvm-config"_str);
+}
+
+auto resolve_llvm_headers(const CompilerIdentity&           compiler,
+                          const ResolvedProcessEnvironment& environment)
+    -> ToolchainResult<LlvmHeaders> {
+    auto prefix = rstd_try(compiler_sdk_prefix(compiler));
+    auto target = parse_target_info(compiler.target.as_str());
+    if (target.is_err()) return Err(ToolchainError::Platform(rstd::move(target).unwrap_err()));
+    return inspect_llvm_headers(compiler, prefix, llvm_config_path(*target).as_path(), environment);
+}
+
+auto resolve_clang_sdk(const CompilerIdentity&           compiler,
+                       const ResolvedProcessEnvironment& environment) -> ToolchainResult<ClangSdk> {
+    auto prefix = rstd_try(compiler_sdk_prefix(compiler));
     auto target = parse_target_info(compiler.target.as_str());
     if (target.is_err()) return Err(ToolchainError::Platform(rstd::move(target).unwrap_err()));
     auto clang_cpp_filename = lito::system::plugin_filename("clang-cpp"_str, *target);
     auto library_directory =
         PathBuf::from(target->family == TargetFamily::Windows ? "bin"_str : "lib"_str);
     auto layout = ClangSdkLayout {
-        .cmake     = PathBuf::from("lib/cmake"_str),
-        .clang_cpp = library_directory.join(PathBuf::from(clang_cpp_filename.as_str()).as_path()),
-        .llvm_config =
-            PathBuf::from(target->family == TargetFamily::Windows ? "bin/llvm-config.exe"_str
-                                                                  : "bin/llvm-config"_str),
+        .cmake       = PathBuf::from("lib/cmake"_str),
+        .clang_cpp   = library_directory.join(PathBuf::from(clang_cpp_filename.as_str()).as_path()),
+        .llvm_config = llvm_config_path(*target),
     };
     if (target->family != TargetFamily::Windows) {
-        auto prefix_path = PathBuf::from(*prefix);
+        auto prefix_path = PathBuf::from(prefix);
         auto default_config =
             prefix_path.join(PathBuf::from("lib/cmake/clang/ClangConfig.cmake"_str).as_path());
         auto multilib_config =
@@ -305,13 +345,13 @@ auto resolve_clang_sdk(const CompilerIdentity&           compiler,
                                    .join(PathBuf::from(clang_cpp_filename.as_str()).as_path());
         }
     }
-    return inspect_clang_sdk(compiler, *target, *prefix, layout, environment);
+    return inspect_clang_sdk(compiler, *target, prefix, layout, environment);
 }
 
 auto clang_sdk_version(const ClangSdk& sdk, const ResolvedProcessEnvironment& environment)
     -> ToolchainResult<String> {
     auto command = Vec<String>::make();
-    rstd_try(toolchain::command::push_path(command, sdk.llvm_config.as_path()));
+    rstd_try(toolchain::command::push_path(command, sdk.headers.llvm_config.as_path()));
     toolchain::command::push_option(command, "--version"_str);
     return toolchain::command::tool_output(
         rstd::move(command), "llvm-config --version"_str, environment);

@@ -1,18 +1,7 @@
-module;
-
-#include <clang/AST/Attr.h>
-#include <clang/AST/DeclCXX.h>
-#include <clang/AST/Expr.h>
-#include <clang/AST/DeclTemplate.h>
-#include <clang/AST/TypeLoc.h>
-#include <clang/Frontend/CompilerInstance.h>
-#include <clang/Lex/Lexer.h>
-#include <llvm/Support/raw_ostream.h>
-#include <llvm/ADT/StringExtras.h>
-
 module pmacro;
 
 import std;
+import lito.plugin;
 
 #include "declarations.hpp"
 
@@ -91,22 +80,15 @@ auto SourceRegistry::file(Span span) const -> clang::FileID {
 
 auto SourceRegistry::file_span(clang::CharSourceRange range) const
     -> std::expected<Span, SourceError> {
-    if (range.isInvalid()) return std::unexpected(SourceError::Unavailable);
-    auto& manager = compiler_.getSourceManager();
-    auto  begin = range.getBegin(), end = range.getEnd();
-    if (! begin.isFileID() || ! end.isFileID() ||
-        manager.getFileID(begin) != manager.getFileID(end))
-        return std::unexpected(SourceError::NonContiguous);
-    if (range.isTokenRange())
-        end = clang::Lexer::getLocForEndOfToken(end, 0, manager, compiler_.getLangOpts());
-    if (end.isInvalid()) return std::unexpected(SourceError::Unavailable);
-    const auto begin_offset = manager.getFileOffset(begin), end_offset = manager.getFileOffset(end);
-    const auto file    = manager.getFileID(begin);
-    bool       invalid = false;
-    const auto buffer  = manager.getBufferData(file, &invalid);
-    if (invalid || buffer.size() > std::numeric_limits<std::uint32_t>::max() ||
-        begin_offset > end_offset || end_offset > buffer.size())
-        return std::unexpected(SourceError::Unavailable);
+    bool       non_contiguous = false;
+    const auto chars          = lito::plugin::file_char_range(compiler_, range, &non_contiguous);
+    if (chars.isInvalid())
+        return std::unexpected(non_contiguous ? SourceError::NonContiguous
+                                              : SourceError::Unavailable);
+    const auto& manager      = compiler_.getSourceManager();
+    const auto  file         = manager.getFileID(chars.getBegin());
+    const auto  begin_offset = manager.getFileOffset(chars.getBegin());
+    const auto  end_offset   = manager.getFileOffset(chars.getEnd());
     if (parent_) {
         if (file != manager.getMainFileID() || begin_offset < input_offset_ ||
             end_offset - input_offset_ > input_.end() - input_.begin())
@@ -431,74 +413,21 @@ auto DeclarationStore::helpers(const clang::Decl& declaration)
     return *prepared.helpers;
 }
 
-auto nameable_type(clang::QualType type) -> bool;
-
-auto nameable_argument(const clang::TemplateArgument& argument) -> bool {
-    if (argument.getKind() == clang::TemplateArgument::Type)
-        return nameable_type(argument.getAsType());
-    if (argument.getKind() == clang::TemplateArgument::Pack)
-        for (const auto& item : argument.pack_elements())
-            if (! nameable_argument(item)) return false;
-    return true;
-}
-
-auto nameable_type(clang::QualType type) -> bool {
-    const auto* value = type.getTypePtr();
-    if (const auto* pointer = llvm::dyn_cast<clang::PointerType>(value))
-        return nameable_type(pointer->getPointeeType());
-    if (const auto* reference = llvm::dyn_cast<clang::ReferenceType>(value))
-        return nameable_type(reference->getPointeeType());
-    if (const auto* array = llvm::dyn_cast<clang::ArrayType>(value))
-        return nameable_type(array->getElementType());
-    if (const auto* paren = llvm::dyn_cast<clang::ParenType>(value))
-        return nameable_type(paren->getInnerType());
-    if (const auto* function = llvm::dyn_cast<clang::FunctionProtoType>(value)) {
-        if (! nameable_type(function->getReturnType())) return false;
-        for (auto parameter : function->param_types())
-            if (! nameable_type(parameter)) return false;
-    }
-    if (const auto* specialization = llvm::dyn_cast<clang::TemplateSpecializationType>(value))
-        for (const auto& argument : specialization->template_arguments())
-            if (! nameable_argument(argument)) return false;
-    if (const auto* tag = llvm::dyn_cast<clang::TagType>(value)) {
-        if (! tag->getDecl()->getIdentifier()) return false;
-        for (const clang::DeclContext* context = tag->getDecl()->getDeclContext(); context;
-             context                           = context->getParent())
-            if (const auto* record = llvm::dyn_cast<clang::RecordDecl>(context))
-                if (! record->getIdentifier()) return false;
-        if (const auto* specialization =
-                llvm::dyn_cast<clang::ClassTemplateSpecializationDecl>(tag->getDecl()))
-            for (const auto& argument : specialization->getTemplateArgs().asArray())
-                if (! nameable_argument(argument)) return false;
-    }
-    return true;
-}
-
 auto DeclarationStore::type(clang::QualType value, SourceInfo source) const -> TypeInfo {
     TypeInfo result;
     result.source = std::move(source);
     if (value.isNull()) return result;
-    auto policy                   = compiler_.getASTContext().getPrintingPolicy();
-    policy.SuppressTagKeyword     = true;
-    policy.SuppressUnwrittenScope = true;
-    result.display                = value.getAsString(policy);
-    result.dependent              = value->isDependentType();
-    if (value->isUndeducedType()) {
+    result.display   = lito::plugin::type_name(value, *context_);
+    result.dependent = value->isDependentType();
+    auto id          = lito::plugin::type_id(value, *context_);
+    if (! id.empty())
+        result.type_id = CodeFragment { std::move(id), CodeOrigin::Rendered, result.source };
+    else if (value->isUndeducedType())
         result.type_id = std::unexpected(RepresentationError::UndeducedType);
-        return result;
-    }
-    if (result.dependent) {
+    else if (result.dependent)
         result.type_id = std::unexpected(RepresentationError::RequiresTemplateContext);
-        return result;
-    }
-    if (! nameable_type(value)) {
+    else
         result.type_id = std::unexpected(RepresentationError::Unnameable);
-        return result;
-    }
-    policy.SuppressScope      = false;
-    policy.FullyQualifiedName = true;
-    result.type_id =
-        CodeFragment { value.getAsString(policy), CodeOrigin::Rendered, result.source };
     return result;
 }
 
@@ -589,16 +518,14 @@ auto DeclarationStore::function(const clang::FunctionDecl& declaration, Function
 
 auto lexical_context(const clang::Decl& declaration) -> LexicalContext {
     LexicalContext result;
-    const auto*    lexical = declaration.getLexicalDeclContext();
     if (declaration.isInExportDeclContext()) {
-        const auto* export_decl  = llvm::dyn_cast<clang::ExportDecl>(lexical);
+        const auto* export_decl =
+            llvm::dyn_cast<clang::ExportDecl>(declaration.getLexicalDeclContext());
         result.after_item_export = export_decl && ! export_decl->hasBraces()
                                        ? AfterItemExport::Required
                                        : AfterItemExport::Inherited;
     }
-    while (lexical &&
-           (llvm::isa<clang::ExportDecl>(lexical) || llvm::isa<clang::LinkageSpecDecl>(lexical)))
-        lexical = lexical->getLexicalParent();
+    const auto* lexical = lito::plugin::lexical_context(declaration);
     if (lexical && lexical->isFileContext())
         result.scope = DeclarationScope::Namespace;
     else if (lexical && lexical->isRecord())
@@ -640,9 +567,8 @@ auto DeclarationStore::build(const clang::Decl& declaration, FunctionForm form)
         if (const auto* cxx = llvm::dyn_cast<clang::CXXRecordDecl>(record)) {
             info.has_bases = cxx->getNumBases() != 0;
             for (const auto* child : cxx->decls()) {
-                const auto* method = llvm::dyn_cast<clang::CXXMethodDecl>(child);
-                if (const auto* wrapper = llvm::dyn_cast<clang::FunctionTemplateDecl>(child))
-                    method = llvm::dyn_cast<clang::CXXMethodDecl>(wrapper->getTemplatedDecl());
+                const auto* method =
+                    llvm::dyn_cast_or_null<clang::CXXMethodDecl>(child->getAsFunction());
                 if (! method) continue;
                 MethodInfo value;
                 value.name             = method->getNameAsString();

@@ -164,7 +164,9 @@ auto build_compiler_plugins(const cpp::BuildConfiguration&     configuration,
             libraries[target]->as_path(), "read compiler plugin support archive"_str));
         auto content_identity = rstd_try(
             plugin_file_digest(output.as_path(), "read compiler plugin shared object"_str));
-        auto identity_source = "lito-compiler-plugin-v3\n"_Str;
+        auto identity_source = "lito-compiler-plugin-v4\n"_Str;
+        identity_source.push_str(sdk.identity.as_str());
+        identity_source.push_ascii('\n');
         identity_source.push_str(lito::package::package_target_id_text(spec.id).as_str());
         identity_source.push_ascii('\n');
         identity_source.push_str(archive_identity.as_str());
@@ -192,31 +194,41 @@ auto build_compiler_plugins(const cpp::BuildConfiguration&     configuration,
     return Ok(rstd::move(result));
 }
 
-struct PreparedCompilerPluginSdk {
-    ClangSdk                     sdk;
+struct PreparedLlvmSdk {
+    Option<ClangSdk>             plugin;
     Vec<cpp::ResolvedHeaderRoot> header_roots;
 };
 
-auto prepare_compiler_plugin_sdk(const cpp::PackageMetadata&       package,
-                                 cpp::ResolvedNativeTargetPlan&    plan,
-                                 const ClangToolchain&             toolchain,
-                                 const ResolvedProcessEnvironment& environment)
-    -> BuildResult<Option<PreparedCompilerPluginSdk>> {
+auto prepare_llvm_sdk(const cpp::PackageMetadata&       package,
+                      cpp::ResolvedNativeTargetPlan&    plan,
+                      const ClangToolchain&             toolchain,
+                      const ResolvedProcessEnvironment& environment)
+    -> BuildResult<PreparedLlvmSdk> {
+    auto prepared = PreparedLlvmSdk {};
     auto required = false;
+    auto plugin   = false;
     for (auto target : plan.target_order) {
-        if (package.targets[target].artifact_kind == cpp::ArtifactKind::CompilerPlugin) {
-            required = true;
-            break;
-        }
+        if (package.targets[target].llvm_dev) required = true;
+        if (package.targets[target].artifact_kind == cpp::ArtifactKind::CompilerPlugin)
+            plugin = true;
     }
-    if (! required) return Ok(Option<PreparedCompilerPluginSdk> {});
+    if (! required) return Ok(rstd::move(prepared));
 
-    auto resolved = resolve_clang_sdk(toolchain.compiler_identity(), environment);
-    if (resolved.is_err()) return Err(rstd::into<BuildError>(rstd::move(resolved).unwrap_err()));
-    auto sdk          = rstd::move(resolved).unwrap();
-    auto header_roots = Vec<cpp::ResolvedHeaderRoot>::make();
+    auto standalone = LlvmHeaders {};
+    if (plugin) {
+        auto resolved = resolve_clang_sdk(toolchain.compiler_identity(), environment);
+        if (resolved.is_err())
+            return Err(rstd::into<BuildError>(rstd::move(resolved).unwrap_err()));
+        prepared.plugin = Some(rstd::move(resolved).unwrap());
+    } else {
+        auto resolved = resolve_llvm_headers(toolchain.compiler_identity(), environment);
+        if (resolved.is_err())
+            return Err(rstd::into<BuildError>(rstd::move(resolved).unwrap_err()));
+        standalone = rstd::move(resolved).unwrap();
+    }
+    const auto& headers = prepared.plugin.is_some() ? prepared.plugin->headers : standalone;
     for (auto target : plan.target_order) {
-        if (package.targets[target].artifact_kind != cpp::ArtifactKind::CompilerPlugin) continue;
+        if (! package.targets[target].llvm_dev) continue;
         auto defaults = toolchain.header_roots(plan.contexts[target],
                                                package.targets[target].source_root.as_path());
         if (defaults.is_err()) {
@@ -224,23 +236,20 @@ auto prepare_compiler_plugin_sdk(const cpp::PackageMetadata&       package,
         }
         auto is_default = false;
         for (const auto& root : *defaults) {
-            if (root.root.as_path() == sdk.include_directory.as_path()) {
+            if (root.root.as_path() == headers.include_directory.as_path()) {
                 is_default = true;
                 break;
             }
         }
-        auto attached = attach_clang_plugin_sdk(plan.contexts[target], sdk, ! is_default);
+        auto attached = attach_llvm_headers(plan.contexts[target], headers, ! is_default);
         if (attached.is_err()) {
             return Err(rstd::into<BuildError>(rstd::move(attached).unwrap_err()));
         }
         if (! is_default) {
-            header_roots.push(clang_plugin_sdk_header_root(sdk, package.targets[target].id));
+            prepared.header_roots.push(llvm_header_root(headers, package.targets[target].id));
         }
     }
-    return Ok(Some(PreparedCompilerPluginSdk {
-        .sdk          = rstd::move(sdk),
-        .header_roots = rstd::move(header_roots),
-    }));
+    return Ok(rstd::move(prepared));
 }
 
 auto compiler_plugin_for_package(const Vec<BuiltCompilerPlugin>& products, ref<str> package)

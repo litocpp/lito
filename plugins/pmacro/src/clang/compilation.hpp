@@ -187,14 +187,10 @@ public:
         if (declaration) {
             if (! deferred.empty() && ! insert_namespace_end(*declaration, std::move(deferred)))
                 return;
-            insert_after(semicolon, std::move(after));
+            insert_after(semicolon, after);
         } else if (! after.empty()) {
-            // The null statement already consumed ';'. Replay the current token after the output.
-            auto& p = parser();
-            after.push_back(p.getCurToken());
-            enter(std::move(after));
-            clang::ParenBraceBracketBalancer delimiters(p);
-            p.ConsumeAnyToken();
+            if (! lito::plugin::insert_before_current(compiler_.getPreprocessor(), after))
+                fail(semicolon, "missing parser for pmacro invocation");
         }
     }
 
@@ -205,12 +201,9 @@ public:
         }
         if (options_.provider.empty()) return ! compiler_.getDiagnostics().hasErrorOccurred();
         auto text = definitions_.registrations();
-        if (! text.empty()) {
-            auto tokens = lex(text);
-            tokens.push_back(parser().getCurToken());
-            enter(std::move(tokens));
-            parser().ConsumeAnyToken();
-        }
+        if (! text.empty() &&
+            ! lito::plugin::insert_before_current(compiler_.getPreprocessor(), lex(text)))
+            fail({}, "missing parser for pmacro registration");
         return ! compiler_.getDiagnostics().hasErrorOccurred();
     }
 
@@ -259,7 +252,7 @@ public:
                     insert_before(input.namespace_end, lex(*text));
             }
         }
-        insert_after(input.end, std::move(after));
+        insert_after(input.end, after);
     }
 
     auto HandleTranslationUnit(clang::ASTContext&) -> void override {
@@ -363,10 +356,6 @@ private:
         declaration.dropAttrs();
         for (auto* attribute : retained) declaration.addAttr(attribute);
     }
-    auto parser() -> clang::Parser& {
-        // Normal ParseAST registers its Parser as the completion handler for its lifetime.
-        return *static_cast<clang::Parser*>(compiler_.getPreprocessor().getCodeCompletionHandler());
-    }
     auto fail(clang::SourceLocation location, llvm::StringRef message) -> void {
         report(compiler_.getDiagnostics(), location, clang::DiagnosticsEngine::Error, message);
     }
@@ -379,39 +368,13 @@ private:
     static auto append(std::vector<clang::Token>& into, std::vector<clang::Token> tokens) -> void {
         into.insert(into.end(), tokens.begin(), tokens.end());
     }
-    auto enter(std::vector<clang::Token> tokens) -> void {
-        if (tokens.empty()) return;
-        auto owned = std::make_unique<clang::Token[]>(tokens.size());
-        std::copy(tokens.begin(), tokens.end(), owned.get());
-        compiler_.getPreprocessor().EnterTokenStream(std::move(owned), tokens.size(), true, true);
-    }
     auto raw(clang::SourceLocation begin) -> llvm::ArrayRef<clang::Token> {
         begin                  = state_.sources().output_location(begin);
         auto& manager          = compiler_.getSourceManager();
         auto  file             = manager.getFileID(begin);
         auto [entry, inserted] = files_.try_emplace(file.getHashValue());
         auto& tokens           = entry->second;
-        if (inserted) {
-            auto         buffer = manager.getBufferOrFake(file);
-            auto         first  = manager.getLocForStartOfFile(file);
-            clang::Lexer lexer(first,
-                               compiler_.getLangOpts(),
-                               buffer.getBufferStart(),
-                               buffer.getBufferStart(),
-                               buffer.getBufferEnd());
-            bool         directive = false;
-            for (;;) {
-                clang::Token token;
-                lexer.LexFromRawLexer(token);
-                if (token.is(clang::tok::eof)) break;
-                if (token.isAtStartOfLine()) directive = token.is(clang::tok::hash);
-                if (directive) continue;
-                if (token.is(clang::tok::comment)) continue;
-                if (token.is(clang::tok::raw_identifier))
-                    compiler_.getPreprocessor().LookUpIdentifierInfo(token);
-                tokens.push_back(token);
-            }
-        }
+        if (inserted) tokens = lito::plugin::lex_file(compiler_.getPreprocessor(), file);
         auto first =
             std::lower_bound(tokens.begin(),
                              tokens.end(),
@@ -467,9 +430,13 @@ private:
         return {};
     }
     auto capture(clang::Decl& declaration) -> std::optional<PreparedInput> {
-        auto& p = parser();
+        const auto* parser_token = lito::plugin::current_token(compiler_.getPreprocessor());
+        if (! parser_token) {
+            fail(declaration.getLocation(), "missing parser for pmacro declaration");
+            return {};
+        }
         if (llvm::isa<clang::FunctionDecl>(declaration) &&
-            ! p.getCurToken().isOneOf(clang::tok::semi, clang::tok::l_brace)) {
+            ! parser_token->isOneOf(clang::tok::semi, clang::tok::l_brace)) {
             fail(declaration.getLocation(),
                  "function macro requires an unconsumed declaration or body");
             return {};
@@ -492,8 +459,7 @@ private:
         input.namespace_end = namespace_end(declaration.getLexicalDeclContext());
         auto tokens         = raw(begin);
         auto current        = std::find_if(tokens.begin(), tokens.end(), [&](const auto& t) {
-            return t.getLocation() ==
-                   state_.sources().output_location(p.getCurToken().getLocation());
+            return t.getLocation() == state_.sources().output_location(parser_token->getLocation());
         });
         if (current == tokens.end()) {
             fail(declaration.getLocation(), "macro input is not at a declaration boundary");
@@ -576,7 +542,7 @@ private:
             pp.Lex(token);
             if (token.is(clang::tok::eof)) {
                 replay.push_back(token);
-                enter(std::move(replay));
+                lito::plugin::enter_tokens(pp, replay);
                 fail(declaration.getLocation(), "macro output has no active namespace target");
                 return false;
             }
@@ -584,7 +550,7 @@ private:
                 if (depth == 0) {
                     append(replay, std::move(output));
                     replay.push_back(token);
-                    enter(std::move(replay));
+                    lito::plugin::enter_tokens(pp, replay);
                     return true;
                 }
                 --depth;
@@ -595,56 +561,24 @@ private:
         }
     }
 
-    auto insert_before(clang::SourceLocation anchor, std::vector<clang::Token> output) -> void {
+    auto insert_before(clang::SourceLocation anchor, llvm::ArrayRef<clang::Token> output) -> void {
         if (output.empty()) return;
         if (anchor.isInvalid()) {
             fail({}, "macro output has no namespace target");
             return;
         }
-        std::vector<clang::Token> replay;
-        auto&                     pp = compiler_.getPreprocessor();
-        for (;;) {
-            clang::Token token;
-            pp.Lex(token);
-            if (token.is(clang::tok::eof)) {
-                fail(anchor, "macro output target is no longer in the parser input");
-                replay.push_back(token);
-                break;
-            }
-            if (state_.sources().output_location(token.getLocation()) ==
-                state_.sources().output_location(anchor)) {
-                append(replay, std::move(output));
-                replay.push_back(token);
-                break;
-            }
-            replay.push_back(token);
-        }
-        enter(std::move(replay));
+        if (! lito::plugin::insert_before(
+                compiler_.getPreprocessor(), anchor, output, [&](clang::SourceLocation loc) {
+                    return state_.sources().output_location(loc);
+                }))
+            fail(anchor, "macro output target is no longer in the parser input");
     }
-    auto insert_after(clang::SourceLocation anchor, std::vector<clang::Token> output) -> void {
-        if (output.empty()) return;
-        if (state_.sources().output_location(parser().getCurToken().getLocation()) ==
-            state_.sources().output_location(anchor)) {
-            enter(std::move(output));
-            return;
-        }
-        std::vector<clang::Token> replay;
-        auto&                     pp = compiler_.getPreprocessor();
-        for (;;) {
-            clang::Token token;
-            pp.Lex(token);
-            replay.push_back(token);
-            if (state_.sources().output_location(token.getLocation()) ==
-                state_.sources().output_location(anchor)) {
-                append(replay, std::move(output));
-                break;
-            }
-            if (token.is(clang::tok::eof)) {
-                fail(anchor, "macro declaration end is no longer in the parser input");
-                break;
-            }
-        }
-        enter(std::move(replay));
+    auto insert_after(clang::SourceLocation anchor, llvm::ArrayRef<clang::Token> output) -> void {
+        if (! lito::plugin::insert_after(
+                compiler_.getPreprocessor(), anchor, output, [&](clang::SourceLocation loc) {
+                    return state_.sources().output_location(loc);
+                }))
+            fail(anchor, "macro declaration end is no longer in the parser input");
     }
     auto controls(const PreparedInput& input) -> std::vector<MacroControl> {
         auto        result       = std::vector<MacroControl> {};
@@ -671,9 +605,6 @@ private:
                 (kind != "attr" && kind != "derive") || ! tokens[i + 3].is(clang::tok::l_paren) ||
                 ! tokens[i + 4].is(clang::tok::string_literal))
                 continue;
-            clang::StringLiteralParser literal(llvm::ArrayRef<clang::Token>(&tokens[i + 4], 1),
-                                               compiler_.getPreprocessor());
-            if (literal.hadError) continue;
             unsigned depth = 1;
             auto     end   = i + 4;
             for (++end; end < limit; ++end) {
@@ -693,13 +624,12 @@ private:
             const bool derive = kind == "derive";
             for (auto at = i + 4; at < end; at += 2) {
                 if (! tokens[at].is(clang::tok::string_literal)) break;
-                clang::StringLiteralParser identity(llvm::ArrayRef<clang::Token>(&tokens[at], 1),
-                                                    compiler_.getPreprocessor());
-                if (identity.hadError) break;
+                auto identity =
+                    lito::plugin::string_literal(compiler_.getPreprocessor(), tokens[at]);
+                if (! identity) break;
                 auto* attribute = clang::AnnotateAttr::Create(
                     compiler_.getASTContext(),
-                    (derive ? derive_annotation : attr_annotation).str() +
-                        identity.GetString().str(),
+                    (derive ? derive_annotation : attr_annotation).str() + *identity,
                     nullptr,
                     0,
                     clang::SourceRange(tokens[i].getLocation(), tokens[end].getLocation()));
@@ -974,7 +904,7 @@ private:
                 return;
             }
             append(output, std::move(after));
-            insert_after(original_end, std::move(output));
+            insert_after(original_end, output);
         } else {
             if (! head || *head >= output.size() ||
                 ! std::equal(original.begin(),
@@ -987,8 +917,13 @@ private:
                 fail(attribute.getLocation(), "macro output must retain the same declaration head");
                 return;
             }
-            auto& pp = compiler_.getPreprocessor();
-            if (state_.sources().output_location(parser().getCurToken().getLocation()) !=
+            auto&       pp      = compiler_.getPreprocessor();
+            const auto* current = lito::plugin::current_token(pp);
+            if (! current) {
+                fail(attribute.getLocation(), "missing parser for macro replacement");
+                return;
+            }
+            if (state_.sources().output_location(current->getLocation()) !=
                 state_.sources().output_location(original_end))
                 for (;;) {
                     clang::Token token;
@@ -1009,7 +944,7 @@ private:
             }
             output.erase(output.begin(), output.begin() + *head - retained + 1);
             append(output, std::move(after));
-            enter(std::move(output));
+            lito::plugin::enter_tokens(pp, output);
         }
         for (const auto& [location, stream] : appended) {
             if (location != OutputLocation::NamespaceEnd) continue;
@@ -1023,7 +958,7 @@ private:
     DefinitionRegistry                                                     definitions_;
     clang::Sema*                                                           sema_ {};
     std::unordered_map<clang::Decl*, PreparedInput>                        prepared_;
-    std::unordered_map<unsigned, std::vector<clang::Token>>                files_;
+    std::unordered_map<unsigned, llvm::SmallVector<clang::Token>>          files_;
     std::unordered_map<const clang::NamespaceDecl*, clang::SourceLocation> namespace_ends_;
     std::unordered_set<const clang::Decl*>                                 completed_;
     std::unordered_set<const clang::Decl*>                                 derivations_;

@@ -95,7 +95,7 @@ class LibraryOutput {
 class PackageTargetManifest {
     RSTD_ENUM(PackageTargetManifest,
               (Library,
-               (String name; LibraryOutput output; TargetSourceManifest source;
+               (String name; LibraryOutput output; TargetSourceManifest source; bool llvm_dev;
                 Vec<String>                                             linker_options;)),
               (Plugin,
                (String name; TargetSourceManifest source; bool attribute_only;

@@ -7,6 +7,7 @@ import rstd;
 import rstd.json;
 import licrypto;
 import lito.pack;
+import lito.core;
 import lito.system;
 import lito.toolchain;
 import lito.toolchain.common;
@@ -51,11 +52,33 @@ auto safety_cache_lock(ref<rstd::path::Path> root) -> BuildResult<rstd::fs::File
         path.as_path());
 }
 
-auto materialize_safety_source(const lito::registry::EmbeddedPackageInput&              input,
-                               const lito::registry::VerifiedRegistryPackageDescriptor& recipe,
-                               ref<rstd::path::Path> root) -> BuildResult<PathBuf> {
-    auto archive = safety_cache_path(root, "source.tar.zst"_str);
-    rstd_try(safety_io(rstd::fs::write_atomic(archive.as_path(), input.archive),
+struct SafetySource {
+    lito::registry::EmbeddedPackageInput              input;
+    lito::registry::VerifiedRegistryPackageDescriptor recipe;
+};
+
+auto safety_source(const lito::registry::EmbeddedPackageProvider& provider, ref<str> name)
+    -> BuildResult<SafetySource> {
+    auto input = provider.resolve != nullptr ? provider.resolve(provider.context, name)
+                                             : Option<lito::registry::EmbeddedPackageInput> {};
+    if (input.is_none())
+        return Err(BuildError::Message(
+            rstd::format("build.safety requires the embedded '{}' sources", name)));
+    auto recipe = lito::registry::parse_verified_publish_candidate(input->descriptor);
+    if (recipe.is_err())
+        return Err(BuildError::Message(rstd::format(
+            "invalid embedded '{}' descriptor: {}", name, recipe.unwrap_err().message.as_str())));
+    if (recipe->package.name.as_str() != name)
+        return Err(BuildError::Message(rstd::format("unexpected package for embedded '{}'", name)));
+    return Ok(SafetySource { .input = *input, .recipe = rstd::move(recipe).unwrap() });
+}
+
+auto materialize_safety_source(const SafetySource& package, ref<rstd::path::Path> root)
+    -> BuildResult<PathBuf> {
+    const auto& recipe  = package.recipe;
+    auto        name    = recipe.package.name.as_str();
+    auto        archive = safety_cache_path(root, rstd::format("{}.tar.zst", name).as_str());
+    rstd_try(safety_io(rstd::fs::write_atomic(archive.as_path(), package.input.archive),
                        "write embedded safety sources"_str,
                        archive.as_path()));
     auto blob = lito::registry::verify_registry_blob_file(
@@ -64,7 +87,7 @@ auto materialize_safety_source(const lito::registry::EmbeddedPackageInput&      
         return Err(BuildError::Message(rstd::format("cannot verify embedded safety sources: {}",
                                                     blob.unwrap_err().message.as_str())));
     }
-    auto source    = safety_cache_path(root, "source"_str);
+    auto source    = safety_cache_path(root, name);
     auto inspected = lito::registry::PackageArchiveInspector::inspect_at_root(
         *blob, recipe.package, recipe.version, source.as_path());
     if (inspected.is_err()) {
@@ -149,17 +172,8 @@ auto resolve_safety_plugin(const Option<lito::config::LitoBootstrapConfig>& regi
     const auto& environment = tool_resolver.environment();
     auto        provider    = registries.is_some() ? registries->embedded_packages()
                                                    : lito::registry::EmbeddedPackageProvider {};
-    auto input = provider.resolve != nullptr ? provider.resolve(provider.context, "safety"_str)
-                                             : Option<lito::registry::EmbeddedPackageInput> {};
-    if (input.is_none()) {
-        return Err(
-            BuildError::Message("build.safety requires the embedded safety plugin sources"_Str));
-    }
-    auto recipe = lito::registry::parse_verified_publish_candidate(input->descriptor);
-    if (recipe.is_err()) {
-        return Err(BuildError::Message(rstd::format("invalid embedded safety plugin descriptor: {}",
-                                                    recipe.unwrap_err().message.as_str())));
-    }
+    auto        safety      = rstd_try(safety_source(provider, "safety"_str));
+    auto        plugin_sdk  = rstd_try(safety_source(provider, "lito-plugin-sdk"_str));
     const auto& host_target = toolchain.compiler_default_target_info();
     auto        host        = detect_host_info();
     if (host.is_err()) {
@@ -186,13 +200,13 @@ auto resolve_safety_plugin(const Option<lito::config::LitoBootstrapConfig>& regi
     if (matched.is_err()) {
         return Err(BuildError::Message(rstd::format("build.safety: {}", matched.unwrap_err())));
     }
-    auto source_digest = recipe->archive.checksum.text();
-    auto key_input     = rstd::format("lito-safety-build-v1\nsource={}\nhost={}\n{}",
-                                      source_digest.as_str(),
-                                      host_target.triple.as_str(),
-                                      sdk->identity.as_str());
-    auto key           = rstd_try(licrypto::sha256_hex(key_input.as_str()));
-    auto data          = LitoDataRoot::resolve();
+    auto key_input = rstd::format("lito-safety-build-v2\nsource={}\nplugin-sdk={}\nhost={}\n{}",
+                                  safety.recipe.archive.checksum.text(),
+                                  plugin_sdk.recipe.archive.checksum.text(),
+                                  host_target.triple.as_str(),
+                                  sdk->identity.as_str());
+    auto key       = rstd_try(licrypto::sha256_hex(key_input.as_str()));
+    auto data      = LitoDataRoot::resolve();
     if (data.is_err()) return Err(rstd::into<BuildError>(rstd::move(data).unwrap_err()));
     auto cache = safety_cache_path(data->root(), "tools/safety"_str);
     auto root  = safety_cache_path(cache.as_path(), key.as_str());
@@ -210,7 +224,12 @@ auto resolve_safety_plugin(const Option<lito::config::LitoBootstrapConfig>& regi
     if (cached.is_some()) return Ok(rstd::move(cached).unwrap());
 
     auto request           = BuildRequest {};
-    request.selection.root = rstd_try(materialize_safety_source(*input, *recipe, root.as_path()));
+    request.selection.root = rstd_try(materialize_safety_source(safety, root.as_path()));
+    request.sources.builtin_packages.push(lito::source::BuiltinPackageSourceEntry {
+        .id     = "lito-plugin-sdk"_Str,
+        .source = lito::source::BuiltinPackageSource::Path(
+            rstd_try(materialize_safety_source(plugin_sdk, root.as_path()))),
+    });
     request.selection.packages.push("safety"_Str);
     request.build_directory             = safety_cache_path(root.as_path(), "build"_str);
     request.lock.path                   = safety_cache_path(root.as_path(), "lito.lock"_str);

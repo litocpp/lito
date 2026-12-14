@@ -666,7 +666,7 @@ auto merge_host_build_selection(ResolvedPackageSelection& project,
             return value->as_str() == name;
         });
     };
-    const auto closure = [&](ref<str> root) {
+    const auto closure = [&](ref<str> root, bool libraries_only) {
         auto indices    = Vec<usize>::make();
         auto root_index = index_of(host.graph, root);
         if (root_index.is_none()) return indices;
@@ -674,6 +674,7 @@ auto merge_host_build_selection(ResolvedPackageSelection& project,
         for (usize cursor {}; cursor < indices.len(); ++cursor) {
             for (const auto& edge : host.active_graph.dependencies) {
                 if (edge.consumer.package != indices[cursor]) continue;
+                if (libraries_only && ! edge.uses_library) continue;
                 auto repeated = false;
                 for (auto existing : indices)
                     if (existing == edge.provider.package) repeated = true;
@@ -719,6 +720,7 @@ auto merge_host_build_selection(ResolvedPackageSelection& project,
                         continue;
                     if (edge.kind == other.kind && edge.type == other.type &&
                         edge.declaration == other.declaration &&
+                        edge.uses_library == other.uses_library &&
                         from.graph.packages[edge.provider.package].manifest.name ==
                             to.graph.packages[other.provider.package].manifest.name &&
                         from.graph.packages[edge.provider.package].source_identity ==
@@ -730,9 +732,12 @@ auto merge_host_build_selection(ResolvedPackageSelection& project,
         }
         return None();
     };
-    auto closures = Vec<Vec<usize>>::make();
+    auto closures         = Vec<Vec<usize>>::make();
+    auto library_closures = Vec<Vec<usize>>::make();
     for (const auto& root : host.selected_targets) {
-        auto dependencies = closure(root.package.as_str());
+        auto dependencies = closure(root.package.as_str(), false);
+        auto libraries    = extension_difference.is_some() ? closure(root.package.as_str(), true)
+                                                           : Vec<usize>::make();
         auto reason       = environment_difference.is_some() ? String::make(*environment_difference)
                                                              : String::make();
         for (auto index : dependencies) {
@@ -744,7 +749,7 @@ auto merge_host_build_selection(ResolvedPackageSelection& project,
         }
         if (reason.is_empty() && extension_difference.is_some() &&
             (root.kind == PackageTargetKind::Plugin || root.kind == PackageTargetKind::ProcMacro)) {
-            for (auto index : dependencies) {
+            for (auto index : libraries) {
                 const auto& package = host.graph.packages[index];
                 if (selected(project.selected_package_names, package.manifest.name.as_str()))
                     reason = rstd::format("{}: {}", package.manifest.name, *extension_difference);
@@ -752,6 +757,7 @@ auto merge_host_build_selection(ResolvedPackageSelection& project,
         }
         placements.push(HostBuildPlacement { root.clone(), reason.is_empty(), rstd::move(reason) });
         closures.push(rstd::move(dependencies));
+        library_closures.push(rstd::move(libraries));
     }
     if (extension_difference.is_some()) {
         for (usize extension {}; extension < placements.len(); ++extension) {
@@ -763,11 +769,11 @@ auto merge_host_build_selection(ResolvedPackageSelection& project,
                 if (! placements[ordinary].shared ||
                     placements[ordinary].target.kind != PackageTargetKind::Binary)
                     continue;
-                for (auto library : closures[extension]) {
+                for (auto library : library_closures[extension]) {
                     if (! lito::manifest::package_has_library_target(
                             host.graph.packages[library].manifest))
                         continue;
-                    for (auto other : closures[ordinary]) {
+                    for (auto other : library_closures[ordinary]) {
                         if (library != other) continue;
                         placement.shared = false;
                         placement.reason = rstd::format("{}: {}",

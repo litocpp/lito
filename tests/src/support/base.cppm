@@ -78,6 +78,15 @@ auto linker_identity() -> lito::LinkerIdentity {
     return lito::probe_linker(build.toolchain.ld.as_path(), environment).unwrap();
 }
 
+auto use_plugin_sdk(lito::source::PackageSourceConfig& sources) -> void {
+    auto root = rstd::fs::canonicalize(PathBuf::from("../plugins/sdk"_str).as_path());
+    if (root.is_err()) root = rstd::fs::canonicalize(PathBuf::from("plugins/sdk"_str).as_path());
+    sources.builtin_packages.push(lito::source::BuiltinPackageSourceEntry {
+        .id     = "lito-plugin-sdk"_Str,
+        .source = lito::source::BuiltinPackageSource::Path(rstd::move(root).unwrap()),
+    });
+}
+
 auto build_request(ref<rstd::path::Path>            root,
                    ref<rstd::path::Path>            output,
                    Vec<String>                      packages,

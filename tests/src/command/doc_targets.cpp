@@ -34,6 +34,7 @@ sources = ["api.cppm"]
         ASSERT_TRUE(project.is_ok());
         auto request =
             build_request(project->root.as_path(), build_root(kind).as_path(), Vec<String>::make());
+        if (kind != "lib"_str) use_plugin_sdk(request.sources);
         request.purpose              = lito::package::PackageSelectionPurpose::Documentation;
         request.result.documentation = true;
         if (kind == "pmacro"_str)
@@ -102,6 +103,7 @@ sources = ["main.cpp"]
     ASSERT_TRUE(project.is_ok());
     auto request = build_request(
         project->root.as_path(), build_root("mixed"_str).as_path(), Vec<String>::make());
+    use_plugin_sdk(request.sources);
     request.purpose              = lito::package::PackageSelectionPurpose::Documentation;
     request.result.documentation = true;
     auto summary                 = lito::build(request);

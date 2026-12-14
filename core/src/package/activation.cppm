@@ -141,7 +141,9 @@ auto select_conditioned_packages(ResolvedPackageGraph&              graph,
                                   provider_host },
                 kind,
                 type,
-                declaration });
+                declaration,
+                host == provider_host && dependency.is_Cpp() &&
+                    dependency.as_Cpp().value.consumption.usage.uses_library() });
         };
         usize declaration {};
         for (auto& dependency : package.dependencies) {

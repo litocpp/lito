@@ -4087,6 +4087,7 @@ version = "0.1.0"
 [lib]
 name = "marker-support"
 archive = "marker-support"
+llvm-dev = true
 module = "marker.support"
 sources = ["lib.cppm", "value.cpp"]
 [dependencies.marker-generator]
@@ -4096,7 +4097,7 @@ usage = "tool"
         { "support/lib.cppm"_str,
           "export module marker.support;\nexport import :generated;\nexport bool marker_support_enabled();\n"_str },
         { "support/value.cpp"_str,
-          "module marker.support;\nbool marker_support_enabled() { return generated_value != 0; }\n"_str },
+          "module;\n#include <llvm/Config/llvm-config.h>\nmodule marker.support;\nbool marker_support_enabled() { return generated_value != 0 && LLVM_VERSION_MAJOR > 0; }\n"_str },
         { "generator/lito.toml"_str, R"toml([package]
 name = "marker-generator"
 version = "0.1.0"
@@ -4133,7 +4134,9 @@ lito.target_add_generated_source(target, result.outputs[1])
 #include <clang/Frontend/FrontendPluginRegistry.h>
 #include <clang/Sema/ParsedAttr.h>
 #include <clang/Sema/Sema.h>
+import lito.plugin;
 import marker.support;
+static_assert(lito::plugin::llvm_version_major == LLVM_VERSION_MAJOR);
 class MarkerAttribute final : public clang::ParsedAttrInfo {
 public:
     MarkerAttribute() {
@@ -4147,7 +4150,7 @@ public:
     std::unique_ptr<clang::ASTConsumer> CreateASTConsumer(clang::CompilerInstance& compiler,llvm::StringRef) override {
         if (!marker_support_enabled()) {
             auto& diagnostics = compiler.getDiagnostics();
-            diagnostics.Report(diagnostics.getCustomDiagID(clang::DiagnosticsEngine::Error,"marker support changed"));
+            lito::plugin::report_error(diagnostics, {}, "marker support changed");
         }
         return std::make_unique<clang::ASTConsumer>();
     }
@@ -4163,7 +4166,8 @@ static clang::FrontendPluginRegistry::Add<MarkerPlugin> plugin("marker_plugin","
     auto request = build_request(project->root.as_path(),
                                  build_root("plugin-dependency-change"_str).as_path(),
                                  Vec<String>::make());
-    auto cold    = lito::build(request);
+    use_plugin_sdk(request.sources);
+    auto cold = lito::build(request);
     if (cold.is_err())
         rstd::test::fail_current(
             error_chain_text(cold.unwrap_err()).as_str(), __FILE__, __LINE__, false);
@@ -4313,9 +4317,10 @@ static clang::FrontendPluginRegistry::Add<MarkerPlugin>
     };
     auto project = materialize("attribute-plugin-selection"_str, files);
     ASSERT_TRUE(project.is_ok());
-    auto request  = build_request(project->root.as_path(),
-                                  build_root("attribute-plugin-selection"_str).as_path(),
-                                  Vec<String>::make());
+    auto request = build_request(project->root.as_path(),
+                                 build_root("attribute-plugin-selection"_str).as_path(),
+                                 Vec<String>::make());
+    use_plugin_sdk(request.sources);
     auto build_ok = [&]() {
         auto built = lito::build(request);
         if (built.is_err()) {
@@ -4415,6 +4420,7 @@ sources = ["plugin.cppm"]
         ASSERT_TRUE(project.is_ok());
         auto request = build_request(
             project->root.as_path(), build_root(name.as_str()).as_path(), Vec<String>::make());
+        use_plugin_sdk(request.sources);
         struct Events {
             usize compiled {};
             usize reused {};

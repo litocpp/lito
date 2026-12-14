@@ -13,6 +13,7 @@ parser.add_argument("--cxx", required=True)
 args = parser.parse_args()
 project = Path(__file__).resolve().parents[3]
 support = Path(__file__).resolve().parents[1]
+plugin_sdk = support.parent / "sdk"
 work = args.build_dir.resolve()
 (work / "src").mkdir(parents=True, exist_ok=True)
 for name in ["consumer.cppm", "generated.cppm", "local.hpp"]:
@@ -42,6 +43,7 @@ int main() { return Value{7}.value == 7 && TokenModel{}.value == 42 && Arguments
 report = work / "outputs.json"
 command = [args.lito, "build", "--no-config", "--profile", "release", "--build-dir", str(work / "build"),
            "--outputs-json", str(report), "-c", f'builtin.packages.pmacro.path="{support}"',
+           "-c", f'builtin.packages.lito-plugin-sdk.path="{plugin_sdk}"',
            "-c", f'toolchain.cxx="{args.cxx}"', "-c", 'toolchain.stdlib="libstdc++"', "-j4"]
 result = subprocess.run(command, cwd=work, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
 (work / "basic.log").write_text(result.stdout)

@@ -1,7 +1,7 @@
 module safety:loans;
 
 import std;
-import safety.ffi.clang;
+import lito.plugin;
 import :borrow;
 import :effects;
 import :place;

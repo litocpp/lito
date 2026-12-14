@@ -1,7 +1,7 @@
 module safety;
 
 import std;
-import safety.ffi.clang;
+import lito.plugin;
 import :borrow;
 import :checker;
 import :effects;
@@ -107,7 +107,7 @@ class Checker : public clang::RecursiveASTVisitor<Checker> {
         const auto key = (static_cast<std::uint64_t>(location.getRawEncoding()) << 8) |
                          static_cast<unsigned>(operation);
         if (! reported_.insert(key).second) return false;
-        compiler_.getDiagnostics().Report(location, clang::diag::err_fe_backend_plugin) << message;
+        lito::plugin::report_error(compiler_.getDiagnostics(), location, message);
         return true;
     }
 

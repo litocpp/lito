@@ -303,6 +303,7 @@ struct SelectedPackageDependency {
     DependencyKind  kind;
     DependencyType  type;
     usize           declaration {};
+    bool            uses_library {};
 };
 
 struct SelectedPackageGraph {

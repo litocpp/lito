@@ -8,7 +8,6 @@ standard = "c++23"
 module = "safety"
 sources = [
     "src/lib.cppm",
-    "src/ffi/clang.cppm",
     "src/borrow.cppm",
     "src/borrow_escape.cppm",
     "src/checker.cppm",

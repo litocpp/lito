@@ -1,6 +1,6 @@
 module safety:scoped_noalias;
 
-import safety.ffi.clang;
+import lito.plugin;
 
 namespace safety_plugin
 {

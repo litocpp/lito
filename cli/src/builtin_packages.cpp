@@ -10,6 +10,7 @@ using namespace rstd::literals;
 
 namespace lito::builtin
 {
+auto plugin_sdk_resources() -> liresto::ResourceBundle;
 auto pmacro_resources() -> liresto::ResourceBundle;
 auto safety_resources() -> liresto::ResourceBundle;
 auto libxml2_resources() -> liresto::ResourceBundle;
@@ -25,6 +26,7 @@ struct PackageResources {
 
 auto resolve_package(void*, ref<str> id) noexcept -> Option<lito::registry::EmbeddedPackageInput> {
     static const PackageResources packages[] = {
+        { "lito-plugin-sdk"_str, lito::builtin::plugin_sdk_resources() },
         { "pmacro"_str, lito::builtin::pmacro_resources() },
         { "safety"_str, lito::builtin::safety_resources() },
         { "libxml2"_str, lito::builtin::libxml2_resources() },

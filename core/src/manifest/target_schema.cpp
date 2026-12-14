@@ -575,13 +575,19 @@ auto parse_library_target(Option<wire::LibraryTarget> value,
         return Err(
             ManifestSchemaError::Domain("manifest.lib.linker-options requires kind 'shared'"_Str));
     }
+    const auto llvm_dev = wire.llvm_dev;
+    if (llvm_dev && language != PackageLanguage::Cpp)
+        return Err(ManifestSchemaError::Domain("manifest.lib.llvm-dev requires a C++ library"_Str));
     auto source = rstd_try(parse_target_source(rstd::move(wire),
                                                "manifest.lib"_str,
                                                DataPath().with_field("lib"_str),
                                                language == PackageLanguage::Cpp,
                                                language));
-    return Ok(Some(PackageTargetManifest::Library(
-        rstd::move(name), rstd::move(output), rstd::move(source), rstd::move(linker_options))));
+    return Ok(Some(PackageTargetManifest::Library(rstd::move(name),
+                                                  rstd::move(output),
+                                                  rstd::move(source),
+                                                  llvm_dev,
+                                                  rstd::move(linker_options))));
 }
 
 auto valid_plugin_output_part(ref<str> value, bool allow_leading_digit) -> bool {

@@ -492,6 +492,12 @@ auto lito::manifest::serialize_standalone_package_manifest(const PackageManifest
     }
     auto package_table = (**package).as_table_mut().unwrap();
     package_table->insert("version"_Str, string_value(manifest.version.value->as_str()));
+    if (manifest.lito_version.is_some()) {
+        package_table->insert("lito-version"_Str,
+                              string_value(manifest.lito_version->text().as_str()));
+    } else {
+        package_table->remove("lito-version"_str);
+    }
     if (manifest.license.value.is_some()) {
         package_table->insert("license"_Str, string_value(manifest.license.value->as_str()));
     } else {

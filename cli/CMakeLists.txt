@@ -42,6 +42,7 @@ function(lito_embed_package id source)
   set(lito_builtin_outputs "${lito_builtin_outputs}" PARENT_SCOPE)
 endfunction()
 
+lito_embed_package(plugin_sdk "${PROJECT_SOURCE_DIR}/plugins/sdk")
 lito_embed_package(pmacro "${PROJECT_SOURCE_DIR}/plugins/pmacro")
 lito_embed_package(safety "${PROJECT_SOURCE_DIR}/plugins/safety")
 lito_embed_package(

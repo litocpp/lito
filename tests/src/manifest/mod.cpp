@@ -3461,6 +3461,72 @@ module = "fixture.mixed_plugin_support"
     }
 }
 
+TEST_F(Manifest, LitoVersionAndLlvmDevSurvivePackaging) {
+    auto make = [&](ref<str> name, ref<str> fields, ref<str> target) {
+        return manifest(name,
+                        rstd::format("[package]\nname = \"example\"\nversion = \"0.1.0\"\n{}\n{}\n",
+                                     fields,
+                                     target)
+                            .as_str());
+    };
+    auto check = [&](ref<str> name, bool enabled) {
+        auto project = make(name,
+                            enabled ? "lito-version = \"0.8.17\""_str : ""_str,
+                            enabled ? "[lib]\nmodule = \"example\"\nllvm-dev = true"_str
+                                    : "[lib]\nmodule = \"example\""_str);
+        ASSERT_TRUE(project.is_ok());
+        auto loaded = lito::manifest::load_package_manifest(project->root.as_path());
+        ASSERT_TRUE(loaded.is_ok());
+        auto serialized = lito::manifest::serialize_standalone_package_manifest(
+            *loaded,
+            lito::manifest::StandaloneManifestOptions {
+                .owner_registry =
+                    lito::registry::RegistryId::parse("https://registry.example/"_str).unwrap(),
+            });
+        ASSERT_TRUE(serialized.is_ok());
+        auto copy = manifest(rstd::format("{}-copy", name).as_str(), serialized->as_str());
+        ASSERT_TRUE(copy.is_ok());
+        auto restored = lito::manifest::load_package_manifest(copy->root.as_path());
+        ASSERT_TRUE(restored.is_ok());
+        ASSERT_EQ(restored->lito_version.is_some(), enabled);
+        if (enabled) EXPECT_EQ(restored->lito_version->text().as_str(), "0.8.17"_str);
+        ASSERT_EQ(restored->targets.len(), usize(1));
+        EXPECT_EQ(restored->targets[usize {}].as_Library().llvm_dev, enabled);
+    };
+    check("private-sdk"_str, true);
+    check("plain-library"_str, false);
+    const struct {
+        ref<str> fields;
+        ref<str> target;
+        ref<str> error;
+    } cases[] = {
+        { "lito-version = \"9999.0.0\""_str,
+          "[plugin]\nmodule = \"example\""_str,
+          "requires Lito 9999.0.0"_str },
+        { "lito-version = \"0.8\""_str,
+          "[pmacro]\nmodule = \"example\""_str,
+          "package.lito-version"_str },
+        { "lito-version = \">=0.1.0\""_str,
+          "[lib]\nmodule = \"example\""_str,
+          "package.lito-version"_str },
+        { "standard = \"c17\""_str,
+          "[lib]\nllvm-dev = true"_str,
+          "llvm-dev requires a C++ library"_str },
+        { ""_str, "[plugin]\nmodule = \"example\"\nllvm-dev = true"_str, "llvm-dev"_str },
+    };
+    auto index = usize {};
+    for (const auto& item : cases) {
+        SCOPED_TRACE(item.fields);
+        auto project =
+            make(rstd::format("invalid-compiler-{}", index++).as_str(), item.fields, item.target);
+        ASSERT_TRUE(project.is_ok());
+        auto loaded = lito::manifest::load_package_manifest(project->root.as_path());
+        ASSERT_TRUE(loaded.is_err());
+        auto error = error_chain_text(loaded.unwrap_err());
+        EXPECT_TRUE(error.as_str().contains(item.error)) << error.as_str();
+    }
+}
+
 TEST_F(Manifest, AttributePrefixGrantsSurviveStandalonePackaging) {
     auto make = [&](ref<str> name, ref<str> owner, ref<str> fields) {
         return manifest(

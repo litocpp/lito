@@ -1280,7 +1280,11 @@ TEST(ClangToolchain, ResolvesAndAttachesCompilerPluginSdkFromCompilerPrefix) {
     auto toolchain = rstd::move(created).unwrap();
     auto sdk       = resolve_clang_sdk(toolchain.compiler_identity(), *environment);
     ASSERT_TRUE(sdk.is_ok());
-    EXPECT_TRUE(sdk->include_directory.as_path().is_absolute());
+    auto headers = resolve_llvm_headers(toolchain.compiler_identity(), *environment);
+    ASSERT_TRUE(headers.is_ok());
+    EXPECT_TRUE(headers->include_directory.as_path().is_absolute());
+    EXPECT_EQ(sdk->headers.include_directory.as_path(), headers->include_directory.as_path());
+    EXPECT_EQ(sdk->headers.identity.as_str(), headers->identity.as_str());
     EXPECT_TRUE(sdk->clang_cpp.as_path().is_absolute());
 
     auto options = cpp_options(
@@ -1289,16 +1293,16 @@ TEST(ClangToolchain, ResolvesAndAttachesCompilerPluginSdkFromCompilerPrefix) {
         .language = cpp::LanguageCompileContext::Cpp(
             cpp::BmiRequest {}, rstd::move(options), cpp::CppPublicRequirements {}),
     };
-    ASSERT_TRUE(attach_clang_plugin_sdk(context, *sdk, true).is_ok());
+    ASSERT_TRUE(attach_llvm_headers(context, *headers, true).is_ok());
     ASSERT_EQ(context.language.as_Cpp().options.preprocessor.include_directories.len(), usize(1));
     const auto& include =
         context.language.as_Cpp().options.preprocessor.include_directories[usize {}];
-    EXPECT_EQ(include.path.as_path(), sdk->include_directory.as_path());
+    EXPECT_EQ(include.path.as_path(), headers->include_directory.as_path());
     EXPECT_EQ(include.kind, cpp::CppIncludeDirectoryKind::System);
     ASSERT_EQ(context.external_identities.len(), usize(1));
-    EXPECT_EQ(context.external_identities[usize {}].as_str(), sdk->identity.as_str());
+    EXPECT_EQ(context.external_identities[usize {}].as_str(), headers->identity.as_str());
 
-    ASSERT_TRUE(attach_clang_plugin_sdk(context, *sdk, true).is_ok());
+    ASSERT_TRUE(attach_llvm_headers(context, *headers, true).is_ok());
     EXPECT_EQ(context.language.as_Cpp().options.preprocessor.include_directories.len(), usize(1));
     EXPECT_EQ(context.external_identities.len(), usize(1));
 }

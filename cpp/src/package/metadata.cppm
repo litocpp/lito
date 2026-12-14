@@ -93,6 +93,7 @@ struct ResolvedTarget {
     String                                        artifact_name;
     bool                                          link_stdlib { true };
     bool                                          host_tool { false };
+    bool                                          llvm_dev { false };
     lito::manifest::TargetSourceManifest          source;
     Vec<ResolvedSourceGroup>                      source_groups;
     PathBuf                                       root;

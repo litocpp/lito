@@ -13,7 +13,7 @@ module;
 module safety;
 
 import std;
-import safety.ffi.clang;
+import lito.plugin;
 import :place;
 import :scoped_noalias;
 

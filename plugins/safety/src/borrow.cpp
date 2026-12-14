@@ -1,7 +1,7 @@
 module safety;
 
 import std;
-import safety.ffi.clang;
+import lito.plugin;
 import :borrow;
 import :borrow_escape;
 import :coroutine_frame;
@@ -383,8 +383,8 @@ auto consuming_argument(const Call& call, const FunctionEffects& effects, unsign
 }
 
 auto field_key(const clang::FieldDecl& field) -> std::string {
-    llvm::SmallString<128> usr;
-    if (clang::index::generateUSRForDecl(&field, usr)) return {};
+    auto usr = lito::plugin::declaration_usr(field);
+    if (usr.empty()) return {};
     auto key = "f" + usr.str().str();
     if (const auto* module = field.getOwningModuleForLinkage();
         module != nullptr && module->isNamedModule()) {

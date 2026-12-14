@@ -8,6 +8,7 @@ import rstd.toml;
 import rstd.serde;
 import :manifest.wire.common;
 import :manifest.package_schema;
+import :registry.version;
 import :manifest;
 import :package.identity;
 import lito.system;
@@ -321,6 +322,27 @@ auto assemble_manifest_document(PathBuf                               root,
     if (! package_name_is_valid(name.as_str())) {
         return Err(ManifestSchemaError::Domain(
             "package.name must contain only ASCII letters, digits, '-' or '_'"_Str));
+    }
+    auto lito_version = Option<lito::registry::SemanticVersion> {};
+    if (package_value.lito_version.is_some()) {
+        auto required =
+            lito::registry::SemanticVersion::parse(package_value.lito_version->as_str());
+        if (required.is_err()) {
+            return Err(
+                ManifestSchemaError::Domain(rstd::format("invalid package.lito-version '{}': {}",
+                                                         package_value.lito_version->as_str(),
+                                                         rstd::move(required).unwrap_err())));
+        }
+        static const auto current =
+            lito::registry::SemanticVersion::parse(LITO_PKG_VERSION ""_str).unwrap();
+        if (current < *required) {
+            return Err(ManifestSchemaError::Domain(
+                rstd::format("package '{}' requires Lito {} or newer, running Lito {}",
+                             name.as_str(),
+                             required->text(),
+                             current.text())));
+        }
+        lito_version = Some(rstd::move(required).unwrap());
     }
     auto attribute_prefix_allow = rstd_try(
         parse_attribute_prefix_allow(rstd::move(package_value.attribute_prefix), name.as_str()));
@@ -715,6 +737,7 @@ auto assemble_manifest_document(PathBuf                               root,
         .package = Some(PackageManifest {
             .name                       = rstd::move(name),
             .version                    = rstd::move(version).unwrap(),
+            .lito_version               = rstd::move(lito_version),
             .license                    = rstd::move(license).unwrap(),
             .authors                    = rstd::move(authors).unwrap(),
             .description                = rstd::move(description).unwrap(),

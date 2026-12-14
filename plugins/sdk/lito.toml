@@ -1,0 +1,12 @@
+[package]
+name = "lito-plugin-sdk"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"
+standard = "c++20"
+lito-version = "0.8.17"
+
+[lib]
+module = "lito.plugin"
+archive = "lito.plugin"
+llvm-dev = true
+sources = ["src/lib.cppm", "src/declaration.cpp", "src/tokens.cpp"]

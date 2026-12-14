@@ -1,7 +1,7 @@
 module safety;
 
 import std;
-import safety.ffi.clang;
+import lito.plugin;
 import :effects;
 import :place;
 
@@ -1199,9 +1199,9 @@ auto decode_index(const llvm::json::Array* array, Index& index, Decode decode) -
 } // namespace
 
 auto effect_symbol(const clang::FunctionDecl& function) -> std::string {
-    const auto*            declaration = function.getCanonicalDecl();
-    llvm::SmallString<128> usr;
-    if (clang::index::generateUSRForDecl(declaration, usr)) return {};
+    const auto* declaration = function.getCanonicalDecl();
+    auto        usr         = lito::plugin::declaration_usr(*declaration);
+    if (usr.empty()) return {};
     auto result = std::string {};
     if (const auto* module = declaration->getOwningModuleForLinkage();
         module != nullptr && module->isNamedModule()) {

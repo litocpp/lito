@@ -93,8 +93,14 @@ path = "provider"
     }
 }
 
-auto pmacro_source_options(ref<rstd::path::Path> support) -> lito::source::SourceResolutionOptions {
+auto plugin_source_options() -> lito::source::SourceResolutionOptions {
     auto options = lito::source::SourceResolutionOptions {};
+    use_plugin_sdk(options.sources);
+    return options;
+}
+
+auto pmacro_source_options(ref<rstd::path::Path> support) -> lito::source::SourceResolutionOptions {
+    auto options = plugin_source_options();
     options.sources.builtin_packages.push(lito::source::BuiltinPackageSourceEntry {
         .id     = "pmacro"_Str,
         .source = lito::source::BuiltinPackageSource::Path(PathBuf::from(support)),
@@ -1291,8 +1297,9 @@ sources = ["lib.cppm"]
         rstd::test::fail_current(message.as_str(), __FILE__, __LINE__, true);
         return;
     }
-    ASSERT_EQ(selected->graph.builtin_packages.len(), usize(1));
-    EXPECT_EQ(selected->graph.builtin_packages[usize {}].as_str(), "pmacro"_str);
+    ASSERT_EQ(selected->graph.builtin_packages.len(), usize(2));
+    EXPECT_EQ(selected->graph.builtin_packages[usize {}].as_str(), "lito-plugin-sdk"_str);
+    EXPECT_EQ(selected->graph.builtin_packages[usize(1)].as_str(), "pmacro"_str);
 
     const lito::package::ResolvedPackage* consumer = nullptr;
     const lito::package::ResolvedPackage* provider = nullptr;
@@ -1326,7 +1333,7 @@ sources = ["lib.cppm"]
               "fixture-pmacro-provider"_str);
     ASSERT_EQ(selected->plugin_package_names.len(), usize(1));
     EXPECT_EQ(selected->plugin_package_names[usize {}].as_str(), "pmacro"_str);
-    EXPECT_EQ(selected->host_package_names.len(), usize(3));
+    EXPECT_EQ(selected->host_package_names.len(), usize(4));
     auto diagnostics = false;
     for (const auto& feature : provider->features) {
         if (feature.name == "diagnostics"_str) diagnostics = feature.enabled;
@@ -1369,7 +1376,8 @@ components = { extension = "vui", version = 3 }
     ASSERT_TRUE(project.is_ok());
     auto selected = lito::package::resolve_package_selection(
         lito::package::PackageSelection { .root = project->root.clone() },
-        lito::package::PackageSelectionPurpose::Production);
+        lito::package::PackageSelectionPurpose::Production,
+        plugin_source_options());
     if (selected.is_err()) {
         auto message = error_chain_text(rstd::move(selected).unwrap_err());
         rstd::test::fail_current(message.as_str(), __FILE__, __LINE__, true);
@@ -1394,8 +1402,17 @@ components = { extension = "vui", version = 3 }
     EXPECT_EQ(outputs[usize {}].version, u32(3));
     ASSERT_EQ(selected->plugin_package_names.len(), usize(1));
     EXPECT_EQ(selected->plugin_package_names[usize {}].as_str(), "fixture_compiler_plugin"_str);
-    ASSERT_EQ(selected->host_package_names.len(), usize(1));
-    EXPECT_EQ(selected->host_package_names[usize {}].as_str(), "fixture_compiler_plugin"_str);
+    ASSERT_EQ(selected->host_package_names.len(), usize(2));
+    ASSERT_EQ(selected->graph.builtin_packages.len(), usize(1));
+    EXPECT_EQ(selected->graph.builtin_packages[usize {}].as_str(), "lito-plugin-sdk"_str);
+    for (const auto& package : selected->graph.packages) {
+        if (package.manifest.name != "fixture_compiler_plugin"_str) continue;
+        EXPECT_TRUE(package.manifest.dependencies.is_empty());
+        ASSERT_EQ(package.dependencies.len(), usize(1));
+        ASSERT_TRUE(package.dependencies[usize {}].is_Cpp());
+        EXPECT_EQ(package.dependencies[usize {}].as_Cpp().value.name.as_str(),
+                  "lito-plugin-sdk"_str);
+    }
 }
 
 TEST_F(PackageResolver, PluginDependencyRejectsConsumptionFields) {
@@ -1429,7 +1446,8 @@ sources = ["lib.cppm"]
     ASSERT_TRUE(project.is_ok());
     auto selected = lito::package::resolve_package_selection(
         lito::package::PackageSelection { .root = project->root.clone() },
-        lito::package::PackageSelectionPurpose::Production);
+        lito::package::PackageSelectionPurpose::Production,
+        plugin_source_options());
     ASSERT_TRUE(selected.is_err());
     EXPECT_TRUE(error_chain_text(rstd::move(selected).unwrap_err())
                     .as_str()
@@ -1536,7 +1554,8 @@ sources = ["lib.cppm"]
     ASSERT_TRUE(project.is_ok());
     auto selected = lito::package::resolve_package_selection(
         lito::package::PackageSelection { .root = project->root.clone() },
-        lito::package::PackageSelectionPurpose::Production);
+        lito::package::PackageSelectionPurpose::Production,
+        plugin_source_options());
     ASSERT_TRUE(selected.is_err());
     EXPECT_TRUE(error_chain_text(rstd::move(selected).unwrap_err())
                     .as_str()
@@ -1663,7 +1682,7 @@ sources = ["lib.cppm"]
     ASSERT_EQ(development->proc_macro_provider_names.len(), usize(1));
     EXPECT_EQ(development->proc_macro_provider_names[usize {}].as_str(),
               "fixture-dev-pmacro-provider"_str);
-    EXPECT_EQ(development->host_package_names.len(), usize(2));
+    EXPECT_EQ(development->host_package_names.len(), usize(3));
 }
 
 TEST_F(PackageResolver, PmacroProvidersCannotDependOnPmacroProviders) {

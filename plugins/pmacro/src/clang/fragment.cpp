@@ -1,22 +1,15 @@
 module;
 
-#include <clang/AST/ASTConsumer.h>
 #include <clang/AST/ASTImporter.h>
-#include <clang/AST/DeclCXX.h>
-#include <clang/AST/DeclTemplate.h>
-#include <clang/Frontend/CompilerInstance.h>
 #include <clang/Frontend/CompilerInvocation.h>
 #include <clang/Frontend/FrontendAction.h>
-#include <clang/Lex/Lexer.h>
 #include <clang/Sema/ExternalSemaSource.h>
 #include <clang/Sema/Lookup.h>
-#include <clang/Sema/Sema.h>
-#include <llvm/Support/MemoryBuffer.h>
-#include <llvm/Support/raw_ostream.h>
 
 module pmacro;
 
 import std;
+import lito.plugin;
 
 #include "declarations.hpp"
 

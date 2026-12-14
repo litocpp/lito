@@ -1,7 +1,7 @@
 module safety:borrow_escape;
 
 import std;
-import safety.ffi.clang;
+import lito.plugin;
 import :borrow;
 import :effects;
 import :local_pointers;

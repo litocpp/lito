@@ -1,7 +1,7 @@
 module safety:destruction;
 
 import std;
-import safety.ffi.clang;
+import lito.plugin;
 import :loans;
 import :place;
 

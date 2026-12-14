@@ -5,6 +5,11 @@
 A package has at most one library target.
 
 - `name` is a package-style target name and defaults to the package name.
+- `llvm-dev = true` gives this C++ library private access to LLVM and Clang headers
+  from the selected compiler SDK. The default is `false`. Lito locates the headers with
+  `llvm-config --includedir` and includes their SDK identity in the compilation cache key.
+  The library needs no Clang CMake package or link library. The option adds no link inputs
+  and exports no include path.
 - Static output uses `archive`, which defaults to the library target name. `kind = "shared"`
   specifies a shared library with an optional `artifact` basename that has the same default. Output
   basenames are safe names; `.` and `..` are rejected.
@@ -49,6 +54,50 @@ it before target compilation and attaches the completed product to the dependent
 invocations. It does not contribute target include directories, modules, archives, shared
 libraries, or install artifacts. `pub` and `usage` are therefore rejected for a plugin dependency.
 
+Each plugin automatically receives the host static library `lito-plugin-sdk` embedded
+in the Lito executable. Import `lito.plugin` to use selected declarations in the
+`clang` and `llvm` namespaces. The `lito::plugin` namespace provides `llvm_version_major`,
+`declaration_usr`, and `type_usr` alongside [Clang plugin helpers](#clang-plugin-sdk).
+The USR helpers return an empty buffer
+when Clang cannot generate a unified symbol resolution identifier. Rebuild plugins
+with the selected toolchain when changing LLVM versions.
+
+For example, a plugin can depend on an ordinary host support library.
+
+```toml
+[package]
+name = "widget-plugin"
+version = "1.0.0"
+standard = "c++23"
+lito-version = "0.8.17"
+
+[plugin]
+module = "widget.plugin"
+
+[dependencies]
+widget-support = { path = "../widget-support" }
+```
+
+The support library can include raw SDK headers in its own implementation.
+
+```toml
+[package]
+name = "widget-support"
+version = "1.0.0"
+standard = "c++23"
+
+[lib]
+module = "widget.support"
+llvm-dev = true
+```
+
+The plugin target owns the platform-specific Clang link inputs. The application does
+not inherit these inputs from its plugin. Lito omits the implicit library dependency
+from package archives and lock files. To develop the builtin locally, set
+`builtin.packages.lito-plugin-sdk.path` in Lito configuration. The override must
+provide a static library named `lito-plugin-sdk`. Declaring that dependency again
+in the plugin manifest is an error.
+
 By default, the plugin is loaded for every source in the dependent target. Opt in to scope-based
 loading with:
 
@@ -77,6 +126,61 @@ incomplete facts, module imports, and `#pragma clang attribute` keep plugins loa
 This controls loading only; plugin dependencies are still resolved and built on the host.
 Attribute-only plugins must not require execution on sources without their scope. Lito validates
 the manifest name, but does not inspect or enforce attribute registrations inside a plugin's code.
+
+### Clang plugin SDK
+
+A plugin can inspect Clang declarations directly. For example, a declaration attribute
+can read a function parameter and emit an alias immediately after its semicolon.
+The following helper runs inside the attribute's `handleDeclAttribute` callback.
+
+```cpp
+#include <string>
+
+import lito.plugin;
+
+auto mirror_parameter(clang::Sema& sema, clang::Decl& decl) -> bool {
+    auto& pp = sema.getPreprocessor();
+    const auto* token = lito::plugin::current_token(pp);
+    const auto* function = decl.getAsFunction();
+    if (!token || !token->is(clang::tok::semi) || !function || function->getNumParams() != 1)
+        return false;
+
+    auto type = lito::plugin::type_id(function->getParamDecl(0)->getType(), sema.Context);
+    if (type.empty()) return false;
+    auto text = "using mirrored = " + type + ";";
+    auto file = sema.getSourceManager().createFileID(
+        llvm::MemoryBuffer::getMemBufferCopy(text, "<mirror>"));
+    auto tokens = lito::plugin::lex_file(pp, file);
+    return lito::plugin::insert_after(pp, token->getLocation(), tokens);
+}
+```
+
+Clang owns the declarations, types and source buffers for each compiler invocation.
+Keep any cache or source mapping local to that invocation. The helpers in
+`lito::plugin` operate directly on those objects.
+
+- `report` takes a Clang diagnostic level and source location. `report_error` emits an error.
+- `lexical_context` skips enclosing export and language linkage declarations.
+  `type_name` prints a type for display. `type_id` requests a qualified C++ type spelling
+  and returns an empty string for null, dependent, undeduced or unnameable types.
+  The plugin still needs to check visibility and access at the insertion site.
+- `file_char_range` converts a range to a half-open character range in a single file.
+  It returns an invalid range for macro locations, cross-file ranges or invalid offsets.
+- `lex_attribute_arguments` takes the location of the final token of the attribute
+  name and returns raw tokens including the balanced outer parentheses. An absent
+  argument list yields an empty vector. Check the Boolean result before reading it.
+  `string_literal` decodes one ordinary string literal token.
+- `lex_file` reads a Clang file buffer, resolves identifiers and skips comments and
+  directive lines. It does not run the preprocessor. `enter_tokens` queues a copy
+  for the preprocessor with macro expansion disabled.
+
+Use `current_token`, `insert_before_current`, `insert_before` and `insert_after` only
+while Clang's normal `ParseAST` parser is installed as the preprocessor's code
+completion handler. The current token is borrowed and can change as parsing advances.
+Anchor-based insertion searches the current and upcoming tokens. Its optional callback
+maps both the anchor and token locations to comparable source locations. A failed
+lookup replays the tokens it read and returns false. Lookahead can trigger preprocessor
+callbacks, so prefer anchoring at the current token when possible.
 
 ### `[plugin].attributes`
 
@@ -404,6 +508,8 @@ the same source objects in that archive. Lito links the support archive and the 
 by a consumer into its aggregate Clang plugin. The target automatically receives Lito's `pmacro`
 compiler-support package. A provider may use ordinary C/C++ library dependencies, but cannot depend
 on another pmacro provider. An override for the builtin `pmacro` package must still provide `[plugin]`.
+The compiler-support plugin receives `lito-plugin-sdk` through the same implicit dependency
+as other plugins. Providers continue to use `import pmacro;` for their public interface.
 
 Provider functions use `[[pmacro::define]]`. An optional string literal selects their public macro
 scope: `[[pmacro::define("wasmto")]]` on `bindgen` registers `wasmto::bindgen`. Without an argument,

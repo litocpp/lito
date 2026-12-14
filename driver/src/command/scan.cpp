@@ -14,6 +14,7 @@ import lito.frontend;
 import lito.system;
 import :build.layout;
 import :build.safety;
+import :build.plugin;
 
 using namespace rstd::prelude;
 using namespace lito::system;
@@ -132,7 +133,11 @@ auto scan(const ScanRequest& request) -> CommandResult<ScanReport> {
     if (selected.is_err()) {
         return Err(rstd::into<CommandError>(rstd::move(selected).unwrap_err()));
     }
-    auto        source_target = *selected;
+    auto source_target = *selected;
+    if (metadata.targets[source_target].llvm_dev) {
+        auto sdk = prepare_llvm_sdk(metadata, discovery, toolchain, tool_resolver.environment());
+        if (sdk.is_err()) return Err(CommandError::Build(rstd::move(sdk).unwrap_err()));
+    }
     const auto& context       = discovery.contexts[source_target];
     auto        plugin_scopes = Vec<String>::make();
 

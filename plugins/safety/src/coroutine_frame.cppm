@@ -1,7 +1,7 @@
 module safety:coroutine_frame;
 
 import std;
-import safety.ffi.clang;
+import lito.plugin;
 import :borrow;
 import :place;
 

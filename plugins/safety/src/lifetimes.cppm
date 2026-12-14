@@ -1,7 +1,7 @@
 module safety:lifetimes;
 
 import std;
-import safety.ffi.clang;
+import lito.plugin;
 
 namespace safety_plugin
 {

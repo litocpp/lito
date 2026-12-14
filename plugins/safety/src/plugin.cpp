@@ -1,7 +1,7 @@
 module safety;
 
 import std;
-import safety.ffi.clang;
+import lito.plugin;
 import :borrow;
 import :checker;
 import :lifetimes;
@@ -13,7 +13,7 @@ namespace safety_plugin
 auto attribute_diagnostic(clang::Sema&          sema,
                           clang::SourceLocation location,
                           llvm::StringRef       message) -> void {
-    sema.getDiagnostics().Report(location, clang::diag::err_fe_backend_plugin) << message;
+    lito::plugin::report_error(sema.getDiagnostics(), location, message);
 }
 
 class UnsafeAttribute final : public clang::ParsedAttrInfo {

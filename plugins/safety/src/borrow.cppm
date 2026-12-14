@@ -1,6 +1,6 @@
 module safety:borrow;
 
-import safety.ffi.clang;
+import lito.plugin;
 import :effects;
 
 namespace safety_plugin
