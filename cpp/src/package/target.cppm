@@ -51,14 +51,24 @@ struct ProcMacroDependencySpec {
 };
 
 struct CompilerPluginDependencySpec {
-    String                                    package;
-    bool                                      attribute_only {};
-    Vec<lito::manifest::PluginOutputManifest> outputs;
+    String                                       package;
+    bool                                         attribute_only {};
+    Vec<lito::manifest::PluginAttributeManifest> attributes;
+    Vec<lito::manifest::PluginOutputManifest>    outputs;
+
+    auto provides_attribute(ref<str> scope, ref<str> name) const noexcept -> bool {
+        if (attributes.is_empty()) return package == scope;
+        for (const auto& attribute : attributes) {
+            if (attribute.scope == scope && attribute.name == name) return true;
+        }
+        return false;
+    }
 
     auto clone() const -> CompilerPluginDependencySpec {
         return CompilerPluginDependencySpec {
             .package        = package.clone(),
             .attribute_only = attribute_only,
+            .attributes     = as<Clone>(attributes).clone(),
             .outputs        = as<Clone>(outputs).clone(),
         };
     }

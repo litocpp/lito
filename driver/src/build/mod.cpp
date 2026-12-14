@@ -70,8 +70,6 @@ auto emit_attribute_warnings(const cpp::PackageSpec&            package,
         if (target.is_none() || unit.context == nullptr) continue;
         const auto& spec   = package.targets[*target];
         auto        scopes = Vec<String>::make();
-        for (const auto& dependency : spec.plugin_dependencies)
-            scopes.push(dependency.package.clone());
         if (! spec.proc_macro_dependencies.is_empty() && scan.language.is_Cpp())
             scopes.push("pmacro"_Str);
         const auto& context = *unit.context;
@@ -85,7 +83,8 @@ auto emit_attribute_warnings(const cpp::PackageSpec&            package,
         for (const auto& warning :
              toolchain::clang_attribute_warnings(cpp::scan_common(scan).attribute_uses.as_slice(),
                                                  scopes.as_slice(),
-                                                 diagnostics)) {
+                                                 diagnostics,
+                                                 spec.plugin_dependencies.as_slice())) {
             rstd::io::eprintln("lito: {}", warning.as_str());
         }
     }

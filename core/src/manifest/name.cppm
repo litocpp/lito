@@ -15,12 +15,15 @@ auto package_name_is_valid(ref<str> value) -> bool {
     }
     return true;
 }
-auto package_attribute_scope_is_valid(ref<str> value) -> bool {
+auto plugin_attribute_identifier_is_valid(ref<str> value) -> bool {
     if (! package_name_is_valid(value) || value.contains("__"_str)) return false;
     auto first = value[usize {}];
     if (! ((first >= u8('a') && first <= u8('z')) || (first >= u8('A') && first <= u8('Z'))))
         return false;
-    if (value.contains("-"_str)) return false;
+    return ! value.contains("-"_str);
+}
+auto package_attribute_scope_is_valid(ref<str> value) -> bool {
+    if (! plugin_attribute_identifier_is_valid(value)) return false;
     constexpr ref<str> reserved[] = { "clang"_str, "gnu"_str, "msvc"_str,
                                       "gsl"_str,   "omp"_str, "std"_str };
     for (auto scope : reserved) {

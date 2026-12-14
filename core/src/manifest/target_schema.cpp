@@ -597,6 +597,44 @@ auto valid_plugin_output_part(ref<str> value, bool allow_leading_digit) -> bool 
     return true;
 }
 
+auto parse_plugin_attributes(const Option<Vec<String>>& value,
+                             ref<str>                   package,
+                             bool                       attribute_only)
+    -> ManifestSchemaResult<Vec<PluginAttributeManifest>> {
+    if (value.is_none()) return Ok(Vec<PluginAttributeManifest>::make());
+    auto path = DataPath().with_field("plugin"_str).with_field("attributes"_str);
+    if (value->is_empty()) {
+        return Err(ManifestSchemaError::Data(
+            rstd::serde::Error::invalid_value(rstd::move(path), "must not be empty"_str)));
+    }
+    auto result = Vec<PluginAttributeManifest>::with_capacity(value->len());
+    for (usize index {}; index < value->len(); ++index) {
+        auto parts = (*value)[index].as_str().split_once("::"_str);
+        if (parts.is_none() || ! package_attribute_scope_is_valid(parts->get<0>()) ||
+            ! plugin_attribute_identifier_is_valid(parts->get<1>())) {
+            return Err(ManifestSchemaError::Data(rstd::serde::Error::invalid_value(
+                path.with_index(index),
+                "expected scope::name with a non-reserved attribute scope"_str)));
+        }
+        auto scope = parts->get<0>();
+        auto name  = parts->get<1>();
+        if (attribute_only && scope != package) {
+            return Err(ManifestSchemaError::Data(rstd::serde::Error::invalid_value(
+                path.with_index(index),
+                "attribute-only requires the package name as the attribute scope"_str)));
+        }
+        for (const auto& existing : result) {
+            if (existing.scope == scope && existing.name == name) {
+                return Err(ManifestSchemaError::Data(rstd::serde::Error::invalid_value(
+                    path.with_index(index), "plugin attribute is repeated"_str)));
+            }
+        }
+        result.push(
+            PluginAttributeManifest { .scope = String::make(scope), .name = String::make(name) });
+    }
+    return Ok(rstd::move(result));
+}
+
 auto parse_plugin_outputs(Option<wire::PluginOutputs> value)
     -> ManifestSchemaResult<Vec<PluginOutputManifest>> {
     if (value.is_none()) return Ok(Vec<PluginOutputManifest>::make());
@@ -642,14 +680,19 @@ auto parse_plugin_target(Option<wire::PluginTarget> value,
             "manifest.plugin.attribute-only requires the package name to be a non-reserved "
             "attribute scope; the scope must match the package name exactly"_Str));
     }
+    auto attributes =
+        rstd_try(parse_plugin_attributes(wire.attributes, package_name, attribute_only));
     auto outputs = rstd_try(parse_plugin_outputs(rstd::move(wire.outputs)));
     auto source  = rstd_try(parse_target_source(rstd::move(wire),
                                                 "manifest.plugin"_str,
                                                 DataPath().with_field("plugin"_str),
                                                 true,
                                                 language));
-    return Ok(Some(PackageTargetManifest::Plugin(
-        String::make(package_name), rstd::move(source), attribute_only, rstd::move(outputs))));
+    return Ok(Some(PackageTargetManifest::Plugin(String::make(package_name),
+                                                 rstd::move(source),
+                                                 attribute_only,
+                                                 rstd::move(attributes),
+                                                 rstd::move(outputs))));
 }
 
 auto parse_pmacro_target(Option<wire::ModuleTarget> value,

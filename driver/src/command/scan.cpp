@@ -166,15 +166,16 @@ auto scan(const ScanRequest& request) -> CommandResult<ScanReport> {
     if (facts.is_err()) {
         return Err(rstd::into<CommandError>(rstd::move(facts).unwrap_err()));
     }
-    for (const auto& dependency : target.plugin_dependencies)
-        plugin_scopes.push(dependency.package.clone());
     if (! target.proc_macro_dependencies.is_empty() && context.language.is_Cpp())
         plugin_scopes.push("pmacro"_Str);
     const auto& diagnostics = context.language.is_C()
                                   ? context.language.as_C().options.diagnostics
                                   : context.language.as_Cpp().options.diagnostics;
-    for (const auto& warning : toolchain::clang_attribute_warnings(
-             facts->result.attribute_uses.as_slice(), plugin_scopes.as_slice(), diagnostics)) {
+    for (const auto& warning :
+         toolchain::clang_attribute_warnings(facts->result.attribute_uses.as_slice(),
+                                             plugin_scopes.as_slice(),
+                                             diagnostics,
+                                             target.plugin_dependencies.as_slice())) {
         rstd::io::eprintln("lito: {}", warning.as_str());
     }
     auto projected = cpp::project_frontend_analysis(

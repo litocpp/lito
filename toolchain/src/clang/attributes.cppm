@@ -844,9 +844,11 @@ auto clang_attribute_known(frontend::AttributeSyntax syntax, ref<str> scope, ref
     return false;
 }
 
-auto clang_attribute_warnings(slice<frontend::AttributeUse>      attributes,
-                              slice<String>                      plugin_scopes,
-                              const compiler::DiagnosticOptions& diagnostics) -> Vec<String> {
+auto clang_attribute_warnings(slice<frontend::AttributeUse>            attributes,
+                              slice<String>                            plugin_scopes,
+                              const compiler::DiagnosticOptions&       diagnostics,
+                              slice<cpp::CompilerPluginDependencySpec> plugins = {})
+    -> Vec<String> {
     auto warnings = Vec<String>::make();
     for (const auto& warning : diagnostics.warnings) {
         if (warning.warning == compiler::CompilerWarning::UnknownAttributes && ! warning.enabled)
@@ -860,6 +862,12 @@ auto clang_attribute_warnings(slice<frontend::AttributeUse>      attributes,
         auto provided = false;
         for (const auto& scope : plugin_scopes) {
             if (attribute.scope == scope.as_str()) provided = true;
+        }
+        for (const auto& plugin : plugins) {
+            if (plugin.provides_attribute(attribute.scope.as_str(), attribute.name.as_str())) {
+                provided = true;
+                break;
+            }
         }
         if (provided || clang_attribute_known(
                             attribute.syntax, attribute.scope.as_str(), attribute.name.as_str()))

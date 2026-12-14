@@ -3423,6 +3423,7 @@ sources = ["src/lib.cppm", "src/plugin.cpp"]
     ASSERT_TRUE(loaded->targets[usize {}].is_Plugin());
     EXPECT_EQ(loaded->targets[usize {}].as_Plugin().name.as_str(), "fixture-compiler-plugin"_str);
     EXPECT_FALSE(loaded->targets[usize {}].as_Plugin().attribute_only);
+    EXPECT_TRUE(loaded->targets[usize {}].as_Plugin().attributes.is_empty());
     EXPECT_TRUE(loaded->targets[usize {}].as_Plugin().outputs.is_empty());
 
     constexpr ref<str> invalid[] = {
@@ -3457,6 +3458,53 @@ module = "fixture.mixed_plugin_support"
         EXPECT_TRUE(
             lito::manifest::load_package_manifest(invalid_project->root.as_path()).is_err());
         ++index;
+    }
+}
+
+TEST_F(Manifest, PluginAttributesDescribeScopedSpellings) {
+    constexpr auto prefix = R"toml([package]
+name = "component-plugin"
+version = "0.1.0"
+[plugin]
+module = "component.plugin"
+attributes = )toml"_str;
+    auto           create = [&](ref<str> name, ref<str> entries) {
+        return manifest(name, rstd::format("{}{}\n", prefix, entries).as_str());
+    };
+    auto project = create("plugin-attributes"_str, R"(["ui::compose", "ui::content"])"_str);
+    ASSERT_TRUE(project.is_ok());
+    auto loaded = lito::manifest::load_package_manifest(project->root.as_path());
+    ASSERT_TRUE(loaded.is_ok());
+    const auto& attributes = loaded->targets[usize {}].as_Plugin().attributes;
+    ASSERT_EQ(attributes.len(), usize(2));
+    EXPECT_EQ(attributes[usize {}].scope.as_str(), "ui"_str);
+    EXPECT_EQ(attributes[usize {}].name.as_str(), "compose"_str);
+    EXPECT_EQ(attributes[usize(1)].name.as_str(), "content"_str);
+    auto serialized = lito::manifest::serialize_standalone_package_manifest(
+        *loaded,
+        lito::manifest::StandaloneManifestOptions {
+            .owner_registry =
+                lito::registry::RegistryId::parse("https://registry.example/"_str).unwrap(),
+        });
+    ASSERT_TRUE(serialized.is_ok());
+    EXPECT_TRUE(serialized->as_str().contains("ui::compose"_str));
+    EXPECT_TRUE(serialized->as_str().contains("ui::content"_str));
+
+    constexpr ref<str> invalid[] = {
+        "[]"_str,
+        R"(["compose"])"_str,
+        R"(["ui::"])"_str,
+        R"(["ui::compose::extra"])"_str,
+        R"(["ui::bad-name"])"_str,
+        R"(["clang::compose"])"_str,
+        R"(["ui::compose", "ui::compose"])"_str,
+    };
+    auto index = usize {};
+    for (auto entry : invalid) {
+        SCOPED_TRACE(entry);
+        auto bad = create(rstd::format("invalid-attribute-{}", index++).as_str(), entry);
+        ASSERT_TRUE(bad.is_ok());
+        EXPECT_TRUE(lito::manifest::load_package_manifest(bad->root.as_path()).is_err());
     }
 }
 
@@ -3550,6 +3598,7 @@ attribute-only = true
     }
     constexpr ref<str> invalid_fields[] = {
         "[plugin]\nmodule = \"example.plugin\"\nattribute-only = \"true\"\n"_str,
+        "[plugin]\nmodule = \"example.plugin\"\nattribute-only = true\nattributes = [\"other::marker\"]\n"_str,
         "[plugin]\nmodule = \"example.plugin\"\nattribute-prefix = \"custom\"\n"_str,
         "[pmacro]\nmodule = \"example.plugin\"\nattribute-only = true\n"_str,
         "[lib]\nmodule = \"example.plugin\"\nattribute-only = true\n"_str,

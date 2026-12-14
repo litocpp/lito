@@ -769,6 +769,16 @@ auto clone_proc_macro_dependencies(const Vec<ProcMacroDependencySpec>& dependenc
     return result;
 }
 
+auto compiler_plugin_dependency(const lito::package::ResolvedPluginDependency& plugin)
+    -> CompilerPluginDependencySpec {
+    return CompilerPluginDependencySpec {
+        .package        = plugin.name.clone(),
+        .attribute_only = plugin.attribute_only,
+        .attributes     = as<Clone>(plugin.attributes).clone(),
+        .outputs        = as<Clone>(plugin.outputs).clone(),
+    };
+}
+
 auto clone_plugin_dependencies(const Vec<CompilerPluginDependencySpec>& dependencies)
     -> Vec<CompilerPluginDependencySpec> {
     auto result = dependencies.iter()
@@ -1288,11 +1298,7 @@ auto adapt_package_graph_metadata(lito::package::ResolvedPackageGraph        gra
         auto plugin_dependencies     = Vec<CompilerPluginDependencySpec>::make();
         for (const auto& dependency : package.active_dependencies()) {
             if (dependency.is_Plugin()) {
-                plugin_dependencies.push(CompilerPluginDependencySpec {
-                    .package        = dependency.as_Plugin().value.name.clone(),
-                    .attribute_only = dependency.as_Plugin().value.attribute_only,
-                    .outputs        = as<Clone>(dependency.as_Plugin().value.outputs).clone(),
-                });
+                plugin_dependencies.push(compiler_plugin_dependency(dependency.as_Plugin().value));
                 continue;
             }
             if (! dependency.is_Pmacro()) continue;
@@ -1315,11 +1321,8 @@ auto adapt_package_graph_metadata(lito::package::ResolvedPackageGraph        gra
         if (development_selected) {
             for (const auto& dependency : package.active_dev_dependencies()) {
                 if (dependency.is_Plugin()) {
-                    dev_plugin_dependencies.push(CompilerPluginDependencySpec {
-                        .package        = dependency.as_Plugin().value.name.clone(),
-                        .attribute_only = dependency.as_Plugin().value.attribute_only,
-                        .outputs        = as<Clone>(dependency.as_Plugin().value.outputs).clone(),
-                    });
+                    dev_plugin_dependencies.push(
+                        compiler_plugin_dependency(dependency.as_Plugin().value));
                     continue;
                 }
                 if (dependency.is_Pmacro()) {

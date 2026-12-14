@@ -1325,6 +1325,10 @@ __attribute__((attribute_typo)) int gnu;
 struct [[safety::borrowed]] View {};
 struct [[using safety: owner]] Owner {};
 struct [[safety_extra::borrowed]] Unknown {};
+[[ui::compose]] void panel();
+[[using ui: content]] int slot;
+[[ui::comopse]] void typo();
+[[legacy::marker]] int from_legacy;
 )cpp"_str.as_bytes())
                     .is_ok());
     auto created = ClangToolchain::create(lito::config::ToolchainSpec {
@@ -1346,11 +1350,22 @@ struct [[safety_extra::borrowed]] Unknown {};
     ASSERT_TRUE(analyzed.is_ok()) << (analyzed.is_err()
                                           ? rstd::format("{}", analyzed.unwrap_err()).as_str()
                                           : ""_str);
-    auto  scopes      = strings("example"_str);
-    auto& diagnostics = context.language.as_Cpp().options.diagnostics;
-    auto  warnings    = clang_attribute_warnings(
-        analyzed->result.attribute_uses.as_slice(), scopes.as_slice(), diagnostics);
-    ASSERT_EQ(warnings.len(), usize(4));
+    auto  scopes         = strings("example"_str);
+    auto& diagnostics    = context.language.as_Cpp().options.diagnostics;
+    auto  uses           = analyzed->result.attribute_uses.as_slice();
+    auto  without_plugin = clang_attribute_warnings(uses, scopes.as_slice(), diagnostics);
+    ASSERT_EQ(without_plugin.len(), usize(8));
+    EXPECT_TRUE(without_plugin[usize(4)].as_str().contains("unknown attribute 'ui::compose'"_str));
+    auto plugin = cpp::CompilerPluginDependencySpec { .package = "component-plugin"_Str };
+    plugin.attributes.push({ .scope = "ui"_Str, .name = "compose"_Str });
+    plugin.attributes.push({ .scope = "ui"_Str, .name = "content"_Str });
+    auto plugins = Vec<cpp::CompilerPluginDependencySpec>::make();
+    plugins.push(plugin.clone());
+    plugins.push({ .package = "legacy"_Str });
+    auto warnings =
+        clang_attribute_warnings(uses, scopes.as_slice(), diagnostics, plugins.as_slice());
+    ASSERT_EQ(warnings.len(), usize(5));
+    EXPECT_TRUE(warnings[usize(4)].as_str().contains("unknown attribute 'ui::comopse'"_str));
     EXPECT_TRUE(warnings[usize {}].as_str().contains(
         ":10:3: warning: unknown attribute 'attribute_typo'"_str));
     EXPECT_TRUE(warnings[usize(1)].as_str().contains("unknown attribute 'attribute_typo'"_str));

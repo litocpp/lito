@@ -464,6 +464,16 @@
       "type": "object",
       "properties": {
         "attribute-only": { "type": "boolean", "default": false },
+        "attributes": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_]*::[A-Za-z][A-Za-z0-9_]*$",
+            "not": { "pattern": "__|^(clang|gnu|msvc|gsl|omp|std)::" }
+          }
+        },
         "outputs": {
           "type": "object",
           "patternProperties": {

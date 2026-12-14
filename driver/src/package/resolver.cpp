@@ -849,6 +849,7 @@ class PackageGraphResolver {
                 .default_features =
                     declaration.default_features.is_some() ? *declaration.default_features : true,
                 .attribute_only = plugin->as_Plugin().attribute_only,
+                .attributes     = as<Clone>(plugin->as_Plugin().attributes).clone(),
                 .outputs        = as<Clone>(plugin->as_Plugin().outputs).clone(),
             }));
         }

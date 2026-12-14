@@ -1356,6 +1356,7 @@ version = "0.1.0"
 
 [plugin]
 attribute-only = true
+attributes = ["fixture_compiler_plugin::marker"]
 module = "fixture.compiler_plugin"
 sources = ["lib.cppm"]
 
@@ -1382,6 +1383,10 @@ components = { extension = "vui", version = 3 }
     ASSERT_EQ(consumer->dependencies.len(), usize(1));
     EXPECT_TRUE(consumer->dependencies[usize {}].is_Plugin());
     EXPECT_TRUE(consumer->dependencies[usize {}].as_Plugin().value.attribute_only);
+    const auto& attributes = consumer->dependencies[usize {}].as_Plugin().value.attributes;
+    ASSERT_EQ(attributes.len(), usize(1));
+    EXPECT_EQ(attributes[usize {}].scope.as_str(), "fixture_compiler_plugin"_str);
+    EXPECT_EQ(attributes[usize {}].name.as_str(), "marker"_str);
     const auto& outputs = consumer->dependencies[usize {}].as_Plugin().value.outputs;
     ASSERT_EQ(outputs.len(), usize(1));
     EXPECT_EQ(outputs[usize {}].name.as_str(), "components"_str);

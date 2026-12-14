@@ -69,6 +69,15 @@ struct RuntimeResourceManifest {
     PathBuf             path;
 };
 
+struct PluginAttributeManifest : DefaultInClass<PluginAttributeManifest, Clone> {
+    String scope;
+    String name;
+
+    auto clone() const -> PluginAttributeManifest {
+        return { .scope = scope.clone(), .name = name.clone() };
+    }
+};
+
 struct PluginOutputManifest : DefaultInClass<PluginOutputManifest, Clone> {
     String name;
     String extension;
@@ -90,6 +99,7 @@ class PackageTargetManifest {
                 Vec<String>                                             linker_options;)),
               (Plugin,
                (String name; TargetSourceManifest source; bool attribute_only;
+                Vec<PluginAttributeManifest> attributes;
                 Vec<PluginOutputManifest>                      outputs;)),
               (ProcMacro, (String name; TargetSourceManifest source;)),
               (Binary,

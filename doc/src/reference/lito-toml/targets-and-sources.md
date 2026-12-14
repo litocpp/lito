@@ -76,9 +76,28 @@ This controls loading only; plugin dependencies are still resolved and built on 
 Attribute-only plugins must not require execution on sources without their scope. Lito validates
 the manifest name, but does not inspect or enforce attribute registrations inside a plugin's code.
 
+### `[plugin].attributes`
+
+A plugin can declare the exact scoped attributes it handles. This lets a package named
+`component-plugin` provide `[[ui::compose]]` and `[[using ui: content]]` while keeping
+warnings for misspellings such as `[[ui::comopse]]`.
+
+```toml
+[plugin]
+module = "component.plugin"
+attributes = ["ui::compose", "ui::content"]
+```
+
+The list must be nonempty and contain unique `scope::name` entries. Each part follows the
+identifier rules above. The reserved scopes remain unavailable. When `attribute-only = true`,
+every scope must match the package name. Declaring attributes affects diagnostics in
+`lito scan` and builds for targets depending on that plugin. It leaves plugin loading and
+`__has_cpp_attribute` queries unchanged. With the field omitted, the scanner retains the
+original behavior of accepting all attributes under the plugin's exact package name.
+
 Lito reports unknown attributes during source scanning and suppresses duplicate warnings
-from Clang. It recognizes LLVM 23 attribute spellings and leaves plugin scopes to their
-plugins. Even when safety checks are disabled, the scanner skips unknown-attribute warnings
+from Clang. It recognizes LLVM 23 attribute spellings. Even when safety checks are disabled,
+the scanner skips unknown-attribute warnings
 for unscoped `[[unsafe]]` and all attributes in the `safety` namespace, including
 `[[safety::borrowed]]` and `[[using safety: owner]]`. Support queries such as
 `__has_cpp_attribute` still use the active compiler, language mode, and target.

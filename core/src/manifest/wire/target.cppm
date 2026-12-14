@@ -51,6 +51,7 @@ struct TargetFields : TargetSource {
     bool                          link_stdlib { true };
     bool                          host_tool {};
     bool                          attribute_only {};
+    Option<Vec<String>>           attributes;
     Option<PluginOutputs>         outputs;
     Option<Vec<RuntimeResource>>  resources;
     Option<Vec<TargetAttachment>> attach;
@@ -119,9 +120,11 @@ struct Impl<serde::Deserialize, lito::manifest::wire::Target<Kind>> {
             rstd_try(read());
         } else if constexpr (Kind == TargetKind::Plugin) {
             auto attribute_only = serde::DefaultedField<bool>("attribute-only"_str, false);
+            auto attributes     = serde::OptionalField<Vec<String>>("attributes"_str);
             auto outputs = serde::OptionalField<lito::manifest::wire::PluginOutputs>("outputs"_str);
-            rstd_try(read(attribute_only, outputs));
+            rstd_try(read(attribute_only, attributes, outputs));
             result.attribute_only = attribute_only.take();
+            result.attributes     = attributes.take();
             result.outputs        = outputs.take();
         } else if constexpr (Kind == TargetKind::Library) {
             auto name           = serde::OptionalField<String>("name"_str);
