@@ -607,15 +607,26 @@ auto project_host_profile_options(const lito::config::ProjectBuildOptions& optio
     return Ok(rstd::move(result));
 }
 
+enum class ProfileRole
+{
+    Target,
+    Host,
+};
+
 auto make_profile_spec(const BuildConfiguration&               configuration,
                        const lito::manifest::ProjectProfile&   project_profile,
                        const lito::manifest::BuildProfileName& selected_profile,
                        ParsedGlobalBuildOptions                arguments,
-                       lito::artifact::Format                  format = lito::artifact::Format::Elf)
+                       lito::artifact::Format                  format = lito::artifact::Format::Elf,
+                       ProfileRole                             role   = ProfileRole::Target)
     -> lito::manifest::BuildProfileResult<ProfileSpec> {
     auto selected =
         rstd_try(lito::manifest::resolve_build_profile(project_profile, selected_profile));
-    auto profile_source       = rstd::format("profile '{}'", selected.name.as_str());
+    auto profile_source = rstd::format("profile '{}'", selected.name.as_str());
+    if (role == ProfileRole::Host && selected.host_exceptions.is_some()) {
+        selected.exceptions =
+            lito::manifest::BooleanProfileSetting::with_value(*selected.host_exceptions);
+    }
     auto cpp_exceptions       = selected.exceptions.default_value();
     auto cpp_rtti             = selected.rtti.default_value();
     auto cpp_language_sources = CppLanguageSettingSources {

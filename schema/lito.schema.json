@@ -2309,6 +2309,10 @@
         "exceptions": {
           "type": "boolean"
         },
+        "host-exceptions": {
+          "type": "boolean",
+          "description": "Override C++ exceptions for the separate host build. Inherited by child profiles."
+        },
         "rtti": {
           "type": "boolean"
         },

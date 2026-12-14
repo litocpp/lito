@@ -17,7 +17,7 @@ struct ProfileValue {
 struct BuildProfile {
     Option<String>       inherits;
     Option<ProfileValue> optimization, debug, strip, lto;
-    Option<bool>         exceptions, rtti, safety;
+    Option<bool>         exceptions, host_exceptions, rtti, safety;
     Option<Vec<String>>  runpath;
 };
 struct Profiles {
@@ -47,15 +47,16 @@ struct Impl<serde::Deserialize, lito::manifest::wire::BuildProfile> {
     static auto deserialize(D& d)
         -> Result<lito::manifest::wire::BuildProfile, typename D::error_type> {
         using namespace lito::manifest::wire;
-        auto inherits     = serde::OptionalField<String>("inherits"_str);
-        auto optimization = serde::OptionalField<ProfileValue>("opt-level"_str);
-        auto debug        = serde::OptionalField<ProfileValue>("debug"_str);
-        auto strip        = serde::OptionalField<ProfileValue>("strip"_str);
-        auto lto          = serde::OptionalField<ProfileValue>("lto"_str);
-        auto exceptions   = serde::OptionalField<bool>("exceptions"_str);
-        auto rtti         = serde::OptionalField<bool>("rtti"_str);
-        auto safety       = serde::OptionalField<bool>("safety"_str);
-        auto runpath      = serde::OptionalField<Vec<String>>("runpath"_str);
+        auto inherits        = serde::OptionalField<String>("inherits"_str);
+        auto optimization    = serde::OptionalField<ProfileValue>("opt-level"_str);
+        auto debug           = serde::OptionalField<ProfileValue>("debug"_str);
+        auto strip           = serde::OptionalField<ProfileValue>("strip"_str);
+        auto lto             = serde::OptionalField<ProfileValue>("lto"_str);
+        auto exceptions      = serde::OptionalField<bool>("exceptions"_str);
+        auto host_exceptions = serde::OptionalField<bool>("host-exceptions"_str);
+        auto rtti            = serde::OptionalField<bool>("rtti"_str);
+        auto safety          = serde::OptionalField<bool>("safety"_str);
+        auto runpath         = serde::OptionalField<Vec<String>>("runpath"_str);
         rstd_try(serde::deserialize_record(d,
                                            serde::UnknownFieldPolicy::Reject,
                                            inherits,
@@ -64,18 +65,20 @@ struct Impl<serde::Deserialize, lito::manifest::wire::BuildProfile> {
                                            strip,
                                            lto,
                                            exceptions,
+                                           host_exceptions,
                                            rtti,
                                            safety,
                                            runpath));
-        return Ok(BuildProfile { .inherits     = inherits.take(),
-                                 .optimization = optimization.take(),
-                                 .debug        = debug.take(),
-                                 .strip        = strip.take(),
-                                 .lto          = lto.take(),
-                                 .exceptions   = exceptions.take(),
-                                 .rtti         = rtti.take(),
-                                 .safety       = safety.take(),
-                                 .runpath      = runpath.take() });
+        return Ok(BuildProfile { .inherits        = inherits.take(),
+                                 .optimization    = optimization.take(),
+                                 .debug           = debug.take(),
+                                 .strip           = strip.take(),
+                                 .lto             = lto.take(),
+                                 .exceptions      = exceptions.take(),
+                                 .host_exceptions = host_exceptions.take(),
+                                 .rtti            = rtti.take(),
+                                 .safety          = safety.take(),
+                                 .runpath         = runpath.take() });
     }
 };
 template<>

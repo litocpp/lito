@@ -25,6 +25,11 @@ package graph and participates in compiler, BMI, and artifact identities.
 - `inherits` names a parent. It is required for custom profiles and forbidden for built-in `debug`,
   `release`, and `plain`.
 - `exceptions` and `rtti` are booleans inherited from the parent profile.
+- `host-exceptions` optionally overrides `exceptions` in the host build of tools and compiler
+  extensions. Child profiles inherit the override. Omit it to follow the selected profile's
+  `exceptions` setting. The target build keeps its own setting. For example, set `exceptions = true`,
+  `host-exceptions = false`, and `rtti = false` when a tool shares a library with a compiler
+  extension and the target uses C++ exceptions.
 - `safety` is a boolean inherited from the parent profile. It defaults to `false`.
 - `opt-level` is integer `0`, `1`, `2`, or `3`, or string `"s"` or `"z"`.
 - `debug` is boolean; integer `0`, `1`, or `2`; or `"none"`, `"line-directives-only"`,
@@ -164,9 +169,12 @@ Package and external dependency conditions share the same context:
 Normal and development package dependencies with only `usage = "link"` also accept
 `build.link-stdlib`. This boolean uses the final link target's `link-stdlib` value, including
 through static dependencies. Each shared library evaluates its private dependencies for its own
-link. Package selection retains the dependency and its feature requests if either boolean value
-matches. Both modes share the same compiled library. Only matching edges contribute archives,
-system libraries and other transitive inputs to each link.
+link. When a static library is selected as the root of a bare WebAssembly module, the
+implicit module link uses `build.link-stdlib = false`. A binary that consumes the same archive
+still evaluates the dependency using its own link settings. Package selection retains the
+dependency and its feature requests if either boolean value matches. Both modes share the same
+compiled library. Only matching edges contribute archives, system libraries and other transitive
+inputs to each link.
 
 ```toml
 [dependencies]

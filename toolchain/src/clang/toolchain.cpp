@@ -658,7 +658,8 @@ auto ClangToolchain::prepare_target_cxx_support(cpp::CppCompileOptions& options,
           "int);\n"
           "unsigned long strtoul(const char*, char**, int);\n"
           "unsigned long long strtoull(const char*, char**, int);\n"
-          "int rand(void); void srand(unsigned); void abort(void); int atexit(void "
+          "int rand(void); void srand(unsigned); __attribute__((noreturn)) void abort(void);\n"
+          "int atexit(void "
           "(*)(void));\n"
           "void exit(int); void _Exit(int); char* getenv(const char*); int system(const "
           "char*);\n"
@@ -1727,6 +1728,9 @@ auto ClangToolchain::link_executable(ref<rstd::path::Path>              output_p
             toolchain::command::push_option(command, "-Wl,--no-entry"_str);
         }
         toolchain::command::push_option(command, "-nostdlib"_str);
+        if (language == lito::manifest::PackageLanguage::Cpp && context.exceptions) {
+            toolchain::clang_options::push_wasm_exception_linker_options(command);
+        }
         if (context.wasm->export_memory) {
             toolchain::command::push_option(command, "-Wl,--export-memory"_str);
         }

@@ -283,6 +283,49 @@ safety = false
     }
 }
 
+TEST_F(BuildProfile, HostExceptionsOverrideIsInheritedAndIsolated) {
+    auto project = manifest_project("host-profile"_str, R"toml([package]
+name = "host-profile"
+version = "0.1.0"
+[lib]
+module = "host.profile"
+
+[profile.base]
+exceptions = true
+rtti = false
+
+[profile.tools]
+inherits = "release"
+host-exceptions = false
+
+[profile.web]
+inherits = "tools"
+)toml"_str);
+    ASSERT_TRUE(project.is_ok());
+    auto graph = lito::package::resolve_package_graph(project->root.as_path());
+    ASSERT_TRUE(graph.is_ok());
+    const auto profiles = graph->profile.clone();
+    auto       resolve  = [&](ref<str> name, lito::cpp::ProfileRole role) {
+        return lito::cpp::make_profile_spec(configuration(),
+                                            profiles,
+                                            build_profile(name),
+                                            lito::cpp::ParsedGlobalBuildOptions {},
+                                            lito::artifact::Format::Elf,
+                                            role);
+    };
+    auto target = resolve("web"_str, lito::cpp::ProfileRole::Target);
+    auto host   = resolve("web"_str, lito::cpp::ProfileRole::Host);
+    auto normal = resolve("release"_str, lito::cpp::ProfileRole::Host);
+    ASSERT_TRUE(target.is_ok());
+    ASSERT_TRUE(host.is_ok());
+    ASSERT_TRUE(normal.is_ok());
+    EXPECT_TRUE(target->cpp.language.exceptions);
+    EXPECT_FALSE(host->cpp.language.exceptions);
+    EXPECT_TRUE(normal->cpp.language.exceptions);
+    EXPECT_FALSE(host->cpp.language.rtti);
+    EXPECT_TRUE(lito::cpp::check_build_environment(*target, *host).is_some());
+}
+
 TEST_F(BuildProfile, BaseProfileIsInheritedAndSelectableProfilesCanOverrideIt) {
     auto project = manifest_project("base-profile"_str, R"toml([package]
 name = "fixture-base-profile"

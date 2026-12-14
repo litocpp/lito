@@ -1419,20 +1419,25 @@ auto adapt_package_graph_metadata(lito::package::ResolvedPackageGraph        gra
             }
             auto target_link =
                 rstd_try(resolve_target_link(package.manifest, manifest_target, link, format));
-            auto target_usage = clone_usage(package.manifest.usage,
-                                            arguments,
-                                            interface_arguments,
-                                            cpp_requirements,
-                                            target_link);
+            auto       target_usage  = clone_usage(package.manifest.usage,
+                                                   arguments,
+                                                   interface_arguments,
+                                                   cpp_requirements,
+                                                   target_link);
+            const auto artifact_kind = target_artifact_kind(manifest_target);
+            // A selected Wasm archive also produces a standalone module linked with -nostdlib.
+            const bool wasm_archive = format == lito::artifact::Format::WebAssembly &&
+                                      artifact_kind == ArtifactKind::StaticLibrary;
             targets.push(ResolvedTarget {
                 .id                      = rstd::move(id),
                 .package_source_identity = package.source_identity.clone(),
-                .artifact_kind           = target_artifact_kind(manifest_target),
+                .artifact_kind           = artifact_kind,
                 .language                = package_language,
                 .artifact_name =
                     String::make(lito::manifest::package_target_artifact_name(manifest_target)),
-                .link_stdlib = lito::manifest::package_target_links_stdlib(manifest_target),
-                .host_tool   = lito::manifest::package_target_is_host_tool(manifest_target),
+                .link_stdlib =
+                    ! wasm_archive && lito::manifest::package_target_links_stdlib(manifest_target),
+                .host_tool = lito::manifest::package_target_is_host_tool(manifest_target),
                 .llvm_dev = manifest_target.is_Plugin() ||
                             (manifest_target.is_Library() && manifest_target.as_Library().llvm_dev),
                 .source   = rstd::move(source),

@@ -118,9 +118,10 @@ auto parse_build_profile(ref<str> name, wire::BuildProfile value)
             .value = String::make(text),
         });
     }
-    result.exceptions = value.exceptions;
-    result.rtti       = value.rtti;
-    result.safety     = value.safety;
+    result.exceptions      = value.exceptions;
+    result.host_exceptions = value.host_exceptions;
+    result.rtti            = value.rtti;
+    result.safety          = value.safety;
     if (value.optimization.is_some())
         result.optimization = Some(rstd_try(parse_profile_optimization(
             *value.optimization, rstd::format("{}.opt-level", context.as_str()).as_str())));

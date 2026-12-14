@@ -248,10 +248,7 @@ auto append_typed_options(Vec<String>&                  command,
     toolchain::command::push_option(command,
                                     options.language.rtti ? toolchain::clang_options::RTTI
                                                           : toolchain::clang_options::NO_RTTI);
-    toolchain::command::push_option(command,
-                                    options.language.exceptions
-                                        ? toolchain::clang_options::EXCEPTIONS
-                                        : toolchain::clang_options::NO_EXCEPTIONS);
+    toolchain::clang_options::push_exception_options(command, target, options.language.exceptions);
     for (const auto& option : options.vendor) {
         if (semantic_only && (option.effect == cpp::CppVendorOptionEffect::Codegen ||
                               option.effect == cpp::CppVendorOptionEffect::Diagnostic)) {

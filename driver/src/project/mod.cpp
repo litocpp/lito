@@ -798,7 +798,8 @@ auto resolve_project_session(const lito::package::PackageSelection&         sele
 
 auto prepare_project_profile(ResolvedProjectSession&                 session,
                              const cpp::BuildConfiguration&          configuration,
-                             const lito::manifest::BuildProfileName& profile)
+                             const lito::manifest::BuildProfileName& profile,
+                             cpp::ProfileRole role = cpp::ProfileRole::Target)
     -> ProjectResult<empty> {
     if (session.prepared_profile.is_some()) return Ok(empty {});
     auto        effective = configuration.clone();
@@ -813,7 +814,8 @@ auto prepare_project_profile(ResolvedProjectSession&                 session,
                                                            session.project.selection.graph.profile,
                                                            profile,
                                                            rstd::move(session.build_arguments),
-                                                           format));
+                                                           format,
+                                                           role));
     rstd_try(cpp::apply_build_platform(resolved, session.platform));
     session.prepared_profile = Some(rstd::move(resolved));
     return Ok(empty {});
@@ -1466,8 +1468,10 @@ auto resolve_build_project(const lito::package::PackageSelection&         select
         }
         host_session.project.selection = rstd::move(host_selection).unwrap();
         rstd_try(prepare_project_profile(*session, prepared.configuration, profile));
-        rstd_try(prepare_project_profile(
-            host_session, host_conditions.resolved->configuration, profile));
+        rstd_try(prepare_project_profile(host_session,
+                                         host_conditions.resolved->configuration,
+                                         profile,
+                                         cpp::ProfileRole::Host));
         auto        difference      = Option<ref<str>> {};
         const auto& target_platform = session->platform;
         const auto& host_platform   = host_session.platform;

@@ -43,6 +43,7 @@ struct LinkTargetContext {
     };
     Option<lito::compiler::MicrosoftRuntimeLibrary> microsoft_runtime_library;
     bool                                            link_standard_library { true };
+    bool                                            exceptions { false };
     Option<lito::config::WasmToolchainSpec>         wasm;
     LinkOutputKind                                  output { LinkOutputKind::Executable };
     Option<String>                                  soname;

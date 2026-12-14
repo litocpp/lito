@@ -84,6 +84,13 @@ stdlib = "auto"
 linear-memory export. `processor` optionally names a package that is an active `usage = "tool"`
 dependency of the target build and exposes exactly one host-tool executable.
 
+For `wasm32-unknown-unknown`, the C++ profile setting `exceptions = true` selects native
+WebAssembly exception handling with `try_table`. The engine must support these instructions,
+and the package must supply the C++ exception ABI. Use `exceptions = false` to compile without
+C++ exceptions. When targeting LLVM 22 with a runtime that defines `__cpp_exception` in inline
+assembly, set `lto = false`. Otherwise wasm-ld can classify the tag as a function in bitcode.
+See [LLVM issue 195311](https://github.com/llvm/llvm-project/issues/195311).
+
 The processor runs after linking through artifact processor protocol 1. Its returned file set
 becomes the final artifact, including companion files such as JavaScript modules and TypeScript
 declarations. Processing participates in build caching and the public outputs report. Setting

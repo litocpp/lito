@@ -77,6 +77,24 @@ constexpr auto standard_library(lito::config::StandardLibrary   value,
     return {};
 }
 
+inline void
+push_exception_options(Vec<String>& command, const lito::system::TargetInfo& target, bool enabled) {
+    if (! enabled || target.triple.as_str() != "wasm32-unknown-unknown"_str) {
+        command.push(String::make(enabled ? EXCEPTIONS : NO_EXCEPTIONS));
+        return;
+    }
+    // Clang 22 still defaults to the legacy try/catch encoding.
+    command.push("-fwasm-exceptions"_Str);
+    command.push("-mllvm"_Str);
+    command.push("-wasm-use-legacy-eh=false"_Str);
+}
+
+inline void push_wasm_exception_linker_options(Vec<String>& command) {
+    // wasm-ld runs its own LLVM backend for bitcode, without the driver's cc1 options.
+    command.push(
+        "-Wl,-mllvm,-exception-model=wasm,-mllvm,-wasm-enable-eh,-mllvm,-wasm-use-legacy-eh=false"_Str);
+}
+
 inline void push_standard_library_linker_options(Vec<String>&                    command,
                                                  lito::config::StandardLibrary   value,
                                                  const lito::system::TargetInfo& target,

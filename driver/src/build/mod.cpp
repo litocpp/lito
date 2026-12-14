@@ -406,6 +406,7 @@ auto build_link_target(const BuildRequest&                 request,
         .standard_library_runtime  = configuration.standard_library_runtime,
         .microsoft_runtime_library = microsoft_runtime_library,
         .link_standard_library     = target_spec.link_stdlib,
+        .exceptions                = plan.profile->cpp.language.exceptions,
         .wasm = configuration.toolchain.wasm.is_some() ? Some(configuration.toolchain.wasm->clone())
                                                        : Option<lito::config::WasmToolchainSpec> {},
         .import_library = as<Clone>(import_library).clone(),
@@ -2150,6 +2151,7 @@ auto execute_build(const BuildRequest&                       request,
                 .standard_library_runtime  = project.configuration.standard_library_runtime,
                 .microsoft_runtime_library = microsoft_runtime_library,
                 .link_standard_library     = target_spec.link_stdlib,
+                .exceptions                = package_plan.profile->cpp.language.exceptions,
                 .wasm                      = Some(project.configuration.toolchain.wasm->clone()),
             };
             auto target_identity = lito::package::package_target_id_text(target_spec.id);

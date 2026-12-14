@@ -2105,6 +2105,57 @@ assert(not pcall(lito.host_tool, target, "generator", "generate"))
     EXPECT_TRUE(executed);
 }
 
+TEST_F(BuildCommand, BareWasmLibraryResolvesNoStdLinkDependencies) {
+    constexpr ProjectFile files[] = {
+        { "lito.toml"_str, R"toml([package]
+name = "wasm-root"
+version = "0.1.0"
+standard = "c++23"
+[lib]
+module = "wasm.root"
+sources = ["lib.cppm"]
+[dependencies]
+runtime = { path = "runtime", usage = "link", condition = "!build.link-stdlib" }
+)toml"_str },
+        { "lib.cppm"_str, R"cpp(export module wasm.root;
+extern "C" int runtime_value();
+extern "C" [[clang::export_name("answer")]] int answer() { return runtime_value(); }
+)cpp"_str },
+        { "runtime/lito.toml"_str, R"toml([package]
+name = "runtime"
+version = "0.1.0"
+standard = "c++23"
+[lib]
+module = "wasm.runtime"
+sources = ["lib.cppm"]
+)toml"_str },
+        { "runtime/lib.cppm"_str,
+          "export module wasm.runtime;\nextern \"C\" int runtime_value() { return 42; }\n"_str },
+    };
+    auto project = materialize("wasm-root"_str, files);
+    ASSERT_TRUE(project.is_ok());
+    auto request = build_request(
+        project->root.as_path(), build_root("wasm-root"_str).as_path(), Vec<String>::make());
+    request.configuration.toolchain.target = lito::config::ToolchainTargetSelection::Config(
+        "unknown"_Str, lito::system::require_architecture("wasm32"_str).unwrap(), None(), None());
+    request.configuration.toolchain.wasm   = Some(lito::config::WasmToolchainSpec {});
+    request.configuration.standard_library = lito::config::StandardLibrarySelection::Libcxx;
+    auto result                            = lito::build(request);
+    if (result.is_err()) {
+        rstd::test::fail_current(
+            error_chain_text(result.unwrap_err()).as_str(), __FILE__, __LINE__, true);
+        return;
+    }
+    auto found = false;
+    for (const auto& artifact : result->product.artifacts) {
+        if (artifact.target.package != "wasm-root"_str) continue;
+        EXPECT_EQ(artifact.format, lito::artifact::Format::WebAssembly);
+        EXPECT_EQ(artifact.primary.content_type, "application/wasm"_str);
+        found = true;
+    }
+    EXPECT_TRUE(found);
+}
+
 TEST_F(BuildCommand, ToolDependencyRunsOnHostWhileGeneratingWasmSources) {
     constexpr ProjectFile files[] = {
         { "lito.toml"_str, R"toml([package]

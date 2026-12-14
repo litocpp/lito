@@ -131,6 +131,7 @@ struct BuildProfileDefinition {
     BuildProfileName                  name;
     Option<BuildProfileName>          inherits;
     Option<bool>                      exceptions;
+    Option<bool>                      host_exceptions;
     Option<bool>                      rtti;
     Option<bool>                      safety;
     Option<Optimization>              optimization;
@@ -141,14 +142,15 @@ struct BuildProfileDefinition {
 
     auto clone() const -> BuildProfileDefinition {
         auto result = BuildProfileDefinition {
-            .name         = name.clone(),
-            .exceptions   = exceptions,
-            .rtti         = rtti,
-            .safety       = safety,
-            .optimization = optimization,
-            .debug_info   = debug_info,
-            .strip        = strip,
-            .lto          = lto,
+            .name            = name.clone(),
+            .exceptions      = exceptions,
+            .host_exceptions = host_exceptions,
+            .rtti            = rtti,
+            .safety          = safety,
+            .optimization    = optimization,
+            .debug_info      = debug_info,
+            .strip           = strip,
+            .lto             = lto,
         };
         if (inherits.is_some()) result.inherits = Some(inherits->clone());
         if (runpath.is_some()) result.runpath = Some(runpath->clone());
@@ -166,6 +168,7 @@ struct ResolvedBuildProfile {
     BuildProfileName                          name;
     BuildProfileFamily                        family { BuildProfileFamily::Debug };
     BooleanProfileSetting                     exceptions;
+    Option<bool>                              host_exceptions;
     BooleanProfileSetting                     rtti;
     bool                                      safety {};
     ProfileSetting<Optimization>              optimization;
@@ -295,6 +298,7 @@ auto apply_definition(ResolvedBuildProfile profile, const BuildProfileDefinition
     if (value.exceptions.is_some()) {
         profile.exceptions = BooleanProfileSetting::with_value(*value.exceptions);
     }
+    if (value.host_exceptions.is_some()) profile.host_exceptions = value.host_exceptions;
     if (value.rtti.is_some()) profile.rtti = BooleanProfileSetting::with_value(*value.rtti);
     if (value.safety.is_some()) profile.safety = *value.safety;
     if (value.optimization.is_some()) {

@@ -970,6 +970,33 @@ TEST(ClangToolchain, RemovesTransientBmiOnlyObject) {
     EXPECT_TRUE(rstd::fs::remove_dir_all(directory.as_path()).is_ok());
 }
 
+TEST(ClangToolchain, SelectsStandardWasmExceptionsForBareCpp) {
+    auto wasm    = lito::system::parse_target_info("wasm32-unknown-unknown"_str).unwrap();
+    auto native  = lito::system::parse_target_info("x86_64-unknown-linux-gnu"_str).unwrap();
+    auto options = Vec<String>::make();
+    toolchain::clang_options::push_exception_options(options, wasm, true);
+    ASSERT_EQ(options.len(), usize(3));
+    EXPECT_EQ(options[usize(0)].as_str(), "-fwasm-exceptions"_str);
+    EXPECT_EQ(options[usize(1)].as_str(), "-mllvm"_str);
+    EXPECT_EQ(options[usize(2)].as_str(), "-wasm-use-legacy-eh=false"_str);
+
+    options.clear();
+    toolchain::clang_options::push_exception_options(options, wasm, false);
+    ASSERT_EQ(options.len(), usize(1));
+    EXPECT_EQ(options[usize(0)].as_str(), "-fno-exceptions"_str);
+    options.clear();
+    toolchain::clang_options::push_exception_options(options, native, true);
+    ASSERT_EQ(options.len(), usize(1));
+    EXPECT_EQ(options[usize(0)].as_str(), "-fexceptions"_str);
+
+    options.clear();
+    toolchain::clang_options::push_wasm_exception_linker_options(options);
+    ASSERT_EQ(options.len(), usize(1));
+    EXPECT_EQ(
+        options[usize(0)].as_str(),
+        "-Wl,-mllvm,-exception-model=wasm,-mllvm,-wasm-enable-eh,-mllvm,-wasm-use-legacy-eh=false"_str);
+}
+
 TEST(ClangToolchain, MapsStandardLibraryLinkPolicy) {
     using Library = lito::config::StandardLibrary;
     auto linux    = lito::system::parse_target_info("x86_64-unknown-linux-gnu"_str).unwrap();
