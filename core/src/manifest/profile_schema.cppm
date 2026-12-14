@@ -149,9 +149,10 @@ auto parse_project_profile(Option<wire::Profiles> value)
     if (value.is_none()) return Ok(Option<ProjectProfile> {});
     auto profile = ProjectProfile {};
     if (value->base.is_some()) {
-        profile.base.exceptions = value->base->exceptions;
-        profile.base.rtti       = value->base->rtti;
-        profile.base.safety     = value->base->safety;
+        profile.base.exceptions      = value->base->exceptions;
+        profile.base.host_exceptions = value->base->host_exceptions;
+        profile.base.rtti            = value->base->rtti;
+        profile.base.safety          = value->base->safety;
     }
     if (value->exceptions.is_some()) {
         if (profile.base.exceptions.is_some())

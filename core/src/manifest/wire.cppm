@@ -79,6 +79,7 @@ struct CMakeHostTool {
 
 struct BaseProfile {
     Option<bool> exceptions;
+    Option<bool> host_exceptions;
     Option<bool> rtti;
     Option<bool> safety;
 };
@@ -290,15 +291,21 @@ struct Impl<serde::Deserialize, lito::manifest::wire::BaseProfile> {
     template<typename Deserializer>
     static auto deserialize(Deserializer& deserializer)
         -> Result<lito::manifest::wire::BaseProfile, typename Deserializer::error_type> {
-        auto exceptions = serde::OptionalField<bool>("exceptions"_str);
-        auto rtti       = serde::OptionalField<bool>("rtti"_str);
-        auto safety     = serde::OptionalField<bool>("safety"_str);
-        rstd_try(serde::deserialize_record(
-            deserializer, serde::UnknownFieldPolicy::Reject, exceptions, rtti, safety));
+        auto exceptions      = serde::OptionalField<bool>("exceptions"_str);
+        auto host_exceptions = serde::OptionalField<bool>("host-exceptions"_str);
+        auto rtti            = serde::OptionalField<bool>("rtti"_str);
+        auto safety          = serde::OptionalField<bool>("safety"_str);
+        rstd_try(serde::deserialize_record(deserializer,
+                                           serde::UnknownFieldPolicy::Reject,
+                                           exceptions,
+                                           host_exceptions,
+                                           rtti,
+                                           safety));
         return Ok(lito::manifest::wire::BaseProfile {
-            .exceptions = exceptions.take(),
-            .rtti       = rtti.take(),
-            .safety     = safety.take(),
+            .exceptions      = exceptions.take(),
+            .host_exceptions = host_exceptions.take(),
+            .rtti            = rtti.take(),
+            .safety          = safety.take(),
         });
     }
 };

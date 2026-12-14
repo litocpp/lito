@@ -11,25 +11,35 @@ replacement cannot both be declared in one manifest.
 ## `[profile.base]`
 
 `exceptions` and `rtti` are booleans and both default to `true`. `base` is the common root inherited
-by `debug`, `release`, `plain`, and all custom profiles. It cannot declare `inherits`, cannot be used
-as an explicit parent, and cannot be selected with `--profile`.
+by `debug`, `release`, `relwithdebinfo`, `plain`, and all custom profiles. It cannot declare
+`inherits`, serve as an explicit parent, or be selected with `--profile`.
+
+`host-exceptions` is an optional boolean. It sets the C++ exception policy for host tools
+and their dependencies across all profiles. A more specific profile can override it. When
+the inheritance chain contains no override, the host follows the selected profile's
+`exceptions` setting. The target keeps its own setting.
+
+```toml
+[profile.base]
+exceptions = true
+host-exceptions = false
+rtti = false
+```
 
 `safety` is a boolean and defaults to `false`. A selectable profile can override the inherited value.
 
-A selectable profile may fix either setting. `plain` otherwise treats the inherited values as
-fallbacks that global C++ build inputs may override. The effective setting applies to the complete
-package graph and participates in compiler, BMI, and artifact identities.
+A selectable profile may fix `exceptions` and `rtti` individually. Otherwise `plain` treats
+their inherited values as fallbacks that global C++ build inputs may override. An explicit
+`host-exceptions` value fixes the host exception setting even for `plain`. Effective settings
+participate in compiler, BMI, and artifact identities.
 
 ## `[profile.NAME]`
 
 - `inherits` names a parent. It is required for custom profiles and forbidden for built-in `debug`,
-  `release`, and `plain`.
+  `release`, `relwithdebinfo`, and `plain`.
 - `exceptions` and `rtti` are booleans inherited from the parent profile.
-- `host-exceptions` optionally overrides `exceptions` in the host build of tools and compiler
-  extensions. Child profiles inherit the override. Omit it to follow the selected profile's
-  `exceptions` setting. The target build keeps its own setting. For example, set `exceptions = true`,
-  `host-exceptions = false`, and `rtti = false` when a tool shares a library with a compiler
-  extension and the target uses C++ exceptions.
+- `host-exceptions` overrides the host exception setting inherited from the parent profile.
+  It can also be set in [`profile.base`](#profilebase).
 - `safety` is a boolean inherited from the parent profile. It defaults to `false`.
 - `opt-level` is integer `0`, `1`, `2`, or `3`, or string `"s"` or `"z"`.
 - `debug` is boolean; integer `0`, `1`, or `2`; or `"none"`, `"line-directives-only"`,

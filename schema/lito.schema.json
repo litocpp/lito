@@ -2310,8 +2310,7 @@
           "type": "boolean"
         },
         "host-exceptions": {
-          "type": "boolean",
-          "description": "Override C++ exceptions for the separate host build. Inherited by child profiles."
+          "$ref": "#/definitions/hostExceptions"
         },
         "rtti": {
           "type": "boolean"
@@ -2386,6 +2385,10 @@
       },
       "additionalProperties": false
     },
+    "hostExceptions": {
+      "type": "boolean",
+      "description": "Override C++ exceptions in the host build. Inherited by child profiles. Without an override the host follows the selected profile's exceptions setting."
+    },
     "baseBuildProfile": {
       "type": "object",
       "description": "The non-selectable common root inherited by every build profile.",
@@ -2393,6 +2396,9 @@
         "exceptions": {
           "type": "boolean",
           "default": true
+        },
+        "host-exceptions": {
+          "$ref": "#/definitions/hostExceptions"
         },
         "rtti": {
           "type": "boolean",

@@ -440,7 +440,7 @@ path = {json.dumps(sys.executable)}
 ''')
     write("generate/build.lua", aggregate("bin", "generate", "int value() { return %d; }"))
     write("lito.toml", host_manifest + '''
-[profile.release]
+[profile.base]
 exceptions = true
 host-exceptions = false
 rtti = false

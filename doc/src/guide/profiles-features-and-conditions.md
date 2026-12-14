@@ -24,8 +24,12 @@ exceptions = false
 rtti = false
 ```
 
+Set `host-exceptions` in `[profile.base]` to give host tools a common exception policy.
+For example, a project can enable `exceptions` for the application and set
+`host-exceptions = false` for its generators. A named profile can override this setting.
+
 `base` cannot be selected or used as an explicit `inherits` target. A built-in or custom profile
-may fix either setting. Otherwise `plain` and profiles inheriting it allow global C++ build inputs
+may fix `exceptions` or `rtti`. Otherwise `plain` and profiles inheriting it allow global C++ build inputs
 to override the inherited fallback; the effective result still applies consistently to the
 complete build graph. The legacy `profile.exceptions` and `profile.rtti` spellings remain accepted
 for this version but are deprecated.
@@ -39,8 +43,8 @@ debug = "line-tables-only"
 lto = "thin"
 ```
 
-Built-in `debug`, `release`, and `plain` inherit `base`; they may be customized directly but cannot
-declare `inherits`.
+Built-in `debug`, `release`, `relwithdebinfo`, and `plain` inherit `base`. They may be customized
+directly but cannot declare `inherits`.
 Every other profile must inherit another profile, and inheritance cycles are rejected. A packaging
 profile can keep selected fields fixed while delegating the others:
 

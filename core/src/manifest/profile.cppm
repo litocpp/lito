@@ -160,6 +160,7 @@ struct BuildProfileDefinition {
 
 struct BaseProfileDefinition {
     Option<bool> exceptions;
+    Option<bool> host_exceptions;
     Option<bool> rtti;
     Option<bool> safety;
 };
@@ -323,13 +324,14 @@ auto apply_runpath_override(ResolvedBuildProfile profile, const ProfileRunpathOv
 }
 
 struct ResolvedBaseProfile {
-    bool exceptions { true };
-    bool rtti { true };
-    bool safety {};
+    bool         exceptions { true };
+    Option<bool> host_exceptions;
+    bool         rtti { true };
+    bool         safety {};
 };
 
 auto resolve_base_profile(const ProjectProfile& project) -> ResolvedBaseProfile {
-    auto profile = ResolvedBaseProfile {};
+    auto profile = ResolvedBaseProfile { .host_exceptions = project.base.host_exceptions };
     if (project.base.exceptions.is_some()) profile.exceptions = *project.base.exceptions;
     if (project.base.rtti.is_some()) profile.rtti = *project.base.rtti;
     if (project.base.safety.is_some()) profile.safety = *project.base.safety;
@@ -353,11 +355,12 @@ auto resolve_profile(const ProjectProfile&          project,
     if (is_builtin_profile(name)) {
         const auto base    = resolve_base_profile(project);
         auto       profile = ResolvedBuildProfile {
-            .name       = BuildProfileName { .value = String::make(name) },
-            .family     = BuildProfileFamily::Plain,
-            .exceptions = BooleanProfileSetting::with_value(base.exceptions),
-            .rtti       = BooleanProfileSetting::with_value(base.rtti),
-            .safety     = base.safety,
+            .name            = BuildProfileName { .value = String::make(name) },
+            .family          = BuildProfileFamily::Plain,
+            .exceptions      = BooleanProfileSetting::with_value(base.exceptions),
+            .host_exceptions = base.host_exceptions,
+            .rtti            = BooleanProfileSetting::with_value(base.rtti),
+            .safety          = base.safety,
         };
         if (name == "debug"_str) {
             profile.family       = BuildProfileFamily::Debug;

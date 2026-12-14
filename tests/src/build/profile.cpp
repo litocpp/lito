@@ -338,10 +338,12 @@ sources = ["main.cpp"]
 
 [profile.base]
 exceptions = false
+host-exceptions = true
 rtti = false
 safety = true
 
 [profile.release]
+host-exceptions = false
 rtti = true
 safety = false
 
@@ -362,6 +364,10 @@ exceptions = true
     ASSERT_TRUE(plain.is_ok());
     ASSERT_TRUE(release.is_ok());
     ASSERT_TRUE(perf.is_ok());
+    EXPECT_TRUE(debug->host_exceptions && *debug->host_exceptions);
+    EXPECT_TRUE(plain->host_exceptions && *plain->host_exceptions);
+    EXPECT_TRUE(release->host_exceptions && ! *release->host_exceptions);
+    EXPECT_TRUE(perf->host_exceptions && ! *perf->host_exceptions);
     EXPECT_FALSE(debug->exceptions.is_delegated());
     EXPECT_FALSE(debug->rtti.is_delegated());
     EXPECT_FALSE(profile_bool(debug->exceptions));
