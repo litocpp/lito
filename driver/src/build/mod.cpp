@@ -31,7 +31,7 @@ import :build.compile.database;
 import :build.action_graph.native;
 import :build.profiling;
 import :build.project;
-import :package.module_catalog;
+import :registry.graph;
 import :build.plugin;
 import :build.safety;
 import :build.proc_macro;
@@ -2524,8 +2524,8 @@ auto build_and_publish(const BuildRequest&                       request,
 
 auto resolve_build_for_recipe(const BuildRequest&               request,
                               lito::workspace::WorkspaceCatalog catalog,
-                              const ResolvedProcessEnvironment& environment)
-    -> BuildResult<ResolvedBuildProject> {
+                              const ResolvedProcessEnvironment& environment,
+                              RecipeSelector* recipe) -> BuildResult<ResolvedBuildProject> {
     auto tool_resolver =
         lito::tools::ToolResolver(environment, request.tools.clone(), request.tool_reporter);
     auto profile   = request.profile.is_some()
@@ -2546,7 +2546,9 @@ auto resolve_build_for_recipe(const BuildRequest&               request,
         execution.jobs,
         request.observer,
         Some(rstd::move(catalog)),
-        request.registries.is_some() ? rstd::addressof(*request.registries) : nullptr);
+        request.registries.is_some() ? rstd::addressof(*request.registries) : nullptr,
+        {},
+        recipe);
     if (resolved.is_err()) return Err(BuildError::Project(rstd::move(resolved).unwrap_err()));
     return Ok(rstd::move(resolved).unwrap());
 }
@@ -2558,38 +2560,29 @@ auto build_and_publish_resolved_project(const BuildRequest&               reques
         request, None(), Some(rstd::move(project)), rstd::addressof(environment));
 }
 
-auto resolve_pack_script_dependencies(const BuildRequest&               request,
-                                      lito::workspace::WorkspaceCatalog catalog,
-                                      const ResolvedProcessEnvironment& environment,
-                                      const CompletedBuildProduct&      product,
-                                      ref<str> name) -> BuildResult<PackScriptDependencies> {
-    auto target = parse_target_info(product.target.as_str());
-    if (target.is_err()) {
-        return Err(BuildError::Message(rstd::format("completed build target '{}' is invalid: {}",
-                                                    product.target.as_str(),
-                                                    rstd::move(target).unwrap_err())));
-    }
-    auto sources    = request.sources.clone();
+auto resolve_completed_build_selection(const BuildRequest&                   build,
+                                       lito::workspace::WorkspaceCatalog     workspace,
+                                       const ResolvedProcessEnvironment&     environment,
+                                       const CompletedBuildProduct&          product,
+                                       const TargetInfo&                     target,
+                                       lito::registry::RegistryGraphProvider registry)
+    -> ProjectResult<lito::package::ResolvedPackageSelection> {
+    auto sources    = build.sources.clone();
     sources.network = lito::source::NetworkPolicy::Offline;
     sources.source_bundles.clear();
-    auto selection = resolve_existing_project_selection(
-        request.selection,
-        request.purpose,
+    return resolve_existing_project_selection(
+        build.selection,
+        build.purpose,
         sources,
-        request.lock,
-        *target,
+        build.lock,
+        target,
         environment,
         usize(1),
-        request.observer,
-        Some(rstd::move(catalog)),
-        request.registries.is_some() ? rstd::addressof(*request.registries) : nullptr,
-        {},
+        build.observer,
+        Some(rstd::move(workspace)),
+        build.registries.is_some() ? rstd::addressof(*build.registries) : nullptr,
+        registry,
         rstd::addressof(product.conditions));
-    if (selection.is_err()) return Err(BuildError::Project(rstd::move(selection).unwrap_err()));
-    auto dependencies = pack_script_dependencies(*selection, name);
-    if (dependencies.is_err())
-        return Err(BuildError::Package(rstd::move(dependencies).unwrap_err()));
-    return Ok(rstd::move(dependencies).unwrap());
 }
 
 auto build_and_publish_resolved_project(BuildRequest                          request,

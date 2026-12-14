@@ -116,6 +116,7 @@ target_sources(
          src/install/package.cppm
          src/install/path.cppm
          src/install/plan.cppm
+         src/install/project.cppm
          src/install/recipe.cppm
          src/install/request.cppm
          src/install/result.cppm

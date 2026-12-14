@@ -41,6 +41,24 @@ struct ProjectRegistryResolutionPolicy {
     bool                           refresh_on_incompatibility { true };
 };
 
+struct RecipeSelection {
+    lito::package::PackageSelection        packages;
+    lito::package::PackageSelectionPurpose purpose;
+};
+
+struct RecipeSelector {
+    void* context;
+    auto (*load)(void*, const lito::package::ResolvedPackageSelection&)
+        -> ProjectResult<Option<RecipeSelection>>;
+    Option<RecipeSelection> selected;
+
+    auto apply(lito::package::ResolvedPackageSelection&          resolved,
+               const TargetInfo*                                 target,
+               Option<ref<str>>                                  processor,
+               const lito::package::PackageConditionEnvironment* conditions)
+        -> ProjectResult<empty>;
+};
+
 auto resolve_project(
     const lito::package::PackageSelection&         selection,
     lito::package::PackageSelectionPurpose         purpose,
@@ -60,8 +78,8 @@ auto resolve_project(
     lito::registry::RegistryGraphProvider    registry       = {},
     Option<ref<str>>                         artifact_processor  = None(),
     ProjectRegistryResolutionPolicy          registry_policy     = {},
-    const lito::package::PackageConditionEnvironment* conditions = nullptr)
-    -> ProjectResult<ProjectResolution>;
+    const lito::package::PackageConditionEnvironment* conditions = nullptr,
+    RecipeSelector* recipe = nullptr) -> ProjectResult<ProjectResolution>;
 
 auto resolve_existing_project_selection(
     const lito::package::PackageSelection&            selection,
@@ -181,8 +199,8 @@ auto resolve_build_project(const lito::package::PackageSelection&         select
                            const Option<BuildEventSink>&                  observer   = None(),
                            Option<lito::workspace::WorkspaceCatalog>      catalog    = None(),
                            const lito::config::LitoBootstrapConfig*       registries = nullptr,
-                           lito::registry::RegistryGraphProvider          registry   = {})
-    -> ProjectResult<ResolvedBuildProject>;
+                           lito::registry::RegistryGraphProvider          registry   = {},
+                           RecipeSelector* recipe = nullptr) -> ProjectResult<ResolvedBuildProject>;
 
 auto prepare_build_project(
     const lito::package::PackageSelection&           selection,

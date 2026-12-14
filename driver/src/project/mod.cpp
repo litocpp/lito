@@ -292,8 +292,8 @@ auto resolve_project(const lito::package::PackageSelection&            selection
                      lito::registry::RegistryGraphProvider             registry,
                      Option<ref<str>>                                  artifact_processor,
                      ProjectRegistryResolutionPolicy                   registry_policy,
-                     const lito::package::PackageConditionEnvironment* conditions)
-    -> ProjectResult<ProjectResolution> {
+                     const lito::package::PackageConditionEnvironment* conditions,
+                     RecipeSelector* recipe) -> ProjectResult<ProjectResolution> {
     auto started =
         rstd_try(start_project_resolution(selection,
                                           purpose,
@@ -314,6 +314,9 @@ auto resolve_project(const lito::package::PackageSelection&            selection
                                           artifact_processor,
                                           registry_policy,
                                           conditions));
+    if (recipe != nullptr) {
+        rstd_try(recipe->apply(started.selection, target, artifact_processor, conditions));
+    }
     auto declared_sources =
         rstd_try(resolve_external_dependency_sources(started.selection.graph,
                                                      rstd::move(started.external),
@@ -757,7 +760,8 @@ auto resolve_project_session(const lito::package::PackageSelection&         sele
                              lito::registry::RegistryGraphProvider          registry      = {},
                              Option<ref<str>> artifact_processor                          = None(),
                              const lito::package::PackageConditionEnvironment* conditions = nullptr,
-                             const TargetInfo* selection_target                           = nullptr)
+                             const TargetInfo* selection_target                           = nullptr,
+                             RecipeSelector*   recipe                                     = nullptr)
     -> ProjectResult<ResolvedProjectSession> {
     auto project = rstd_try(resolve_project(
         selection,
@@ -779,7 +783,8 @@ auto resolve_project_session(const lito::package::PackageSelection&         sele
         registry,
         artifact_processor,
         {},
-        conditions));
+        conditions,
+        recipe));
     return Ok(ResolvedProjectSession {
         .project         = rstd::move(project),
         .build_cache     = registries != nullptr ? registries->build_cache().clone()
@@ -1361,6 +1366,23 @@ auto resolve_inspection_project(const lito::package::PackageSelection&   selecti
     return Ok(rstd::move(project));
 }
 
+auto RecipeSelector::apply(lito::package::ResolvedPackageSelection&          resolved,
+                           const TargetInfo*                                 target,
+                           Option<ref<str>>                                  processor,
+                           const lito::package::PackageConditionEnvironment* conditions)
+    -> ProjectResult<empty> {
+    selected = rstd_try(load(context, resolved));
+    if (selected.is_some()) {
+        resolved = rstd_try(lito::package::select_resolved_packages(rstd::move(resolved.graph),
+                                                                    selected->packages,
+                                                                    selected->purpose,
+                                                                    target,
+                                                                    processor,
+                                                                    conditions));
+    }
+    return Ok(empty {});
+}
+
 auto resolve_build_project(const lito::package::PackageSelection&         selection,
                            const lito::manifest::BuildProfileName&        profile,
                            const config::BuildConfigurationRequest&       configuration,
@@ -1375,8 +1397,8 @@ auto resolve_build_project(const lito::package::PackageSelection&         select
                            const Option<BuildEventSink>&                  observer,
                            Option<lito::workspace::WorkspaceCatalog>      catalog,
                            const lito::config::LitoBootstrapConfig*       registries,
-                           lito::registry::RegistryGraphProvider          registry)
-    -> ProjectResult<ResolvedBuildProject> {
+                           lito::registry::RegistryGraphProvider          registry,
+                           RecipeSelector* recipe) -> ProjectResult<ResolvedBuildProject> {
     auto  prepared        = rstd_try(prepare_project_environment(configuration, environment));
     auto& host_request    = prepared.host_request;
     auto  host_conditions = HostConditionProvider {
@@ -1385,7 +1407,11 @@ auto resolve_build_project(const lito::package::PackageSelection&         select
         .profile     = profile.as_str(),
     };
     auto conditions = project_condition_environment(prepared, profile, host_conditions);
-    auto session    = resolve_project_session(
+    auto processor =
+        configuration.toolchain.wasm.is_some() && configuration.toolchain.wasm->processor.is_some()
+            ? Some(configuration.toolchain.wasm->processor->as_str())
+            : Option<ref<str>> {};
+    auto session = resolve_project_session(
         selection,
         sources,
         lock,
@@ -1401,10 +1427,10 @@ auto resolve_build_project(const lito::package::PackageSelection&         select
         prepared.cmake_projection.is_some() ? rstd::addressof(*prepared.cmake_projection) : nullptr,
         registries,
         registry,
-        configuration.toolchain.wasm.is_some() && configuration.toolchain.wasm->processor.is_some()
-            ? Some(configuration.toolchain.wasm->processor->as_str())
-            : Option<ref<str>> {},
-        rstd::addressof(conditions));
+        processor,
+        rstd::addressof(conditions),
+        nullptr,
+        recipe);
     if (session.is_err()) return Err(rstd::move(session).unwrap_err());
     auto plugin_host = Option<Box<ResolvedPluginBuildProject>> {};
     if (! session->project.selection.host_package_names.is_empty()) {
@@ -1412,29 +1438,27 @@ auto resolve_build_project(const lito::package::PackageSelection&         select
         conditions.host =
             rstd_try(HostConditionProvider::resolve(rstd::addressof(host_conditions)));
         conditions.resolve_host = nullptr;
-        auto host_context       = rstd::move(host_conditions.resolved->context);
-        auto host_session       = rstd_try(
-            resolve_project_session(selection,
-                                    sources,
-                                    lock,
-                                    tool_resolver,
-                                    environment,
-                                    cmake_build_overrides,
-                                    locked,
-                                    purpose,
-                                    jobs,
-                                    rstd::move(host_context),
-                                    observer,
-                                    None(),
-                                    nullptr,
-                                    registries,
-                                    registry,
-                                    configuration.toolchain.wasm.is_some() &&
-                                            configuration.toolchain.wasm->processor.is_some()
-                                        ? Some(configuration.toolchain.wasm->processor->as_str())
-                                        : Option<ref<str>> {},
-                                    rstd::addressof(conditions),
-                                    rstd::addressof(session->platform.effective_target)));
+        auto       host_context = rstd::move(host_conditions.resolved->context);
+        const bool changed      = recipe != nullptr && recipe->selected.is_some();
+        auto       host_session =
+            rstd_try(resolve_project_session(changed ? recipe->selected->packages : selection,
+                                             sources,
+                                             lock,
+                                             tool_resolver,
+                                             environment,
+                                             cmake_build_overrides,
+                                             locked,
+                                             changed ? recipe->selected->purpose : purpose,
+                                             jobs,
+                                             rstd::move(host_context),
+                                             observer,
+                                             None(),
+                                             nullptr,
+                                             registries,
+                                             registry,
+                                             processor,
+                                             rstd::addressof(conditions),
+                                             rstd::addressof(session->platform.effective_target)));
         auto host_selection = lito::package::resolve_plugin_host_selection(
             rstd::move(host_session.project.selection), host_session.platform.effective_target);
         if (host_selection.is_err()) {

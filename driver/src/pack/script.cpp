@@ -23,6 +23,7 @@ namespace
 using lito::PackArgument;
 using lito::PackCallbackContext;
 using lito::PackCallbackTarget;
+using lito::PackInstallInput;
 using lito::PackRecipe;
 using lito::manifest::package_name_is_valid;
 using lito::package::PackageTargetId;
@@ -163,34 +164,40 @@ auto parse_pack_android_abis(luato::TableHandle& table) -> luato::Result<Vec<Str
     return Ok(rstd::move(result));
 }
 
-auto parse_pack_recipe(luato::TableHandle table, ref<str> package_name)
-    -> luato::Result<DeclaredPackRecipe> {
-    auto callback = rstd_try(recipe_value(table, "run"_str));
-    if (callback.is_Nil()) {
-        auto snapshot = rstd_try(table.to_table());
-        return Ok(
-            DeclaredPackRecipe { .recipe = rstd_try(parse_tool_recipe(snapshot, package_name)) });
+auto parse_pack_install(luato::TableHandle& input) -> luato::Result<PackInstallInput> {
+    auto         options  = rstd_try(input.to_table());
+    const String fields[] = { "workspace"_Str, "prefix"_Str };
+    rstd_try(options.reject_unknown_fields(slice<String>::from_raw_parts(fields, usize(2))));
+    auto install = PackInstallInput {};
+    if (options.contains("workspace"_str))
+        install.workspace = rstd_try(options.required<bool>("workspace"_str));
+    if (options.contains("prefix"_str)) {
+        auto prefix = rstd_try(options.required<String>("prefix"_str));
+        auto parsed = lito::source::SourcePath::parse(prefix.as_str());
+        if (parsed.is_err())
+            return Err(luato::Error::binding(rstd::format(
+                "pack install prefix '{}' must be a safe relative directory", prefix)));
+        install.prefix = PathBuf::from(parsed->as_path());
     }
-    if (! callback.is_Function()) {
-        return Err(luato::Error::binding("pack recipe run must be a function"_Str));
+    return Ok(rstd::move(install));
+}
+
+auto parse_pack_inputs(luato::TableHandle& table, PackRecipe& recipe, ref<str> package_name)
+    -> luato::Result<empty> {
+    auto install = rstd_try(recipe_value(table, "install"_str));
+    auto inputs  = rstd_try(recipe_value(table, "inputs"_str));
+    if (! install.is_Nil()) {
+        if (! inputs.is_Nil() || ! recipe.android_abis.is_empty())
+            return Err(luato::Error::binding(
+                "pack recipe install cannot be combined with inputs or android_abis"_Str));
+        if (! install.is_Table())
+            return Err(luato::Error::binding("pack recipe install must be a table"_Str));
+        recipe.install = Some(rstd_try(parse_pack_install(install.as_Table().value)));
+        return Ok(empty {});
     }
-    auto keys = rstd_try(table.keys());
-    for (const auto& key : keys) {
-        auto text = rstd_try(key.as_utf8());
-        if (text != "name"_str && text != "output"_str && text != "inputs"_str &&
-            text != "run"_str && text != "android_abis"_str) {
-            return Err(
-                luato::Error::binding(rstd::format("unknown Lua pack recipe field '{}'", text)));
-        }
-    }
-    auto name           = rstd_try(recipe_value(table, "name"_str));
-    auto output         = rstd_try(recipe_value(table, "output"_str));
-    auto recipe         = rstd_try(pack_name_and_output(String::make(rstd_try(name.as_utf8())),
-                                                        String::make(rstd_try(output.as_utf8()))));
-    recipe.android_abis = rstd_try(parse_pack_android_abis(table));
-    auto inputs         = rstd_try(recipe_value(table, "inputs"_str));
     if (! inputs.is_Table()) {
-        return Err(luato::Error::binding("pack recipe inputs must be an array"_Str));
+        return Err(
+            luato::Error::binding("pack recipe requires an inputs array or an install table"_Str));
     }
     auto values = rstd_try(inputs.as_Table().value.to_value());
     if (! values.is_Array()) {
@@ -209,6 +216,35 @@ auto parse_pack_recipe(luato::TableHandle table, ref<str> package_name)
         }
         recipe.inputs.push(rstd::move(target));
     }
+    return Ok(empty {});
+}
+
+auto parse_pack_recipe(luato::TableHandle table, ref<str> package_name)
+    -> luato::Result<DeclaredPackRecipe> {
+    auto callback = rstd_try(recipe_value(table, "run"_str));
+    if (callback.is_Nil()) {
+        auto snapshot = rstd_try(table.to_table());
+        return Ok(
+            DeclaredPackRecipe { .recipe = rstd_try(parse_tool_recipe(snapshot, package_name)) });
+    }
+    if (! callback.is_Function()) {
+        return Err(luato::Error::binding("pack recipe run must be a function"_Str));
+    }
+    auto keys = rstd_try(table.keys());
+    for (const auto& key : keys) {
+        auto text = rstd_try(key.as_utf8());
+        if (text != "name"_str && text != "output"_str && text != "inputs"_str &&
+            text != "install"_str && text != "run"_str && text != "android_abis"_str) {
+            return Err(
+                luato::Error::binding(rstd::format("unknown Lua pack recipe field '{}'", text)));
+        }
+    }
+    auto name           = rstd_try(recipe_value(table, "name"_str));
+    auto output         = rstd_try(recipe_value(table, "output"_str));
+    auto recipe         = rstd_try(pack_name_and_output(String::make(rstd_try(name.as_utf8())),
+                                                        String::make(rstd_try(output.as_utf8()))));
+    recipe.android_abis = rstd_try(parse_pack_android_abis(table));
+    rstd_try(parse_pack_inputs(table, recipe, package_name));
     recipe.lua_callback = true;
     return Ok(DeclaredPackRecipe {
         .recipe   = rstd::move(recipe),
@@ -671,6 +707,14 @@ auto PackScriptSession::execute(const PackCallbackContext& context) -> CommandRe
         rstd_try(data.set("package_root"_Str, rstd_try(path_text(context.package_root.as_path()))));
         rstd_try(data.set("work_dir"_Str, rstd_try(path_text(context.work_dir.as_path()))));
         rstd_try(data.set("output"_Str, rstd_try(path_text(context.output.as_path()))));
+        if (selected.recipe.install.is_some()) {
+            if (context.install_root.is_none() || context.install_prefix.is_none())
+                return Err(luato::Error::binding("pack recipe requires an installation tree"_Str));
+            rstd_try(
+                data.set("install_root"_Str, rstd_try(path_text(context.install_root->as_path()))));
+            rstd_try(data.set("install_prefix"_Str,
+                              rstd_try(path_text(context.install_prefix->as_path()))));
+        }
         if (selected.recipe.android_abis.is_empty()) {
             rstd_try(set_pack_target(data, context.targets[usize {}]));
         } else {

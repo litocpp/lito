@@ -8,6 +8,7 @@ import licrypto;
 import lito.core;
 import :project.error;
 import :build.error;
+import :install.error;
 import lito.system;
 import lito.tools;
 import lito.tools.cargo;
@@ -32,6 +33,7 @@ class CommandError {
               (Source, (lito::source::SourceError source;)),
               (Package, (lito::package::PackageError source;)),
               (Build, (BuildError source;)),
+              (Install, (InstallError source;)),
               (System, (SystemError source;)),
               (Tools, (lito::tools::ToolError source;)),
               (Toolchain, (ToolchainError source;)),
@@ -94,6 +96,13 @@ template<>
 struct Impl<convert::From<lito::package::PackageError>, lito::CommandError> {
     static auto from(lito::package::PackageError error) -> lito::CommandError {
         return lito::CommandError::Package(rstd::move(error));
+    }
+};
+
+template<>
+struct Impl<convert::From<lito::InstallError>, lito::CommandError> {
+    static auto from(lito::InstallError error) -> lito::CommandError {
+        return lito::CommandError::Install(rstd::move(error));
     }
 };
 
@@ -167,6 +176,10 @@ struct Impl<fmt::Display, lito::CommandError> : ImplBase<lito::CommandError> {
             return formatter.write_raw("command package resolution failed",
                                        sizeof("command package resolution failed") - 1);
         }
+        if (error.is_Install()) {
+            return formatter.write_raw("pack installation failed",
+                                       sizeof("pack installation failed") - 1);
+        }
         if (error.is_Build()) {
             return formatter.write_raw("command build failed", sizeof("command build failed") - 1);
         }
@@ -226,6 +239,9 @@ struct Impl<error::Error, lito::CommandError> : ImplBase<lito::CommandError> {
         }
         if (error.is_Build()) {
             return Some(dyn<error::Error>::from_ref(error.as_Build().source));
+        }
+        if (error.is_Install()) {
+            return Some(dyn<error::Error>::from_ref(error.as_Install().source));
         }
         if (error.is_System()) {
             return Some(dyn<error::Error>::from_ref(error.as_System().source));

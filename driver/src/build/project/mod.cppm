@@ -7,8 +7,10 @@ import :build.request;
 import :build.result;
 import :build.error;
 import :build.product;
-import :package.module_catalog;
 import :project;
+import :project.error;
+import :package.selection;
+import :registry.graph;
 import lito.system;
 
 using namespace lito::system;
@@ -22,18 +24,20 @@ auto build_prepared_project(const BuildRequest&        request,
 
 auto resolve_build_for_recipe(const BuildRequest&               request,
                               lito::workspace::WorkspaceCatalog catalog,
-                              const ResolvedProcessEnvironment& environment)
+                              const ResolvedProcessEnvironment& environment,
+                              RecipeSelector*                   recipe = nullptr)
     -> BuildResult<ResolvedBuildProject>;
+
+auto resolve_completed_build_selection(const BuildRequest&                   build,
+                                       lito::workspace::WorkspaceCatalog     workspace,
+                                       const ResolvedProcessEnvironment&     environment,
+                                       const CompletedBuildProduct&          product,
+                                       const TargetInfo&                     target,
+                                       lito::registry::RegistryGraphProvider registry = {})
+    -> ProjectResult<lito::package::ResolvedPackageSelection>;
 
 auto build_and_publish_resolved_project(const BuildRequest&               request,
                                         const ResolvedProcessEnvironment& environment,
                                         ResolvedBuildProject project) -> BuildResult<BuildSummary>;
-
-auto resolve_pack_script_dependencies(const BuildRequest&               request,
-                                      lito::workspace::WorkspaceCatalog catalog,
-                                      const ResolvedProcessEnvironment& environment,
-                                      const CompletedBuildProduct&      product,
-                                      rstd::ref<rstd::str>              name)
-    -> BuildResult<PackScriptDependencies>;
 
 } // namespace lito

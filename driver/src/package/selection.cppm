@@ -33,6 +33,7 @@ enum class PackageSelectionPurpose
 enum class PackageRootSelection
 {
     Targets,
+    Recipe,
     Metadata
 };
 
@@ -179,7 +180,8 @@ auto append_selected_targets(Vec<PackageTargetId>&   output,
         });
         selected = true;
     }
-    if (purpose == PackageSelectionPurpose::Install && package.manifest.install_script.is_some()) {
+    if ((purpose == PackageSelectionPurpose::Install || mode == PackageRootSelection::Recipe) &&
+        package.manifest.install_script.is_some()) {
         selected = true;
     }
     if (package.manifest.targets.is_empty() && package.manifest.compile_tests.is_empty() &&
@@ -231,32 +233,13 @@ auto effective_compile_targets(const ResolvedPackageGraph& graph,
 export namespace lito::package
 {
 
-auto resolve_package_selection_with_environment_impl(
-    const PackageSelection&                   selection,
-    PackageSelectionPurpose                   purpose,
-    lito::source::SourceResolutionOptions     options,
-    const TargetInfo*                         target,
-    lito::tools::ToolResolver*                tool_resolver,
-    const ResolvedProcessEnvironment&         environment,
-    usize                                     jobs               = usize(1),
-    lito::source::SourceEventSink             observer           = {},
-    Option<lito::workspace::WorkspaceCatalog> catalog            = None(),
-    lito::registry::RegistryGraphProvider     registry           = {},
-    Option<ref<str>>                          artifact_processor = None(),
-    const PackageConditionEnvironment*        conditions         = nullptr)
+auto select_resolved_packages(ResolvedPackageGraph               graph,
+                              const PackageSelection&            selection,
+                              PackageSelectionPurpose            purpose,
+                              const TargetInfo*                  target,
+                              Option<ref<str>>                   artifact_processor,
+                              const PackageConditionEnvironment* conditions)
     -> PackageSelectionResult<ResolvedPackageSelection> {
-    auto resolved = resolve_package_graph_with_environment_impl(selection.root.as_path(),
-                                                                rstd::move(options),
-                                                                tool_resolver,
-                                                                environment,
-                                                                jobs,
-                                                                observer,
-                                                                rstd::move(catalog),
-                                                                registry);
-    if (resolved.is_err()) {
-        return Err(rstd::into<PackageSelectionError>(rstd::move(resolved).unwrap_err()));
-    }
-    auto graph = rstd::move(resolved).unwrap();
     if (purpose == PackageSelectionPurpose::Sources) {
         return Ok(ResolvedPackageSelection { .graph = rstd::move(graph) });
     }
@@ -475,6 +458,35 @@ auto resolve_package_selection_with_environment_impl(
         .unavailable_targets              = rstd::move(unavailable_targets),
         .standards                        = rstd::move(standards).unwrap(),
     });
+}
+
+auto resolve_package_selection_with_environment_impl(
+    const PackageSelection&                   selection,
+    PackageSelectionPurpose                   purpose,
+    lito::source::SourceResolutionOptions     options,
+    const TargetInfo*                         target,
+    lito::tools::ToolResolver*                tool_resolver,
+    const ResolvedProcessEnvironment&         environment,
+    usize                                     jobs               = usize(1),
+    lito::source::SourceEventSink             observer           = {},
+    Option<lito::workspace::WorkspaceCatalog> catalog            = None(),
+    lito::registry::RegistryGraphProvider     registry           = {},
+    Option<ref<str>>                          artifact_processor = None(),
+    const PackageConditionEnvironment*        conditions         = nullptr)
+    -> PackageSelectionResult<ResolvedPackageSelection> {
+    auto resolved = resolve_package_graph_with_environment_impl(selection.root.as_path(),
+                                                                rstd::move(options),
+                                                                tool_resolver,
+                                                                environment,
+                                                                jobs,
+                                                                observer,
+                                                                rstd::move(catalog),
+                                                                registry);
+    if (resolved.is_err()) {
+        return Err(rstd::into<PackageSelectionError>(rstd::move(resolved).unwrap_err()));
+    }
+    return select_resolved_packages(
+        rstd::move(resolved).unwrap(), selection, purpose, target, artifact_processor, conditions);
 }
 
 auto resolve_plugin_host_selection(ResolvedPackageSelection selection,

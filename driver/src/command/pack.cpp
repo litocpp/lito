@@ -7,6 +7,10 @@ import rstd;
 import :command.pack;
 import :build;
 import :build.project;
+import :build.layout;
+import :install;
+import :install.project;
+import :project.error;
 import :package.module_catalog;
 import :pack.script;
 import :project;
@@ -87,10 +91,15 @@ auto pack_artifact(const CompletedBuildProduct& product, const PackageTargetId& 
     return Ok(selected);
 }
 
-auto reuse_pack_product(const BuildRequest& request, ref<rstd::path::Path> project_root)
-    -> CommandResult<CompletedBuildProduct> {
-    const auto profile = request.profile->as_str();
-    auto       loaded  = load_completed_build_product(
+struct PackProduct {
+    CompletedBuildProduct    product;
+    lito::system::TargetInfo target;
+};
+
+auto reuse_pack_product(const BuildRequest& request) -> CommandResult<PackProduct> {
+    auto       project_root = request.selection.root.as_path();
+    const auto profile      = request.profile->as_str();
+    auto       loaded       = load_completed_build_product(
         project_root, request.build_directory.as_path(), profile, request.configuration.target);
     if (loaded.is_err()) {
         return Err(CommandError::Build(BuildError::Product(rstd::move(loaded).unwrap_err())));
@@ -101,13 +110,17 @@ auto reuse_pack_product(const BuildRequest& request, ref<rstd::path::Path> proje
     if (checked.is_err()) {
         return Err(CommandError::Build(BuildError::Product(rstd::move(checked).unwrap_err())));
     }
+    auto parsed = rstd_try(
+        lito::system::parse_target_info(product.target.as_str()).map_err([&](const auto& error) {
+            return CommandError::Message(
+                rstd::format("completed build target '{}' is invalid: {}", product.target, error));
+        }));
     if (request.configuration.toolchain.target.is_Config()) {
         const auto& configured = request.configuration.toolchain.target.as_Config();
-        auto        parsed     = lito::system::parse_target_info(product.target.as_str());
-        if (parsed.is_err() || configured.os.as_str() != parsed->platform_name() ||
-            configured.architecture != parsed->architecture ||
-            (configured.vendor.is_some() && *configured.vendor != parsed->vendor) ||
-            (configured.environment.is_some() && configured.environment != parsed->environment)) {
+        if (configured.os.as_str() != parsed.platform_name() ||
+            configured.architecture != parsed.architecture ||
+            (configured.vendor.is_some() && *configured.vendor != parsed.vendor) ||
+            (configured.environment.is_some() && configured.environment != parsed.environment)) {
             return Err(CommandError::Message(rstd::format(
                 "completed build target '{}' does not match configured toolchain target '{}-{}'",
                 product.target.as_str(),
@@ -115,37 +128,114 @@ auto reuse_pack_product(const BuildRequest& request, ref<rstd::path::Path> proje
                 configured.os.as_str())));
         }
     }
-    return Ok(rstd::move(product));
+    return Ok(PackProduct { rstd::move(product), rstd::move(parsed) });
 }
 
 struct PackPreparation {
-    PackScriptDependencies        dependencies;
-    Option<ResolvedBuildProject>  build;
-    Option<CompletedBuildProduct> product;
+    Option<ResolvedBuildProject>      build;
+    Option<CompletedBuildProduct>     product;
+    Option<Box<PackStagingDirectory>> install_root;
+    Option<PathBuf>                   install_prefix;
 };
 
-auto prepare_pack(const PackRequest&                request,
-                  lito::workspace::WorkspaceCatalog workspace,
-                  const ResolvedProcessEnvironment& environment,
-                  ref<str> package_name) -> CommandResult<PackPreparation> {
-    if (request.no_build) {
-        auto product =
-            rstd_try(reuse_pack_product(request.build, request.build.selection.root.as_path()));
-        auto dependencies = rstd_try(resolve_pack_script_dependencies(
-            request.build, rstd::move(workspace), environment, product, package_name));
-        return Ok(PackPreparation {
-            .dependencies = rstd::move(dependencies),
-            .product      = Some(rstd::move(product)),
-        });
+struct PackLoader {
+    const PackRequest&                request;
+    ref<rstd::path::Path>             root;
+    ref<str>                          name;
+    const ResolvedProcessEnvironment& environment;
+    Option<Box<PackScriptSession>>    session;
+
+    static auto load(void* raw, const lito::package::ResolvedPackageSelection& packages)
+        -> ProjectResult<Option<RecipeSelection>> {
+        auto& self          = *static_cast<PackLoader*>(raw);
+        auto  dependencies  = rstd_try(pack_script_dependencies(packages, self.name));
+        auto  loaded        = rstd_try(PackScriptSession::load(self.root,
+                                                               self.name,
+                                                               self.request.recipe.as_str(),
+                                                               rstd::move(dependencies),
+                                                               self.environment)
+                                           .map_err([](const CommandError& error) {
+                                       return ProjectError::Message(rstd::format("{}", error));
+                                           }));
+        self.session        = Some(Box<PackScriptSession>::make(rstd::move(loaded)));
+        const auto& install = (*self.session)->recipe().install;
+        if (install.is_none()) return Ok(None());
+        auto selection           = self.request.build.selection.clone();
+        selection.root_selection = lito::package::PackageRootSelection::Targets;
+        if (install->workspace) selection.packages.clear();
+        return Ok(Some(RecipeSelection { rstd::move(selection),
+                                         lito::package::PackageSelectionPurpose::Install }));
     }
-    auto build =
-        rstd_try(resolve_build_for_recipe(request.build, rstd::move(workspace), environment));
-    auto dependencies =
-        rstd_try(pack_script_dependencies(build.session.project.selection, package_name));
-    return Ok(PackPreparation {
-        .dependencies = rstd::move(dependencies),
-        .build        = Some(rstd::move(build)),
-    });
+};
+
+auto prepare_pack_install(PackPreparation&        prepared,
+                          PackRequest&            request,
+                          RecipeSelection         selection,
+                          const PackInstallInput& input) -> CommandResult<InstallJob> {
+    auto& build     = request.build;
+    build.selection = rstd::move(selection.packages);
+    build.purpose   = selection.purpose;
+    auto parent     = resolve_build_base_directory(
+        build.selection.root.as_path(), build.build_directory.as_path(), build.profile->as_str());
+    if (request.output.is_some()) {
+        auto dir = request.output->as_path().parent();
+        if (dir.is_none() || ! request.output->as_path().is_absolute()) {
+            return Err(CommandError::Message("pack output must be an absolute file path"_Str));
+        }
+        parent = PathBuf::from(*dir);
+    }
+    auto root = rstd_try(reserve_pack_directory(parent.as_path()));
+    auto prefix =
+        input.prefix.as_path().is_empty() ? root.clone() : root.join(input.prefix.as_path());
+    prepared.install_root   = Some(Box<PackStagingDirectory>::make(rstd::move(root)));
+    prepared.install_prefix = Some(prefix.clone());
+    return Ok(
+        InstallJob { build, InstallDestination::Prefix(InstallPrefix { rstd::move(prefix) }) });
+}
+
+auto prepare_pack(PackRequest&                      request,
+                  lito::workspace::WorkspaceCatalog workspace,
+                  PackLoader&                       loader) -> CommandResult<PackPreparation> {
+    const auto& environment        = loader.environment;
+    auto        selector           = RecipeSelector { rstd::addressof(loader), PackLoader::load };
+    auto        prepared           = PackPreparation {};
+    auto&       build              = request.build;
+    build.selection.root_selection = lito::package::PackageRootSelection::Recipe;
+    if (request.no_build) {
+        auto  lock     = rstd_try(lock_install_product(build));
+        auto  previous = rstd_try(reuse_pack_product(build));
+        auto& product  = previous.product;
+        auto& target   = previous.target;
+        auto  packages = rstd_try(resolve_completed_build_selection(
+            build, rstd::move(workspace), environment, product, target));
+        rstd_try(selector.apply(
+            packages, rstd::addressof(target), None(), rstd::addressof(product.conditions)));
+        if (selector.selected.is_some()) {
+            auto job       = rstd_try(prepare_pack_install(prepared,
+                                                           request,
+                                                           rstd::move(selector.selected).unwrap(),
+                                                           *(*loader.session)->recipe().install));
+            auto installed = rstd_try(install_completed_project(
+                rstd::move(job), packages, target, rstd::move(product), lock, environment));
+            product        = rstd::move(installed.build.as_Reused().product);
+        }
+        prepared.product = Some(rstd::move(product));
+    } else {
+        auto resolved = rstd_try(resolve_build_for_recipe(
+            build, rstd::move(workspace), environment, rstd::addressof(selector)));
+        if (selector.selected.is_some()) {
+            auto job       = rstd_try(prepare_pack_install(prepared,
+                                                           request,
+                                                           rstd::move(selector.selected).unwrap(),
+                                                           *(*loader.session)->recipe().install));
+            auto installed = rstd_try(
+                install_resolved_project(rstd::move(job), rstd::move(resolved), environment));
+            prepared.product = Some(rstd::move(installed.build.as_Built().summary.product));
+        } else {
+            prepared.build = Some(rstd::move(resolved));
+        }
+    }
+    return Ok(rstd::move(prepared));
 }
 
 auto finish_pack_product(const BuildRequest&               request,
@@ -190,8 +280,8 @@ auto prepare_pack_variants(PackRequest&                      request,
             continue;
         }
         if (request.no_build) {
-            products.push(rstd_try(
-                reuse_pack_product(request.build, request.build.selection.root.as_path())));
+            auto previous = rstd_try(reuse_pack_product(request.build));
+            products.push(rstd::move(previous.product));
             continue;
         }
         auto project =
@@ -290,6 +380,7 @@ auto pack_callback_target(const PackRecipe& recipe, const CompletedBuildProduct&
 }
 
 auto execute_pack_callback(PackScriptSession&                session,
+                           const PackPreparation&            prepared,
                            const Vec<CompletedBuildProduct>& products,
                            ref<rstd::path::Path>             package_root,
                            ref<rstd::path::Path>             work_dir,
@@ -299,14 +390,20 @@ auto execute_pack_callback(PackScriptSession&                session,
         targets.push(rstd_try(pack_callback_target(session.recipe(), product)));
     }
     return session.execute(PackCallbackContext {
-        .package_root = PathBuf::from(package_root),
-        .work_dir     = PathBuf::from(work_dir),
-        .output       = PathBuf::from(output),
-        .targets      = rstd::move(targets),
+        .package_root   = PathBuf::from(package_root),
+        .work_dir       = PathBuf::from(work_dir),
+        .output         = PathBuf::from(output),
+        .targets        = rstd::move(targets),
+        .install_root   = prepared.install_root.is_some()
+                              ? Some(PathBuf::from((*prepared.install_root)->path()))
+                              : Option<PathBuf> {},
+        .install_prefix = prepared.install_prefix.is_some() ? Some(prepared.install_prefix->clone())
+                                                            : Option<PathBuf> {},
     });
 }
 
 auto execute_pack(PackScriptSession&                session,
+                  const PackPreparation&            prepared,
                   const Option<PathBuf>&            tool,
                   ref<rstd::path::Path>             package_root,
                   const ResolvedProcessEnvironment& environment,
@@ -330,7 +427,7 @@ auto execute_pack(PackScriptSession&                session,
                                    staged.as_path()));
     } else {
         rstd_try(execute_pack_callback(
-            session, products, package_root, directory.path(), staged.as_path()));
+            session, prepared, products, package_root, directory.path(), staged.as_path()));
     }
     auto metadata = rstd::fs::symlink_metadata(staged.as_path());
     if (metadata.is_err()) {
@@ -381,15 +478,12 @@ auto pack(PackRequest request) -> CommandResult<PathBuf> {
     }
     request.build.purpose = lito::package::PackageSelectionPurpose::Production;
     auto environment = rstd_try(ResolvedProcessEnvironment::resolve(request.build.environment));
-    auto prepared    = rstd_try(
-        prepare_pack(request, rstd::move(project.catalog), environment, package_name.as_str()));
-    auto        session = rstd_try(PackScriptSession::load(package_root.as_path(),
-                                                           package_name.as_str(),
-                                                           request.recipe.as_str(),
-                                                           rstd::move(prepared.dependencies),
-                                                           environment));
-    const auto& recipe  = session.recipe();
-    auto        tool    = Option<PathBuf> {};
+    auto loader =
+        PackLoader { request, package_root.as_path(), package_name.as_str(), environment };
+    auto        prepared = rstd_try(prepare_pack(request, rstd::move(project.catalog), loader));
+    auto&       session  = **loader.session;
+    const auto& recipe   = session.recipe();
+    auto        tool     = Option<PathBuf> {};
     if (! recipe.lua_callback) {
         tool = Some(rstd_try(pack_tool(recipe, package_root.as_path(), environment)));
     }
@@ -405,7 +499,7 @@ auto pack(PackRequest request) -> CommandResult<PathBuf> {
                             .join(PathBuf::from(recipe.name.as_str()).as_path())
                             .join(recipe.output.as_path());
     return execute_pack(
-        session, tool, package_root.as_path(), environment, products, rstd::move(output));
+        session, prepared, tool, package_root.as_path(), environment, products, rstd::move(output));
 }
 
 } // namespace lito

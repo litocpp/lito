@@ -23,12 +23,18 @@ class PackArgument {
               (Output, ()))
 };
 
+struct PackInstallInput {
+    bool    workspace {};
+    PathBuf prefix;
+};
+
 struct PackRecipe {
     String                              name;
     String                              tool;
     Vec<PackArgument>                   arguments;
     PathBuf                             output;
     Vec<lito::package::PackageTargetId> inputs;
+    Option<PackInstallInput>            install;
     Vec<String>                         android_abis;
     bool                                lua_callback {};
 };
@@ -50,6 +56,8 @@ struct PackCallbackContext {
     PathBuf                 work_dir;
     PathBuf                 output;
     Vec<PackCallbackTarget> targets;
+    Option<PathBuf>         install_root;
+    Option<PathBuf>         install_prefix;
 };
 
 class PackScriptSession {

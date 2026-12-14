@@ -14,6 +14,7 @@ import :build.project;
 import :config.registry;
 import lito.cpp;
 import :install;
+import :install.project;
 import :install.package;
 import :project;
 import :project.error;
@@ -139,7 +140,7 @@ auto resolve_install_requirements(const lito::package::ResolvedPackageSelection&
     return resolve_install_build_requirements(selection, recipes, target, profile->runpath);
 }
 
-auto publish_install(InstallRequest&                   request,
+auto publish_install(InstallJob&                       request,
                      InstallPlan                       plan,
                      InstallBuildOutcome               build,
                      const ResolvedProcessEnvironment& environment)
@@ -224,128 +225,65 @@ auto apply_install_strip(void* raw_context, const InstallStripRequest& request)
 namespace lito
 {
 
-auto install(InstallRequest request) -> InstallResult<InstallSummary> {
-    request.build.selection.root = request.source.project.root.clone();
-    request.build.purpose        = lito::package::PackageSelectionPurpose::Install;
-    if (request.build.profile.is_none()) {
-        request.build.profile = Some(
-            lito::package::default_build_profile(lito::package::PackageSelectionPurpose::Install));
-    }
-    if (! request.build.targets.is_empty()) {
-        return Err(InstallError::Message(
-            "install build targets must be selected through install binaries"_Str));
-    }
-    const auto profile = request.build.profile->as_str();
-
-    if (request.build_mode == InstallBuildMode::ReuseCompleted) {
-        auto        base = BuildDirectory::resolve(request.build.selection.root.as_path(),
-                                                   request.build.build_directory.as_path(),
-                                                   profile);
-        const auto  default_build_cache = config::UserBuildCacheConfig {};
-        const auto& build_cache         = request.build.registries.is_some()
-                                              ? request.build.registries->build_cache()
-                                              : default_build_cache;
-        auto        output_lock = BuildOutputLock::acquire(request.build.selection.root.as_path(),
-                                                           base.path(),
-                                                           build_cache.resolve_directory().ok());
-        if (output_lock.is_err()) {
-            return Err(
-                InstallError::Build(BuildError::Layout(rstd::move(output_lock).unwrap_err())));
-        }
-        auto product =
-            rstd_try(load_completed_build_product(request.build.selection.root.as_path(),
-                                                  request.build.build_directory.as_path(),
-                                                  profile));
-        auto target = lito::system::parse_target_info(product.target.as_str());
-        if (target.is_err()) {
-            return Err(
-                InstallError::Message(rstd::format("completed build target '{}' is invalid: {}",
-                                                   product.target.as_str(),
-                                                   rstd::move(target).unwrap_err())));
-        }
-        auto effective_target = rstd::move(target).unwrap();
-        rstd_try(validate_completed_build_product(
-            product, request.build, profile, effective_target.triple.as_str()));
-
-        auto environment = ResolvedProcessEnvironment::resolve(request.build.environment);
-        if (environment.is_err()) {
-            return Err(InstallError::Message(
-                rstd::format("cannot resolve install environment: {}", environment.unwrap_err())));
-        }
-        auto sources    = request.build.sources.clone();
-        sources.network = lito::source::NetworkPolicy::Offline;
-        sources.source_bundles.clear();
-        auto registry  = request.source.registry_graph.is_some()
-                             ? request.source.registry_graph->provider()
-                             : lito::registry::RegistryGraphProvider {};
-        auto selection = rstd_try(install_project_failure(resolve_existing_project_selection(
-            request.build.selection,
-            lito::package::PackageSelectionPurpose::Install,
-            sources,
-            request.build.lock,
-            effective_target,
-            *environment,
-            usize(1),
-            request.build.observer,
-            Some(rstd::move(request.source.project.catalog)),
-            request.build.registries.is_some() ? rstd::addressof(*request.build.registries)
-                                               : nullptr,
-            registry,
-            rstd::addressof(product.conditions))));
-        auto recipes   = rstd_try(
-            resolve_install_recipes(selection, effective_target, request.binaries, profile));
-        auto requirements = rstd_try(
-            resolve_install_requirements(selection, recipes, effective_target, request.build));
-        rstd_try(resolve_install_artifact_link_variants(requirements, product.external_assets));
-        rstd_try(prepare_completed_install_artifacts(
-            product, recipes, requirements, *output_lock, *environment, request.build.observer));
-        const auto format = lito::artifact::product_format(
-            lito::artifact::ProductKind::SharedLibrary, effective_target);
-        auto native_owners = resolve_native_install_owners(selection, format);
-        rstd_try(complete_native_install_recipes(recipes, native_owners, requirements, product));
-        auto plan = rstd_try(materialize_install_plan(rstd::move(recipes),
-                                                      requirements,
-                                                      product,
-                                                      product.profile.as_str(),
-                                                      product.target.as_str()));
-        return publish_install(request,
-                               rstd::move(plan),
-                               InstallBuildOutcome::Reused(rstd::move(product)),
-                               *environment);
-    }
-
-    auto environment = ResolvedProcessEnvironment::resolve(request.build.environment);
-    if (environment.is_err()) {
-        return Err(InstallError::Message(
-            rstd::format("cannot resolve install environment: {}", environment.unwrap_err())));
-    }
-    auto resolver = lito::tools::ToolResolver(
-        *environment, request.build.tools.clone(), request.build.tool_reporter);
-    auto jobs =
-        request.build.execution.scan.jobs.is_some() ? *request.build.execution.scan.jobs : usize(1);
-    if (request.build.execution.scan.jobs.is_none()) {
+auto install_jobs(const BuildRequest& build) -> usize {
+    auto jobs = build.execution.scan.jobs.is_some() ? *build.execution.scan.jobs : usize(1);
+    if (build.execution.scan.jobs.is_none()) {
         auto available = rstd::thread::available_parallelism();
         if (available.is_ok()) jobs = available->get();
     }
-    auto       registry         = request.source.registry_graph.is_some()
-                                      ? request.source.registry_graph->provider()
-                                      : lito::registry::RegistryGraphProvider {};
-    auto       resolved         = rstd_try(install_project_failure(resolve_build_project(
-        request.build.selection,
-        *request.build.profile,
-        request.build.configuration,
-        request.build.sources,
-        request.build.lock,
-        request.build.cmake_build_overrides,
-        resolver,
-        *environment,
-        request.build.locked,
-        lito::package::PackageSelectionPurpose::Install,
-        jobs,
-        request.build.observer,
-        Some(rstd::move(request.source.project.catalog)),
-        request.build.registries.is_some() ? rstd::addressof(*request.build.registries) : nullptr,
-        registry)));
+    return jobs;
+}
+
+auto lock_install_product(const BuildRequest& build) -> InstallResult<BuildOutputLock> {
+    auto base = BuildDirectory::resolve(
+        build.selection.root.as_path(), build.build_directory.as_path(), build.profile->as_str());
+    const auto  default_build_cache = config::UserBuildCacheConfig {};
+    const auto& build_cache =
+        build.registries.is_some() ? build.registries->build_cache() : default_build_cache;
+    auto output_lock = BuildOutputLock::acquire(
+        build.selection.root.as_path(), base.path(), build_cache.resolve_directory().ok());
+    if (output_lock.is_err()) {
+        return Err(InstallError::Build(BuildError::Layout(rstd::move(output_lock).unwrap_err())));
+    }
+    return Ok(rstd::move(output_lock).unwrap());
+}
+
+auto install_completed_project(InstallJob                                     request,
+                               const lito::package::ResolvedPackageSelection& selection,
+                               const TargetInfo&                              effective_target,
+                               CompletedBuildProduct                          product,
+                               const BuildOutputLock&                         output_lock,
+                               const ResolvedProcessEnvironment&              environment)
+    -> InstallResult<InstallSummary> {
+    const auto profile = request.build.profile->as_str();
+    auto       recipes =
+        rstd_try(resolve_install_recipes(selection, effective_target, request.binaries, profile));
+    auto requirements =
+        rstd_try(resolve_install_requirements(selection, recipes, effective_target, request.build));
+    rstd_try(resolve_install_artifact_link_variants(requirements, product.external_assets));
+    rstd_try(prepare_completed_install_artifacts(
+        product, recipes, requirements, output_lock, environment, request.build.observer));
+    const auto format = lito::artifact::product_format(lito::artifact::ProductKind::SharedLibrary,
+                                                       effective_target);
+    auto       native_owners = resolve_native_install_owners(selection, format);
+    rstd_try(complete_native_install_recipes(recipes, native_owners, requirements, product));
+    auto plan = rstd_try(materialize_install_plan(rstd::move(recipes),
+                                                  requirements,
+                                                  product,
+                                                  product.profile.as_str(),
+                                                  product.target.as_str()));
+    return publish_install(
+        request, rstd::move(plan), InstallBuildOutcome::Reused(rstd::move(product)), environment);
+}
+
+auto install_resolved_project(InstallJob                        request,
+                              ResolvedBuildProject              resolved,
+                              const ResolvedProcessEnvironment& environment)
+    -> InstallResult<InstallSummary> {
+    const auto profile  = request.build.profile->as_str();
+    auto       resolver = lito::tools::ToolResolver(
+        environment, request.build.tools.clone(), request.build.tool_reporter);
+    auto       jobs             = install_jobs(request.build);
     auto       effective_target = resolved.session.platform.effective_target.clone();
     auto       recipes          = rstd_try(resolve_install_recipes(
         resolved.session.project.selection, effective_target, request.binaries, profile));
@@ -378,7 +316,7 @@ auto install(InstallRequest request) -> InstallResult<InstallSummary> {
                                        rstd::move(resolved.toolchain),
                                        rstd::move(resolved.plugin_host),
                                        resolver,
-                                       *environment,
+                                       environment,
                                        jobs,
                                        request.build.observer,
                                        request.build.setup_reporter,
@@ -406,7 +344,93 @@ auto install(InstallRequest request) -> InstallResult<InstallSummary> {
                                                   summary.product.profile.as_str(),
                                                   summary.product.target.as_str()));
     return publish_install(
-        request, rstd::move(plan), InstallBuildOutcome::Built(rstd::move(summary)), *environment);
+        request, rstd::move(plan), InstallBuildOutcome::Built(rstd::move(summary)), environment);
+}
+
+auto install(InstallRequest request) -> InstallResult<InstallSummary> {
+    request.build.selection.root = request.source.project.root.clone();
+    request.build.purpose        = lito::package::PackageSelectionPurpose::Install;
+    if (request.build.profile.is_none()) {
+        request.build.profile = Some(
+            lito::package::default_build_profile(lito::package::PackageSelectionPurpose::Install));
+    }
+    if (! request.build.targets.is_empty()) {
+        return Err(InstallError::Message(
+            "install build targets must be selected through install binaries"_Str));
+    }
+    const auto profile = request.build.profile->as_str();
+
+    auto job = InstallJob {
+        request.build, rstd::move(request.destination), rstd::move(request.binaries), request.force
+    };
+    if (request.build_mode == InstallBuildMode::ReuseCompleted) {
+        auto output_lock = rstd_try(lock_install_product(request.build));
+        auto product =
+            rstd_try(load_completed_build_product(request.build.selection.root.as_path(),
+                                                  request.build.build_directory.as_path(),
+                                                  profile));
+        auto target = lito::system::parse_target_info(product.target.as_str());
+        if (target.is_err()) {
+            return Err(
+                InstallError::Message(rstd::format("completed build target '{}' is invalid: {}",
+                                                   product.target.as_str(),
+                                                   rstd::move(target).unwrap_err())));
+        }
+        auto effective_target = rstd::move(target).unwrap();
+        rstd_try(validate_completed_build_product(
+            product, request.build, profile, effective_target.triple.as_str()));
+
+        auto environment = ResolvedProcessEnvironment::resolve(request.build.environment);
+        if (environment.is_err()) {
+            return Err(InstallError::Message(
+                rstd::format("cannot resolve install environment: {}", environment.unwrap_err())));
+        }
+        auto registry  = request.source.registry_graph.is_some()
+                             ? request.source.registry_graph->provider()
+                             : lito::registry::RegistryGraphProvider {};
+        auto selection = rstd_try(install_project_failure(
+            resolve_completed_build_selection(request.build,
+                                              rstd::move(request.source.project.catalog),
+                                              *environment,
+                                              product,
+                                              effective_target,
+                                              registry)));
+        return install_completed_project(rstd::move(job),
+                                         selection,
+                                         effective_target,
+                                         rstd::move(product),
+                                         output_lock,
+                                         *environment);
+    }
+
+    auto environment = ResolvedProcessEnvironment::resolve(request.build.environment);
+    if (environment.is_err()) {
+        return Err(InstallError::Message(
+            rstd::format("cannot resolve install environment: {}", environment.unwrap_err())));
+    }
+    auto resolver = lito::tools::ToolResolver(
+        *environment, request.build.tools.clone(), request.build.tool_reporter);
+    auto jobs     = install_jobs(request.build);
+    auto registry = request.source.registry_graph.is_some()
+                        ? request.source.registry_graph->provider()
+                        : lito::registry::RegistryGraphProvider {};
+    auto resolved = rstd_try(install_project_failure(resolve_build_project(
+        request.build.selection,
+        *request.build.profile,
+        request.build.configuration,
+        request.build.sources,
+        request.build.lock,
+        request.build.cmake_build_overrides,
+        resolver,
+        *environment,
+        request.build.locked,
+        lito::package::PackageSelectionPurpose::Install,
+        jobs,
+        request.build.observer,
+        Some(rstd::move(request.source.project.catalog)),
+        request.build.registries.is_some() ? rstd::addressof(*request.build.registries) : nullptr,
+        registry)));
+    return install_resolved_project(rstd::move(job), rstd::move(resolved), *environment);
 }
 
 } // namespace lito

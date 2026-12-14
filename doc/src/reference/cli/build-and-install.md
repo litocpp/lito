@@ -156,7 +156,7 @@ lito pack -p viewer --recipe apk --output dist/viewer.apk
 ```
 
 Select one local package with `-p` and one recipe from its package-root `pack.lua` with `--recipe`.
-The command uses the existing build target configuration and builds the targets referenced by the
+The command uses the existing build target configuration and builds the targets required by the
 recipe. It defaults to the `release` profile. `--profile` and `--build-dir` select a different build.
 Use `--no-build` with the matching profile, target configuration, and build directory to package an
 existing completed build. The original `lito pack` syntax for Registry source archives is available
@@ -169,10 +169,10 @@ successful exit.
 
 ### `pack.lua`
 
-The script may declare multiple named recipes. A recipe specifies a host executable, its arguments,
-and an output filename. `tool` accepts an executable name on the host `PATH`, an absolute path, or
-a package-relative path with a directory component. The tool runs from the package directory with
-the resolved host environment.
+The script may declare multiple named recipes. A tool recipe specifies a host executable, its
+arguments, and an output filename. `tool` accepts an executable name on the host `PATH`, an
+absolute path, or a package-relative path with a directory component. The tool runs from the
+package directory with the resolved host environment.
 
 ```lua
 lito.pack {
@@ -192,7 +192,7 @@ lito.pack {
 Each argument is a string or one of the following references.
 
 - `{ artifact = "bin:NAME" }` or `{ artifact = "cdylib:NAME" }` passes the actual artifact path and
-  selects that package-owned target for the build. Each recipe needs at least one artifact input.
+  selects that package-owned target for the build. Each tool recipe needs at least one artifact input.
 - `{ android_abi = true }` and `{ android_min_api = true }` pass the ABI and native minimum API from
   the Android build configuration. These references require an Android build.
 - `{ output = true }` passes the temporary output path and must appear exactly once. The tool must
@@ -203,8 +203,9 @@ The tool and its arguments are passed directly as a process invocation.
 
 ### Lua recipes and script packages
 
-A Lua recipe declares its input targets and a callback. Lito runs the callback for the selected
-recipe after building or validating those inputs. `tool` and `args` belong to executable recipes.
+A Lua recipe declares a `run` callback and chooses exactly one input mode. Use `inputs` for
+individual build artifacts or `install` for a temporary installation tree. Lito runs the
+selected callback once its inputs are ready. Only tool recipes accept `tool` and `args`.
 
 ```lua
 local lito = require("@lito")
@@ -226,8 +227,8 @@ Lito removes `work_dir` after the recipe and publishes `output` only if the call
 Packages declaring `[script] supports = ["pack"]` can be normal version or path dependencies.
 Load modules with `require()` during recipe declaration and capture their exports in the callback.
 Use the package's script name, such as `require("@lito.apk")` for `lito-apk`.
-`--no-build` uses the completed target configuration and resolves script dependencies from local
-sources and the existing lock without configuring a compiler.
+For direct inputs, `--no-build` uses the completed target configuration and resolves script
+dependencies from local sources and the existing lock without configuring a compiler.
 
 During the callback, `lito.run { tool = ..., args = {...}, cwd = ... }` runs a host executable
 directly and reports any nonzero exit. `cwd` defaults to the package root. File helpers provide
@@ -235,6 +236,36 @@ directly and reports any nonzero exit. `cwd` defaults to the package root. File 
 `link_file(source, destination)`. `list_dir` returns sorted names, and `link_file` returns `false`
 when the destination already exists. `temp_dir(parent)` allocates a temporary directory on the
 parent's filesystem and removes it after the callback.
+
+### Installation trees
+
+Use `install` to package runtime files and resources with the layout defined by
+[`lito install`](#lito-install). For example, this recipe archives a workspace under `usr/`.
+
+```lua
+local lito = require("@lito")
+lito.pack {
+    name = "tar",
+    output = "viewer.tar",
+    install = { workspace = true, prefix = "usr" },
+    run = function(ctx)
+        lito.run { tool = "tar", args = { "-cf", ctx.output, "-C", ctx.install_root, "." } }
+    end,
+}
+```
+
+- `install = {}` selects the package that owns the recipe and its runtime dependencies.
+  With `workspace = true`, Lito uses the default selection of a workspace-root install.
+  The package passed to `-p` still owns `pack.lua`.
+- `ctx.install_root` is the absolute path of the temporary tree. `ctx.install_prefix` is the
+  directory where Lito installed the files. In the example it is `ctx.install_root .. "/usr"`.
+  Omit `prefix` to use the root itself. An explicit prefix must be a nonempty relative path
+  with ordinary components separated by `/`.
+- The callback receives an empty `ctx.artifacts` table and may modify the temporary tree.
+  Lito removes the tree on success or failure. `install` cannot be combined with `inputs`
+  or `android_abis`.
+- `--no-build` reuses a completed build and still prepares a fresh installation tree.
+  The usual install rules for ELF search paths and relinking apply.
 
 ### ELF deployment
 
