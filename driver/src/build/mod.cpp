@@ -1077,13 +1077,14 @@ auto execute_build(const BuildRequest&                       request,
         }
         host_selection = rstd::move(resolved_host).unwrap();
     }
-    rstd_try(script_declaration.validate_action_schedule(host_selection.target_order.as_slice()));
-    const auto& initial_selection =
-        host_selection.target_order.is_empty() ? *selected : host_selection;
-    auto remaining_targets = Vec<cpp::TargetId>::make();
+    auto batches =
+        rstd_try(script_declaration.schedule(metadata, native_target_plan, host_selection));
+    const auto& initial_selection = batches.is_empty() ? *selected : batches[usize {}];
+    const auto& early_selection   = batches.is_empty() ? *selected : host_selection;
+    auto        remaining_targets = Vec<cpp::TargetId>::make();
     for (auto target : native_target_plan.target_order) {
         auto initial = false;
-        for (auto existing : initial_selection.target_order) {
+        for (auto existing : early_selection.target_order) {
             if (existing == target) initial = true;
         }
         if (! initial) remaining_targets.emplace_back(target);
@@ -1222,11 +1223,12 @@ auto execute_build(const BuildRequest&                       request,
         auto plugin_scope = stage_timing.scope(BuildStage::Plugin);
         auto plugin_targets =
             link_target_closure(package_plan, ready_targets.as_slice(), [&](auto target) {
-                return package.targets[target].artifact_kind == cpp::ArtifactKind::CompilerPlugin;
+                return package.targets[target].artifact_kind == cpp::ArtifactKind::CompilerPlugin &&
+                       completed_targets[target] == u8 {};
             });
 
         auto roots = Vec<cpp::UnitId>::make();
-        for (auto target : ready_targets)
+        for (auto target : package_plan.target_order)
             if (plugin_targets[target] != u8 {})
                 for (auto unit : target_units[target]) roots.emplace_back(unit);
         if (roots.is_empty()) return Ok(empty {});
@@ -1291,8 +1293,147 @@ auto execute_build(const BuildRequest&                       request,
         return Ok(empty {});
     };
 
+    auto       local_macro_products = Option<BuiltProcMacroProducts> {};
+    const auto prepare_compilers    = [&](CompilePlan&              compile,
+                                          const Vec<cpp::TargetId>& targets,
+                                          bool                      partial) -> BuildResult<empty> {
+        object_identities.reserve(compile.nodes.len());
+        while (object_identities.len() < compile.nodes.len()) object_identities.emplace_back();
+        rstd_try(prepare_plugins(compile, targets));
+        if (! compiler_plugins.is_empty())
+            rstd_try(attach_target_compiler_plugins(package,
+                                                    package_plan,
+                                                    target_units,
+                                                    units,
+                                                    scans,
+                                                    compiler_plugins,
+                                                    toolchain,
+                                                    compile));
+
+        auto provider_targets =
+            link_target_closure(package_plan, targets.as_slice(), [&](auto target) {
+                return package.targets[target].artifact_kind ==
+                           cpp::ArtifactKind::ProcMacroProvider &&
+                       completed_targets[target] == u8 {};
+            });
+        auto provider_roots = Vec<cpp::UnitId>::make();
+        for (auto target : package_plan.target_order)
+            if (provider_targets[target] != u8 {})
+                for (auto unit : target_units[target]) provider_roots.emplace_back(unit);
+        if (! provider_roots.is_empty()) {
+            auto provider_selection = compile_plan_prerequisite_closure(compile, provider_roots);
+            for (auto unit = cpp::UnitId {}; unit < provider_selection.len(); ++unit)
+                if (object_identities[unit].is_some()) provider_selection[unit] = u8 {};
+            auto built = rstd_try(execute_compile_plan_selection(package,
+                                                                 units,
+                                                                 compile,
+                                                                 provider_selection,
+                                                                 rstd::move(object_identities),
+                                                                 cache,
+                                                                 toolchain.compile_executor(),
+                                                                 request.observer,
+                                                                 *compile_execution,
+                                                                 stage_timing));
+            object_identities = rstd::move(built.object_identities);
+            compiled += built.compiled;
+            reused += built.reused;
+            compile_statistics.merge(built.statistics);
+            for (auto target : package_plan.target_order) {
+                if (provider_targets[target] == u8 {} || completed_targets[target] != u8 {})
+                    continue;
+                auto archive_scope    = stage_timing.scope(BuildStage::Archive);
+                library_paths[target] = Some(rstd_try(build_archive_target(request,
+                                                                           layout,
+                                                                           toolchain,
+                                                                           archive_cache,
+                                                                           package.targets[target],
+                                                                           units,
+                                                                           target_units[target],
+                                                                           object_identities,
+                                                                           build_timing)));
+                completed_targets[target] = u8(1);
+            }
+            local_macro_products =
+                Some(rstd_try(build_proc_macro_aggregates(project.configuration,
+                                                          project.platform,
+                                                          layout,
+                                                          toolchain,
+                                                          package,
+                                                          package_plan,
+                                                          library_paths,
+                                                          compiler_plugins,
+                                                          project.proc_macro_aggregates,
+                                                          partial)));
+        }
+        auto available_aggregates = Vec<BuiltProcMacroAggregate>::make();
+        if (plugin_host.is_some())
+            for (const auto& aggregate : plugin_host->proc_macro_aggregates)
+                available_aggregates.push(aggregate.clone());
+        if (local_macro_products.is_some())
+            for (const auto& aggregate : local_macro_products->aggregates)
+                available_aggregates.push(aggregate.clone());
+        return attach_proc_macro_plugins(
+            package, package_plan, target_units, available_aggregates, toolchain, compile);
+    };
+
+    const auto append_sources = [&](const cpp::SourceTargetSelection& selection,
+                                    const Vec<cpp::TargetId>&         targets,
+                                    bool                              finish,
+                                    rstd::time::Instant& finalize_started) -> BuildResult<empty> {
+        rstd_try(
+            materialize_build_script_inputs(metadata, package, package_plan, layout, selection));
+        auto new_header_roots = profiler.measure(ScanProbe::Environment, [&] {
+            return collect_header_roots(targets.as_slice(), package_plan.contexts);
+        });
+        if (new_header_roots.is_err()) return Err(rstd::move(new_header_roots).unwrap_err());
+        for (auto& root : *new_header_roots) toolchain_header_roots->push(rstd::move(root));
+        header_ownership = cpp::resolve_header_ownership(
+            metadata,
+            native_target_plan.target_order.as_slice(),
+            finish ? rstd::move(toolchain_header_roots).unwrap() : toolchain_header_roots->clone());
+        auto generated_sources = profiler.measure(ScanProbe::Discovery, [&] {
+            return discover_package_source_selection(metadata,
+                                                     package_plan,
+                                                     targets,
+                                                     semantic_scan_graph,
+                                                     analysis_service,
+                                                     request.observer,
+                                                     execution->jobs,
+                                                     execution->max_in_flight,
+                                                     finish,
+                                                     SourceDiscoveryScope::All);
+        });
+        if (generated_sources.is_err()) return Err(rstd::move(generated_sources).unwrap_err());
+        finalize_started = rstd::time::Instant::now();
+        if (! host_selection.target_order.is_empty())
+            emit(request, BuildEventKind::ScanFinalize, package.name.as_str(), layout.output());
+        auto appended_sources =
+            cpp::append_package_sources(package, rstd::move(generated_sources).unwrap());
+        if (appended_sources.is_err()) {
+            return Err(rstd::into<BuildError>(rstd::move(appended_sources).unwrap_err()));
+        }
+        auto appended_units = append_build_units(
+            prepared_build, package, package_plan, package_plan.target_order, layout, toolchain);
+        if (appended_units.is_err()) return Err(rstd::move(appended_units).unwrap_err());
+        standard_modules = prepare_standard_library_modules(
+            prepared_build, scans, analysis_service, layout, toolchain);
+        if (standard_modules.is_err()) return Err(rstd::move(standard_modules).unwrap_err());
+        return Ok(empty {});
+    };
+
     auto effect_units = Vec<SafetyEffectUnit>::make();
-    if (! host_selection.target_order.is_empty()) {
+    if (batches.is_empty()) deferred_scan_finalize = initial_finalize_started.elapsed();
+    auto initial_finished = profiler.complete(scan_span);
+    if (initial_finished.is_err())
+        return Err(BuildError::Message(rstd::move(initial_finished).unwrap_err()));
+    scan_scope.finish();
+
+    for (usize index {}; index < batches.len(); ++index) {
+        const auto& batch      = batches[index];
+        auto        batch_scan = stage_timing.scope(BuildStage::Scan);
+        auto        batch_span = profiler.span(ScanProbe::Total);
+        if (index != usize {})
+            rstd_try(append_sources(batch, batch.target_order, false, initial_finalize_started));
         auto incremental = semantic_scan_graph.snapshot(units, scans);
         if (incremental.is_err()) {
             return Err(BuildError::Message(rstd::move(incremental).unwrap_err()));
@@ -1310,10 +1451,10 @@ auto execute_build(const BuildRequest&                       request,
         if (semantics.is_err()) {
             return Err(rstd::into<BuildError>(rstd::move(semantics).unwrap_err()));
         }
-        auto finished_scan = profiler.complete(scan_span);
+        auto finished_scan = profiler.complete(batch_span);
         if (finished_scan.is_err())
             return Err(BuildError::Message(rstd::move(finished_scan).unwrap_err()));
-        scan_scope.finish();
+        batch_scan.finish();
         emit_build_preparation(
             request.observer,
             package.name.as_str(),
@@ -1335,29 +1476,18 @@ auto execute_build(const BuildRequest&                       request,
         if (host_actions.is_err()) return Err(rstd::move(host_actions).unwrap_err());
         auto host_action_plan = rstd::move(host_actions).unwrap();
         host_plan_scope.finish();
-        object_identities.reserve(host_action_plan.compile.nodes.len());
-        while (object_identities.len() < host_action_plan.compile.nodes.len()) {
-            object_identities.emplace_back();
-        }
-        rstd_try(prepare_plugins(host_action_plan.compile, host_selection.target_order));
-        rstd_try(attach_target_compiler_plugins(package,
-                                                package_plan,
-                                                target_units,
-                                                units,
-                                                scans,
-                                                compiler_plugins,
-                                                toolchain,
-                                                host_action_plan.compile));
+        host_action_plan.compile.database = rstd::move(compilation_database);
+        rstd_try(prepare_compilers(host_action_plan.compile, batch.target_order, true));
         if (safety != nullptr && ! prepare_analysis)
             rstd_try(prepare_safety_effect_units(
                 host_action_plan.compile, units, object_identities, layout.output(), effect_units));
         // Plugin output consumers need compiled units. Only host tools require linked products here.
-        auto linked = link_target_closure(
-            package_plan, host_selection.target_order.as_slice(), [&](auto target) {
+        auto linked =
+            link_target_closure(package_plan, batch.target_order.as_slice(), [&](auto target) {
                 return package.targets[target].host_tool;
             });
         auto host_products = Vec<cpp::TargetId>::make();
-        for (auto target : host_selection.target_order)
+        for (auto target : package_plan.target_order)
             if (linked[target] != u8 {}) host_products.emplace_back(target);
         auto host_graph = extend_native_action_graph(native_graph,
                                                      package,
@@ -1445,69 +1575,32 @@ auto execute_build(const BuildRequest&                       request,
         if (host_compile_timing.count != usize {}) {
             build_timing.record(BuildOperation::Compile, host_compile_timing.total);
         }
+        auto generated = stage_timing.measure(BuildStage::Script, [&] {
+            return script_declaration.execute_batch(index + usize(1),
+                                                    package_tools,
+                                                    native_graph.plugin_outputs.as_slice(),
+                                                    package,
+                                                    package_plan,
+                                                    native_graph.graph,
+                                                    execution_domain,
+                                                    execution->jobs);
+        });
+        rstd_try(rstd::move(generated));
     }
 
-    if (host_selection.target_order.is_empty()) {
-        deferred_scan_finalize = initial_finalize_started.elapsed();
-        auto finished_scan     = profiler.complete(scan_span);
-        if (finished_scan.is_err())
-            return Err(BuildError::Message(rstd::move(finished_scan).unwrap_err()));
-        scan_scope.finish();
-    }
     auto script_result        = stage_timing.measure(BuildStage::Script, [&] {
-        return script_declaration.execute(package_tools,
-                                          native_graph.plugin_outputs.as_slice(),
-                                          package,
-                                          package_plan,
-                                          native_graph.graph,
-                                          execution_domain,
-                                          execution->jobs);
+        return script_declaration.finish();
     });
     auto script_report        = rstd_try(rstd::move(script_result));
     auto remaining_scan_scope = stage_timing.scope(BuildStage::Scan);
     auto remaining_scan_span  = profiler.span(ScanProbe::Total);
-    rstd_try(materialize_build_script_inputs(metadata, package, package_plan, layout, *selected));
-    auto remaining_header_roots = profiler.measure(ScanProbe::Environment, [&] {
-        return collect_header_roots(remaining_targets.as_slice(), package_plan.contexts);
-    });
-    if (remaining_header_roots.is_err())
-        return Err(rstd::move(remaining_header_roots).unwrap_err());
-    for (auto& root : *remaining_header_roots) toolchain_header_roots->push(rstd::move(root));
-    header_ownership = cpp::resolve_header_ownership(metadata,
-                                                     native_target_plan.target_order.as_slice(),
-                                                     rstd::move(toolchain_header_roots).unwrap());
-    auto runtime_result    = stage_timing.measure(BuildStage::RuntimeResource, [&] {
+    auto runtime_result       = stage_timing.measure(BuildStage::RuntimeResource, [&] {
         return resolve_runtime_resources(metadata, layout, selected_targets, request.observer);
     });
-    auto runtime_resources = rstd_try(rstd::move(runtime_result));
+    auto runtime_resources    = rstd_try(rstd::move(runtime_result));
 
-    auto generated_sources = profiler.measure(ScanProbe::Discovery, [&] {
-        return discover_package_source_selection(metadata,
-                                                 package_plan,
-                                                 remaining_targets,
-                                                 semantic_scan_graph,
-                                                 analysis_service,
-                                                 request.observer,
-                                                 execution->jobs,
-                                                 execution->max_in_flight,
-                                                 true,
-                                                 SourceDiscoveryScope::All);
-    });
-    if (generated_sources.is_err()) return Err(rstd::move(generated_sources).unwrap_err());
     auto remaining_finalize_started = rstd::time::Instant::now();
-    if (! host_selection.target_order.is_empty())
-        emit(request, BuildEventKind::ScanFinalize, package.name.as_str(), layout.output());
-    auto appended_sources =
-        cpp::append_package_sources(package, rstd::move(generated_sources).unwrap());
-    if (appended_sources.is_err()) {
-        return Err(rstd::into<BuildError>(rstd::move(appended_sources).unwrap_err()));
-    }
-    auto appended_units = append_build_units(
-        prepared_build, package, package_plan, package_plan.target_order, layout, toolchain);
-    if (appended_units.is_err()) return Err(rstd::move(appended_units).unwrap_err());
-    standard_modules = prepare_standard_library_modules(
-        prepared_build, scans, analysis_service, layout, toolchain);
-    if (standard_modules.is_err()) return Err(rstd::move(standard_modules).unwrap_err());
+    rstd_try(append_sources(*selected, remaining_targets, true, remaining_finalize_started));
     auto finalized_scan_graph = rstd::move(semantic_scan_graph).finalize(units, scans);
     if (finalized_scan_graph.is_err()) {
         return Err(BuildError::Message(rstd::move(finalized_scan_graph).unwrap_err()));
@@ -1621,155 +1714,19 @@ auto execute_build(const BuildRequest&                       request,
     auto documentation_retained = documentation_retained_bytes(documentation_units);
     initial_plan_scope.finish();
 
-    auto prerequisite_selection = Vec<u8>::with_capacity(actions.compile.nodes.len());
-    auto prerequisite_identities =
-        Vec<Option<CachedArtifactIdentity>>::with_capacity(actions.compile.nodes.len());
-    for (auto unit = cpp::UnitId {}; unit < actions.compile.nodes.len(); ++unit) {
-        if (unit < object_identities.len() && object_identities[unit].is_some()) {
-            prerequisite_selection.push(u8(1));
-            prerequisite_identities.push(rstd::move(object_identities[unit]));
-        } else {
-            prerequisite_selection.push(u8 {});
-            prerequisite_identities.emplace_back();
-        }
-    }
-
-    object_identities  = rstd::move(prerequisite_identities);
     auto compile_tests = Vec<CompileTestExecution>::make();
-    auto plugin_targets =
-        link_target_closure(package_plan, package_plan.target_order.as_slice(), [&](auto target) {
-            return package.targets[target].artifact_kind == cpp::ArtifactKind::CompilerPlugin;
-        });
-    auto provider_targets = Vec<u8>::with_capacity(package.targets.len());
-    for (auto target = cpp::TargetId {}; target < package.targets.len(); ++target)
-        provider_targets.emplace_back(u8 {});
-    for (auto target : package_plan.target_order) {
-        if (package.targets[target].artifact_kind != cpp::ArtifactKind::ProcMacroProvider) continue;
-        provider_targets[target] = u8(1);
-        for (const auto& input : package_plan.link_inputs[target])
-            if (input.is_Target()) provider_targets[input.as_Target().target] = u8(1);
-    }
+    rstd_try(prepare_compilers(actions.compile, package_plan.target_order, false));
 
-    auto plugin_roots   = Vec<cpp::UnitId>::make();
-    auto provider_roots = Vec<cpp::UnitId>::make();
-    for (auto target : package_plan.target_order) {
-        if (plugin_targets[target] != u8 {}) {
-            for (auto unit : target_units[target]) plugin_roots.emplace_back(unit);
-        }
-        if (provider_targets[target] != u8 {}) {
-            for (auto unit : target_units[target]) provider_roots.emplace_back(unit);
-        }
-    }
-    auto plugin_selection    = compile_plan_prerequisite_closure(actions.compile, plugin_roots);
-    auto completed_selection = prerequisite_selection.clone();
-    for (auto unit = cpp::UnitId {}; unit < completed_selection.len(); ++unit) {
-        if (plugin_selection[unit] != u8 {}) completed_selection[unit] = u8(1);
-    }
-    if (! plugin_roots.is_empty()) {
-        auto plugin_scope = stage_timing.scope(BuildStage::Plugin);
-        rstd_try(prepare_plugins(actions.compile, package_plan.target_order));
-        auto attached = attach_target_compiler_plugins(package,
-                                                       package_plan,
-                                                       target_units,
-                                                       units,
-                                                       scans,
-                                                       compiler_plugins,
-                                                       toolchain,
-                                                       actions.compile);
-        if (attached.is_err()) return Err(rstd::move(attached).unwrap_err());
-    } else if (! compiler_plugins.is_empty()) {
-        auto attached = attach_target_compiler_plugins(package,
-                                                       package_plan,
-                                                       target_units,
-                                                       units,
-                                                       scans,
-                                                       compiler_plugins,
-                                                       toolchain,
-                                                       actions.compile);
-        if (attached.is_err()) return Err(rstd::move(attached).unwrap_err());
-    }
-
-    auto analysis_ids   = Vec<cpp::UnitId>::make();
-    auto analysis_units = Vec<AnalysisBuildUnit>::make();
     if (prepare_analysis) {
-        analysis_ids =
+        auto analysis_ids =
             select_analysis_units(package, units.as_slice(), selected_targets.as_slice());
-        analysis_units = rstd_try(materialize_analysis_units(package,
-                                                             units,
-                                                             scans,
-                                                             actions.compile,
-                                                             analysis_ids.as_slice(),
-                                                             toolchain.compiler_identity()));
-    }
-
-    auto local_macro_products = Option<BuiltProcMacroProducts> {};
-    auto available_aggregates = Vec<BuiltProcMacroAggregate>::make();
-    if (plugin_host.is_some())
-        for (const auto& aggregate : plugin_host->proc_macro_aggregates)
-            available_aggregates.push(aggregate.clone());
-    if (! provider_roots.is_empty()) {
-        auto provider_selection =
-            compile_plan_prerequisite_closure(actions.compile, provider_roots);
-        for (auto unit = cpp::UnitId {}; unit < provider_selection.len(); ++unit)
-            if (object_identities[unit].is_some()) provider_selection[unit] = u8 {};
-        auto built        = rstd_try(execute_compile_plan_selection(package,
-                                                                    units,
-                                                                    actions.compile,
-                                                                    provider_selection,
-                                                                    rstd::move(object_identities),
-                                                                    cache,
-                                                                    toolchain.compile_executor(),
-                                                                    request.observer,
-                                                                    *compile_execution,
-                                                                    stage_timing));
-        object_identities = rstd::move(built.object_identities);
-        compiled += built.compiled;
-        reused += built.reused;
-        compile_statistics.merge(built.statistics);
-        for (auto target : package_plan.target_order) {
-            if (provider_targets[target] == u8 {} || completed_targets[target] != u8 {}) continue;
-            auto archive_scope        = stage_timing.scope(BuildStage::Archive);
-            library_paths[target]     = Some(rstd_try(build_archive_target(request,
-                                                                           layout,
-                                                                           toolchain,
-                                                                           archive_cache,
-                                                                           package.targets[target],
-                                                                           units,
-                                                                           target_units[target],
-                                                                           object_identities,
-                                                                           build_timing)));
-            completed_targets[target] = u8(1);
-        }
-        local_macro_products =
-            Some(rstd_try(build_proc_macro_aggregates(project.configuration,
-                                                      project.platform,
-                                                      layout,
-                                                      toolchain,
-                                                      package,
-                                                      package_plan,
-                                                      library_paths,
-                                                      compiler_plugins,
-                                                      project.proc_macro_aggregates)));
-        for (const auto& aggregate : local_macro_products->aggregates)
-            available_aggregates.push(aggregate.clone());
-    }
-    prerequisite_identities = rstd::move(object_identities);
-    prerequisite_selection.clear();
-    for (const auto& identity : prerequisite_identities)
-        prerequisite_selection.push(identity.is_some() ? u8(1) : u8 {});
-    object_identities = rstd::move(prerequisite_identities);
-    if (! available_aggregates.is_empty())
-        rstd_try(attach_proc_macro_plugins(
-            package, package_plan, target_units, available_aggregates, toolchain, actions.compile));
-    if (prepare_analysis) {
-        if (! available_aggregates.is_empty()) {
-            for (usize index {}; index < analysis_ids.len(); ++index) {
-                const auto* invocation =
-                    compile_plan_invocation(actions.compile, analysis_ids[index]);
-                if (invocation != nullptr) analysis_units[index].invocation = invocation->clone();
-            }
-        }
-        auto bmi_roots = Vec<cpp::UnitId>::make();
+        auto analysis_units = rstd_try(materialize_analysis_units(package,
+                                                                  units,
+                                                                  scans,
+                                                                  actions.compile,
+                                                                  analysis_ids.as_slice(),
+                                                                  toolchain.compiler_identity()));
+        auto bmi_roots      = Vec<cpp::UnitId>::make();
         for (auto unit : analysis_ids)
             for (auto dependency : actions.compile.nodes[unit].prerequisites)
                 bmi_roots.emplace_back(dependency);

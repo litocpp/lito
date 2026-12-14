@@ -55,15 +55,16 @@ auto select_conditioned_packages(ResolvedPackageGraph&              graph,
         }
     }
 
-    auto requests         = FeatureRequests {};
-    auto host_environment = Option<lito::condition::Context> {};
-    auto installing       = StringSet::make();
-    auto selected_target  = StringSet::make();
-    auto selected_host    = StringSet::make();
-    auto plugins          = StringSet::make();
-    auto providers        = StringSet::make();
-    auto processors       = StringSet::make();
-    auto tools            = StringSet::make();
+    auto requests            = FeatureRequests {};
+    auto host_environment    = Option<lito::condition::Context> {};
+    auto installing          = StringSet::make();
+    auto selected_target     = StringSet::make();
+    auto selected_host       = StringSet::make();
+    auto plugins             = StringSet::make();
+    auto providers           = StringSet::make();
+    auto extension_libraries = StringSet::make();
+    auto processors          = StringSet::make();
+    auto tools               = StringSet::make();
     rstd_try(requests.select_roots(graph, selected_roots, features));
     for (const auto& root : selected_roots) {
         if (! indices.contains_key(root.as_str()))
@@ -145,7 +146,10 @@ auto select_conditioned_packages(ResolvedPackageGraph&              graph,
                 host == provider_host && dependency.is_Cpp() &&
                     dependency.as_Cpp().value.consumption.usage.uses_library() });
         };
-        usize declaration {};
+        const bool extension = host && (providers.contains_key(current.as_str()) ||
+                                        plugins.contains_key(current.as_str()) ||
+                                        extension_libraries.contains_key(current.as_str()));
+        usize      declaration {};
         for (auto& dependency : package.dependencies) {
             auto enabled =
                 rstd_try(required_dependency_matches(package, dependency, context, host));
@@ -154,6 +158,9 @@ auto select_conditioned_packages(ResolvedPackageGraph&              graph,
             if (! enabled) continue;
             auto provider_host = host;
             requests.dependency(package, dependency);
+            if (extension && dependency.is_Cpp() &&
+                dependency.as_Cpp().value.consumption.usage.uses_library())
+                extension_libraries.insert(dependency.as_Cpp().value.name.clone(), empty {});
             if (dependency.is_Plugin()) {
                 if (host && plugins.contains_key(current.as_str())) {
                     return Err(PackageError::Message(
@@ -165,9 +172,14 @@ auto select_conditioned_packages(ResolvedPackageGraph&              graph,
                 selected_host.insert(dependency.as_Plugin().value.name.clone(), empty {});
                 plugins.insert(dependency.as_Plugin().value.name.clone(), empty {});
             } else if (dependency.is_Pmacro()) {
-                if (host) {
+                if (extension) {
+                    auto kind = providers.contains_key(current.as_str()) ? "pmacro provider"_str
+                                : plugins.contains_key(current.as_str())
+                                    ? "plugin"_str
+                                    : "compiler extension library"_str;
                     return Err(PackageError::Message(
-                        rstd::format("pmacro provider '{}' cannot depend on pmacro provider '{}'",
+                        rstd::format("{} '{}' cannot depend on pmacro provider '{}'",
+                                     kind,
                                      current.as_str(),
                                      dependency.as_Pmacro().value.name.as_str())));
                 }

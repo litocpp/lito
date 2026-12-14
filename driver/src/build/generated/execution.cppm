@@ -12,14 +12,14 @@ using namespace lito::system;
 namespace lito
 {
 
-auto ToolActionSession::publish_actions(BuildActionGraph&                graph,
-                                        const ExecutionDomainId&         domain,
-                                        cpp::GeneratedSourceAvailability availability)
+auto ToolActionSession::publish_actions(BuildActionGraph&        graph,
+                                        const ExecutionDomainId& domain,
+                                        usize                    batch)
     -> BuildScriptResult<Vec<PublishedGeneratedAction>> {
     auto selected = Vec<u8>::with_capacity(actions_.len());
     auto required = Vec<u8>::with_capacity(actions_.len());
     for (usize index {}; index < actions_.len(); ++index) {
-        auto included = action_availability(index) == availability ? u8(1) : u8 {};
+        auto included = actions_[index].batch == batch ? u8(1) : u8 {};
         selected.emplace_back(included);
         required.emplace_back(included);
     }
@@ -169,16 +169,19 @@ auto ToolActionSession::publish_actions(BuildActionGraph&                graph,
     return Ok(rstd::move(action_ids));
 }
 
-auto ToolActionSession::execute(BuildActionGraph&                graph,
-                                const ExecutionDomainId&         domain,
-                                cpp::GeneratedSourceAvailability availability,
-                                usize                            jobs) -> BuildScriptResult<empty> {
+auto ToolActionSession::execute(BuildActionGraph&        graph,
+                                const ExecutionDomainId& domain,
+                                usize                    batch,
+                                usize                    jobs) -> BuildScriptResult<empty> {
     if (jobs == usize {}) {
         return Err(BuildScriptError::BuildToolAction(BuildToolActionError::InvalidRequest(
             "generated action jobs must be greater than zero"_Str)));
     }
-    if (actions_.is_empty()) return Ok(empty {});
-    auto published = rstd_try(publish_actions(graph, domain, availability));
+    if (! actions_.iter().any([&](auto action) {
+            return action->batch == batch;
+        }))
+        return Ok(empty {});
+    auto published = rstd_try(publish_actions(graph, domain, batch));
     if (published.is_empty()) return Ok(empty {});
     auto worker_count = jobs < published.len() ? jobs : published.len();
     auto pool         = rstd::thread::ThreadPoolBuilder::make()

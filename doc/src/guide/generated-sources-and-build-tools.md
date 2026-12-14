@@ -185,8 +185,11 @@ A damaged compiler output is restored or rebuilt. If the resulting contents are 
 the generator can still reuse its previous result.
 
 Select a direct dependency of the given target. Transitive dependencies do not contribute
-files automatically. The producer and its prerequisites must be buildable before deferred
-generation. A generated source cannot feed back into the target supplying its inputs.
+files automatically. The producer can depend on pmacro expansion or on sources from
+an earlier generation action. For example, a tool can read declarations, generate a module
+partition, then read plugin outputs from the compiled partition to generate the final bindings.
+Declare the partition on a separate target and pass that target's outputs to the second action.
+A generated source cannot feed back into the target supplying its inputs.
 For convention-based discovery, import all output-producing modules from the producer's
 entry module or declare them in its source list. Adding a selected output after the
 generator has run fails the build. Ordinary dependencies can still gain modules from

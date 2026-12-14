@@ -34,6 +34,8 @@ public:
             if (name != "16") std::ofstream(audit) << "audit:" << name.str();
             return;
         }
+        std::ofstream(components) << "0";
+        std::ofstream(audit) << "audit:0";
     }
 };
 
@@ -166,7 +168,8 @@ audit = { extension = "auditunit", version = 2 }
     write("plugin/plugin.cppm", "export module example.plugin;\n")
     write("plugin/emit.cpp", PLUGIN)
 
-    def select(*sources, explicit=True):
+    def select(*sources, explicit=True, macro=False):
+        provider = 'example-macro = { path = "../provider" }' if macro else ""
         source_list = 'sources = ' + json.dumps(["producer.cppm", *sources]) if explicit else ""
         write("producer/lito.toml", f'''[package]
 name = "producer"
@@ -181,6 +184,7 @@ archive = "producer"
 [dependencies]
 example-plugin = {{ path = "../plugin" }}
 helpers = {{ path = "../helpers" }}
+{provider}
 ''')
 
     write("producer/producer.cppm", "export module example.producer;\nimport helpers;\nusing component_1 = Value;\n")
@@ -252,6 +256,62 @@ path = "plugin"
     feedback = 'lito.target({kind="lib", name="feedback"})'
     write("build.lua", cycle.replace("target, result.outputs", f"{feedback}, result.outputs"))
     run("cycle", error="plugin output generation cycle: target 'consumer::lib::feedback'")
+
+    write("provider/lito.toml", '''[package]
+name = "example-macro"
+version = "0.1.0"
+
+[pmacro]
+module = "example.macro"
+sources = ["macro.cppm"]
+''')
+
+    def expand(value):
+        write("provider/macro.cppm", f'''export module example.macro;
+import std;
+import pmacro;
+
+[[pmacro::define]]
+auto component(pmacro::FunctionInput, pmacro::Context& context) noexcept
+    -> std::expected<pmacro::TokenStream, pmacro::Error> {{
+    return context.parse("using component_{value} = int;");
+}}
+''')
+
+    def macro_producer():
+        select("second.cpp", macro=True)
+        write("producer/producer.cppm", '''export module example.producer;
+[[pmacro::invoke("example-macro::component")]];
+''')
+
+    def aggregate(kind, name, source):
+        return f'''local owner = lito.target({{kind="{kind}", name="{name}"}})
+local units = lito.plugin_outputs(owner, "producer", "example-plugin", "components")
+local generated = lito.run({{
+  tool=lito.tool("python"), cwd=".", inputs={{units}}, outputs={{"value.cpp"}},
+  args={{"-c", [[
+from pathlib import Path
+import sys
+source, output = map(Path, sys.argv[1:])
+value = sum(int(item.read_text()) for item in source.rglob("*") if item.is_file())
+output.write_text({source!r} % value)
+]], "@INPUT:1@", "@OUTPUT@"}}
+}})
+lito.target_add_generated_source(owner, generated.outputs[1])
+'''
+
+    expand(11)
+    macro_producer()
+    intermediate = aggregate("lib", "feedback", "using component_%d = int;")
+    write("build.lua", intermediate + SCRIPT.replace('"producer"', '"consumer"'))
+    run("nested", "10,20")
+    run("nested-cached", "10,20", warm=True)
+    expand(15)
+    run("nested-changed", "10,24")
+    run("nested-recached", "10,24", warm=True)
+    select("second.cpp")
+    write("producer/producer.cppm",
+          "export module example.producer;\nimport helpers;\nusing component_1 = Value;\n")
     write("lito.toml", manifest)
     write("build.lua", SCRIPT)
     run("final", "1,9")
@@ -268,6 +328,105 @@ const char* label(const char*) { return "relinked"; }
     write("producer/src/lib.cppm",
           "export module example.producer;\nimport example.producer.extra;\nusing component_1 = int;\n")
     run("complete-producer", "1,5")
+
+    def generator(package, dependencies=""):
+        content = f'''[package]
+name = "{package}"
+version = "0.1.0"
+
+[[bin]]
+name = "{package}"
+host-tool = true
+link-stdlib = false
+sources = ["main.cpp"]
+'''
+        write(f"{package}/lito.toml", content + dependencies)
+
+    def generate(package, dependency, output):
+        return f'''local target = lito.target({{kind="bin", name="{package}"}})
+local tool = lito.host_tool(target, "{dependency}", "{dependency}")
+local result = lito.run({{tool=tool, cwd=".", inputs={{"main.cpp"}}, outputs={{"{output}"}},
+                         args={{"@OUTPUT@"}}}})
+lito.target_add_generated_source(target, result.outputs[1])
+'''
+
+    def seed(number):
+        write("seed/main.cpp", f'''#include <stdio.h>
+int main(int, char** argv) {{
+    auto file = fopen(argv[1], "w");
+    if (!file) return 1;
+    fputs("int value() {{return {number};}}", file);
+    return fclose(file);
+}}
+''')
+
+    generator("seed")
+    generator("generate", '[dependencies.seed]\npath = "../seed"\nusage = "tool"\n')
+    write("generate/main.cpp", r'''#include <stdio.h>
+int value();
+int main(int, char** argv) {
+    auto file = fopen(argv[1], "w");
+    if (!file) return 1;
+    fprintf(file, "export module example.app:generated;\n"
+                  "export const char* components() { return \"%d\"; }\n", value());
+    return fclose(file);
+}
+''')
+    write("generate/build.lua", generate("generate", "seed", "value.cpp"))
+    write("build.lua", generate("consumer", "generate", "generated.cppm"))
+    host_manifest = (manifest.split("[dependencies]")[0] +
+                     '[dependencies.generate]\npath = "generate"\nusage = "tool"\n')
+    write("lito.toml", host_manifest)
+    write("app.cppm", "export module example.app;\nexport import :generated;\n")
+    seed(17)
+    run("host-chain", "17")
+    run("host-chain-cached", "17", warm=True)
+    seed(26)
+    run("host-chain-changed", "26")
+    run("host-chain-recached", "26", warm=True)
+
+    macro_producer()
+    generator("generate", f'''
+[dependencies.producer]
+path = "../producer"
+
+[build-tools.python]
+path = {json.dumps(sys.executable)}
+''')
+    write("generate/build.lua", aggregate("bin", "generate", "int value() { return %d; }"))
+    write("lito.toml", host_manifest + '''
+[profile.release]
+exceptions = true
+host-exceptions = false
+rtti = false
+''')
+    run("host-aggregate", "24")
+    run("host-aggregate-cached", "24", warm=True)
+
+    write("other/lito.toml", '''[package]
+name = "other-macro"
+version = "0.1.0"
+
+[pmacro]
+module = "other.macro"
+sources = ["macro.cppm"]
+''')
+    write("other/macro.cppm", "export module other.macro;\n")
+    other = '\n[dependencies.other-macro]\npath = "../other"\n'
+    for directory, owner in [("provider", "pmacro provider 'example-macro'"),
+                             ("plugin", "plugin 'example-plugin'")]:
+        name = f"{directory}/lito.toml"
+        original = (project / name).read_text(encoding="utf-8")
+        write(name, original + other)
+        run(f"reject-{directory}", error=f"{owner} cannot depend on pmacro provider 'other-macro'")
+        write(name, original)
+
+    for directory, dependency in [("provider", '\n[dependencies.helpers]\npath = "../helpers"\n'),
+                                  ("helpers", other)]:
+        with (project / directory / "lito.toml").open("a", encoding="utf-8") as package:
+            package.write(dependency)
+    run("reject-indirect",
+        error="compiler extension library 'helpers' cannot depend on pmacro provider 'other-macro'")
     print("Plugin output checks passed")
 
 

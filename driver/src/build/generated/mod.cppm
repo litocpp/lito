@@ -157,30 +157,30 @@ public:
 
     auto prerequisite_targets() const -> Vec<lito::package::PackageTargetId>;
 
-    auto validate_action_schedule(slice<cpp::TargetId> host_targets) const
-        -> BuildScriptResult<empty>;
+    void mark_pending_inputs(Vec<u8>& blocked) const;
+
+    auto schedule_ready(const Vec<u8>& ready, usize batch) -> bool;
+
+    auto validate_action_schedule() -> BuildScriptResult<empty>;
 
     auto validate_plugin_outputs(slice<CompiledPluginOutput> outputs) const
         -> BuildScriptResult<empty>;
 
-    auto bind_prerequisites(const ResolvedPackageHostTools& tools,
+    auto bind_prerequisites(usize                           batch,
+                            const ResolvedPackageHostTools& tools,
                             const BuildActionGraph&         graph,
                             slice<CompiledPluginOutput> plugin_outputs) -> BuildScriptResult<empty>;
 
     void synchronize_generated_identities(cpp::PackageSpec& package,
-                                          cpp::PackagePlan& plan) const noexcept;
+                                          cpp::PackagePlan& plan) noexcept;
 
     auto run(RunScriptRequest request) -> BuildScriptResult<ToolActionOutcome>;
 
-    auto publish_actions(BuildActionGraph&                graph,
-                         const ExecutionDomainId&         domain,
-                         cpp::GeneratedSourceAvailability availability)
+    auto publish_actions(BuildActionGraph& graph, const ExecutionDomainId& domain, usize batch)
         -> BuildScriptResult<Vec<PublishedGeneratedAction>>;
 
-    auto execute(BuildActionGraph&                graph,
-                 const ExecutionDomainId&         domain,
-                 cpp::GeneratedSourceAvailability availability,
-                 usize                            jobs) -> BuildScriptResult<empty>;
+    auto execute(BuildActionGraph& graph, const ExecutionDomainId& domain, usize batch, usize jobs)
+        -> BuildScriptResult<empty>;
 
 private:
     auto depends_on_compilation(usize action) const noexcept -> bool;
@@ -190,8 +190,7 @@ private:
     auto resolve_action_availability(const RegisteredAction& action) const noexcept
         -> cpp::GeneratedSourceAvailability;
 
-    auto refresh_action_identities(ref<str>                                 closure,
-                                   Option<cpp::GeneratedSourceAvailability> availability)
+    auto refresh_action_identities(ref<str> closure, Option<usize> batch)
         -> BuildScriptResult<empty>;
 
     auto current_action_dependencies(const RegisteredAction& action) const

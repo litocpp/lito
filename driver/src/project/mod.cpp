@@ -412,6 +412,13 @@ struct ResolvedProjectMetadata {
     Vec<ExternalSourceProvenance> external_source_provenance;
 };
 
+void add_proc_macro_request(Vec<ProcMacroAggregateRequest>& requests,
+                            ProcMacroAggregateRequest       request) {
+    for (const auto& existing : requests)
+        if (existing.identity == request.identity.as_str()) return;
+    requests.push(rstd::move(request));
+}
+
 auto proc_macro_aggregate_requests(const cpp::PackageMetadata& metadata)
     -> ProjectResult<Vec<ProcMacroAggregateRequest>> {
     auto requests = Vec<ProcMacroAggregateRequest>::make();
@@ -424,20 +431,12 @@ auto proc_macro_aggregate_requests(const cpp::PackageMetadata& metadata)
                 .package = dependency.package.clone(),
             });
         }
-        auto digest  = rstd_try(proc_macro_aggregate_identity(target.proc_macro_dependencies));
-        auto present = false;
-        for (const auto& existing : requests) {
-            if (existing.identity == digest.as_str()) {
-                present = true;
-                break;
-            }
-        }
-        if (! present) {
-            requests.push(ProcMacroAggregateRequest {
-                .identity  = rstd::move(digest),
+        add_proc_macro_request(
+            requests,
+            ProcMacroAggregateRequest {
+                .identity = rstd_try(proc_macro_aggregate_identity(target.proc_macro_dependencies)),
                 .providers = rstd::move(providers),
             });
-        }
     }
     return Ok(rstd::move(requests));
 }
@@ -1121,7 +1120,8 @@ auto prepare_resolved_build_project(ResolvedProjectSession                   ses
                                                           None(),
                                                           resolved.layout.output_lock());
         if (prepared.is_err()) return Err(rstd::move(prepared).unwrap_err());
-        prepared->proc_macro_aggregates = rstd::move(isolated_aggregate_requests);
+        for (auto& aggregate : isolated_aggregate_requests)
+            add_proc_macro_request(prepared->proc_macro_aggregates, rstd::move(aggregate));
         prepared_host = Some(Box<PreparedBuildProject>::make(rstd::move(prepared).unwrap()));
     }
     auto conditions = lito::package::PackageConditionEnvironment {

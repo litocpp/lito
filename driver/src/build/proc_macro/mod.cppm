@@ -167,7 +167,7 @@ auto attach_proc_macro_plugins(const cpp::PackageSpec&             package,
                                CompilePlan& compile_plan) -> BuildResult<empty> {
     for (auto target : plan.target_order) {
         const auto& spec = package.targets[target];
-        if (spec.proc_macro_dependencies.is_empty()) continue;
+        if (target_units[target].is_empty() || spec.proc_macro_dependencies.is_empty()) continue;
         if (spec.language != lito::manifest::PackageLanguage::Cpp)
             return Err(BuildError::Message("proc-macro dependencies require a C++ target"_Str));
         auto selection = rstd_try(proc_macro_aggregate_identity(spec.proc_macro_dependencies));
@@ -214,20 +214,22 @@ auto build_proc_macro_aggregates(const cpp::BuildConfiguration&        configura
                                  const cpp::PackagePlan&               plan,
                                  const Vec<Option<PathBuf>>&           libraries,
                                  const Vec<BuiltCompilerPlugin>&       compiler_plugins,
-                                 const Vec<ProcMacroAggregateRequest>& requests)
-    -> BuildResult<BuiltProcMacroProducts> {
+                                 const Vec<ProcMacroAggregateRequest>& requests,
+                                 bool partial = false) -> BuildResult<BuiltProcMacroProducts> {
     auto output = BuiltProcMacroProducts {
         .providers  = Vec<BuiltProcMacroProvider>::make(),
         .aggregates = Vec<BuiltProcMacroAggregate>::make(),
     };
     auto provider_targets = Vec<cpp::TargetId>::make();
     for (auto target : plan.target_order) {
-        if (package.targets[target].artifact_kind == cpp::ArtifactKind::ProcMacroProvider)
+        if (package.targets[target].artifact_kind == cpp::ArtifactKind::ProcMacroProvider &&
+            (! partial || libraries[target].is_some()))
             provider_targets.emplace_back(target);
     }
     for (const auto& request : requests) {
         for (const auto& provider : request.providers) {
-            auto target  = rstd_try(provider_target(provider.package.as_str(), package));
+            auto target = rstd_try(provider_target(provider.package.as_str(), package));
+            if (partial && libraries[target].is_none()) continue;
             auto present = false;
             for (auto existing : provider_targets) {
                 if (existing == target) {
@@ -294,6 +296,14 @@ auto build_proc_macro_aggregates(const cpp::BuildConfiguration&        configura
     }
 
     for (const auto& request : requests) {
+        if (partial) {
+            auto ready = true;
+            for (const auto& provider : request.providers) {
+                auto target = rstd_try(provider_target(provider.package.as_str(), package));
+                if (libraries[target].is_none()) ready = false;
+            }
+            if (! ready) continue;
+        }
         auto aggregate_targets = Vec<cpp::TargetId>::make();
         aggregate_targets.emplace_back(support_target);
         auto inputs = Vec<ResolvedLinkInput>::make();

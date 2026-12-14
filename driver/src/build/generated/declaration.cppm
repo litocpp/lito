@@ -361,6 +361,7 @@ auto ToolActionSession::add_generated_source(BuildScriptHandle target_handle,
             rstd::format("generated output '{}' is not declared or inferred as a source",
                          output->relative.as_path()))));
     }
+    actions_[output->producer].consumers.emplace_back(*target);
     return Ok(cpp::add_generated_source(
         metadata_->targets[*target], output->relative.clone(), output->availability));
 }
@@ -425,6 +426,7 @@ auto ToolActionSession::add_generated_artifact(BuildScriptHandle          target
         return Err(BuildScriptError::BuildToolAction(BuildToolActionError::InvalidRequest(
             "generated output and target belong to different packages"_Str)));
     }
+    actions_[output->producer].consumers.emplace_back(*target);
     auto contribution = cpp::add_generated_artifact(metadata_->targets[*target],
                                                     role,
                                                     output->relative.clone(),
@@ -677,8 +679,7 @@ auto ToolActionSession::depends_on_compilation(usize index) const noexcept -> bo
     return false;
 }
 
-auto ToolActionSession::validate_action_schedule(slice<cpp::TargetId> host_targets) const
-    -> BuildScriptResult<empty> {
+auto ToolActionSession::validate_action_schedule() -> BuildScriptResult<empty> {
     for (const auto& output : generated_outputs_) {
         if (! depends_on_compilation(output->producer)) continue;
         auto header =
@@ -699,28 +700,47 @@ auto ToolActionSession::validate_action_schedule(slice<cpp::TargetId> host_targe
                              "a module source instead",
                              output->relative.as_path())));
     }
-    for (auto target_id : host_targets) {
-        const auto& target = metadata_->targets[target_id];
-        if (cpp::has_deferred_generated_sources(target)) {
-            for (const auto& action : actions_) {
-                if (action.plugin_outputs.is_some() && action.plugin_outputs->target == target_id)
-                    return Err(BuildScriptError::Message(rstd::format(
-                        "plugin output generation cycle: target '{}' requires a generated source "
-                        "that is not available before aggregation",
-                        lito::package::package_target_id_text(target.id))));
-            }
-            return Err(BuildScriptError::Message(rstd::format(
-                "host-tool target '{}' depends on sources produced by an unbuilt host tool; "
-                "nested host-tool generation is not supported",
-                lito::package::package_target_id_text(target.id).as_str())));
-        }
-        if (! target.proc_macro_dependencies.is_empty())
-            return Err(BuildScriptError::Message(rstd::format(
-                "host-tool prerequisite '{}' requires proc-macro expansion before tool execution; "
-                "this generation order is not supported",
-                lito::package::package_target_id_text(target.id))));
-    }
+    for (auto& action : actions_)
+        if (action.availability == cpp::GeneratedSourceAvailability::BeforeHostTools)
+            action.batch = usize {};
     return Ok(empty {});
+}
+
+void ToolActionSession::mark_pending_inputs(Vec<u8>& blocked) const {
+    for (const auto& action : actions_) {
+        if (action.batch != usize::MAX) continue;
+        for (auto target : action.consumers) blocked[target] = u8(1);
+    }
+}
+
+auto ToolActionSession::schedule_ready(const Vec<u8>& ready, usize batch) -> bool {
+    const auto tool_ready = [&](const ResolvedActionTool& tool) {
+        if (tool.target.is_none() || ! tool.executable.is_empty()) return true;
+        for (auto id = cpp::TargetId {}; id < metadata_->targets.len(); ++id)
+            if (metadata_->targets[id].id == *tool.target) return ready[id] != u8 {};
+        return false;
+    };
+    const auto can_run = [&](const RegisteredAction& action) {
+        if (action.plugin_outputs.is_some() && ready[action.plugin_outputs->target] == u8 {})
+            return false;
+        if (action.tool.is_some() && ! tool_ready(*action.tool)) return false;
+        for (const auto& tool : action.tools)
+            if (! tool_ready(tool)) return false;
+        for (const auto& input : action.inputs)
+            if (input.producer.is_some() && actions_[*input.producer].batch == usize::MAX)
+                return false;
+        return true;
+    };
+    auto complete = true;
+    // Output handles can only refer to earlier actions in this invocation.
+    for (auto& action : actions_) {
+        if (action.batch != usize::MAX) continue;
+        if (can_run(action))
+            action.batch = batch;
+        else
+            complete = false;
+    }
+    return complete;
 }
 
 auto ToolActionSession::validate_plugin_outputs(slice<CompiledPluginOutput> outputs) const
@@ -745,7 +765,8 @@ auto ToolActionSession::validate_plugin_outputs(slice<CompiledPluginOutput> outp
     return Ok(empty {});
 }
 
-auto ToolActionSession::bind_prerequisites(const ResolvedPackageHostTools& tools,
+auto ToolActionSession::bind_prerequisites(usize                           batch,
+                                           const ResolvedPackageHostTools& tools,
                                            const BuildActionGraph&         graph,
                                            slice<CompiledPluginOutput>     plugin_outputs)
     -> BuildScriptResult<empty> {
@@ -773,6 +794,7 @@ auto ToolActionSession::bind_prerequisites(const ResolvedPackageHostTools& tools
     };
     auto bound = false;
     for (auto& action : actions_) {
+        if (action.batch != batch) continue;
         if (action.plugin_outputs.is_some()) {
             const auto& selection = *action.plugin_outputs;
             for (const auto& label : plugin_outputs) {
@@ -816,13 +838,11 @@ auto ToolActionSession::bind_prerequisites(const ResolvedPackageHostTools& tools
             bound = true;
         }
     }
-    return bound ? refresh_action_identities(closure.as_str(),
-                                             Some(cpp::GeneratedSourceAvailability::AfterHostTools))
-                 : Ok(empty {});
+    return bound ? refresh_action_identities(closure.as_str(), Some(batch)) : Ok(empty {});
 }
 
 void ToolActionSession::synchronize_generated_identities(cpp::PackageSpec& package,
-                                                         cpp::PackagePlan& plan) const noexcept {
+                                                         cpp::PackagePlan& plan) noexcept {
     for (const auto& replacement : identity_replacements_) {
         if (replacement.target >= package.targets.len() ||
             replacement.target >= plan.contexts.len()) {
@@ -833,6 +853,7 @@ void ToolActionSession::synchronize_generated_identities(cpp::PackageSpec& packa
                                                  replacement.previous.as_str(),
                                                  replacement.replacement.as_str());
     }
+    identity_replacements_.clear();
 }
 
 auto ToolActionSession::run(RunScriptRequest request) -> BuildScriptResult<ToolActionOutcome> {
@@ -1154,14 +1175,13 @@ auto ToolActionSession::resolve_action_availability(const RegisteredAction& acti
     return cpp::GeneratedSourceAvailability::BeforeHostTools;
 }
 
-auto ToolActionSession::refresh_action_identities(
-    ref<str>                                 closure,
-    Option<cpp::GeneratedSourceAvailability> availability) -> BuildScriptResult<empty> {
+auto ToolActionSession::refresh_action_identities(ref<str> closure, Option<usize> batch)
+    -> BuildScriptResult<empty> {
     auto previous = Vec<String>::with_capacity(actions_.len());
     for (usize index {}; index < actions_.len(); ++index) {
         auto& action = actions_[index];
         previous.push(action.identity.clone());
-        if (availability.is_some() && action_availability(index) != *availability) continue;
+        if (batch.is_some() && action.batch != *batch) continue;
         auto key = rstd::format("{}\n{}", action.identity.as_str(), closure);
         if (action.plugin_outputs.is_some()) {
             for (const auto& input : action.inputs) {
@@ -1188,6 +1208,7 @@ auto ToolActionSession::refresh_action_identities(
     }
     for (auto target = cpp::TargetId {}; target < metadata_->targets.len(); ++target) {
         for (usize action {}; action < actions_.len(); ++action) {
+            if (previous[action] == actions_[action].identity.as_str()) continue;
             if (cpp::replace_generated_artifact_identity(metadata_->targets[target],
                                                          target_plan_->contexts[target],
                                                          previous[action].as_str(),

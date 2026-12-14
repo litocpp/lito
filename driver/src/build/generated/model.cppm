@@ -144,6 +144,8 @@ struct RegisteredAction {
     Vec<PathBuf>                     depfile_roots;
     String                           content;
     Option<PluginOutputSelection>    plugin_outputs;
+    Vec<cpp::TargetId>               consumers;
+    usize                            batch { usize::MAX };
     cpp::GeneratedSourceAvailability availability {
         cpp::GeneratedSourceAvailability::BeforeHostTools
     };
