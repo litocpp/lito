@@ -4,6 +4,7 @@ target_compile_features(lito.core PUBLIC cxx_std_20)
 target_sources(
   lito.core
   PRIVATE src/lib.cpp
+          src/artifact/elf_runpath.cpp
           src/lock/mod.cpp
           src/manifest/dependency_schema.cpp
           src/manifest/mod.cpp

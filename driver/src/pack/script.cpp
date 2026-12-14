@@ -10,6 +10,7 @@ import lito.system;
 import lito.toolchain;
 import :command.error;
 import :package.module_catalog;
+import :pack.elf;
 import :pack.script;
 import :script.runtime;
 
@@ -228,6 +229,53 @@ auto path_text(ref<rstd::path::Path> path) -> luato::Result<String> {
     return Ok(String::make(*text));
 }
 
+auto optional_array(const luato::Table& options, ref<str> key) -> luato::Result<luato::Array> {
+    if (! options.contains(key)) return Ok(luato::Array::make());
+    auto array = options.required<luato::Array>(key);
+    if (array.is_err()) {
+        auto table = options.required<luato::Table>(key);
+        if (table.is_ok() && table->entries().is_empty()) return Ok(luato::Array::make());
+    }
+    return array;
+}
+
+auto elf_paths(const luato::Array& values) -> luato::Result<Vec<String>> {
+    auto paths = Vec<String>::with_capacity(values.len());
+    for (const auto& value : values.values()) {
+        if (! value.is_String()) {
+            return Err(luato::Error::binding("ELF search paths must be strings"_Str));
+        }
+        paths.push(value.as_String().value.clone());
+    }
+    return Ok(rstd::move(paths));
+}
+
+auto inspect_elf_file(ref<rstd::path::Path> path) -> luato::Result<Option<luato::Table>> {
+    auto bytes = rstd_try(rstd::fs::read(path).map_err([&](const auto& error) {
+        return path_error("read ELF input"_str, path, error);
+    }));
+    auto info  = rstd_try(lito::artifact::inspect_elf(bytes.as_slice()).map_err([&](String reason) {
+        return luato::Error::binding(rstd::format("inspect ELF '{}': {}", path, reason));
+    }));
+    if (info.is_none()) return Ok(None());
+    auto canonical = rstd_try(rstd::fs::canonicalize(path).map_err([&](const auto& error) {
+        return path_error("resolve ELF input"_str, path, error);
+    }));
+    auto table     = luato::Table::make();
+    rstd_try(table.set("canonical_path"_Str, rstd_try(path_text(canonical.as_path()))));
+    rstd_try(table.set("arch"_Str, rstd::move(info->arch)));
+    rstd_try(table.set("dynamic"_Str, info->dynamic));
+    auto needed = Vec<luato::Value>::with_capacity(info->needed.len());
+    for (auto& name : info->needed) needed.push(luato::Value::String(rstd::move(name)));
+    rstd_try(table.set("needed"_Str, luato::Array::from(rstd::move(needed))));
+    if (info->soname.is_some()) rstd_try(table.set("soname"_Str, rstd::move(*info->soname)));
+    if (info->interpreter.is_some())
+        rstd_try(table.set("interpreter"_Str, rstd::move(*info->interpreter)));
+    if (info->rpath.is_some()) rstd_try(table.set("rpath"_Str, rstd::move(*info->rpath)));
+    if (info->runpath.is_some()) rstd_try(table.set("runpath"_Str, rstd::move(*info->runpath)));
+    return Ok(Some(rstd::move(table)));
+}
+
 auto set_pack_target(luato::Table& table, const PackCallbackTarget& target)
     -> luato::Result<empty> {
     auto artifacts = luato::Table::make();
@@ -401,6 +449,61 @@ struct PackScriptSession::Impl {
         return result;
     }
 
+    auto elf_module() const -> luato::NativeRequireModuleSpec {
+        auto module = luato::ModuleSpec("elf"_Str);
+        module.function("inspect"_Str, [this](String file) -> luato::Result<Option<luato::Table>> {
+            auto resolved = rstd_try(path(file.as_str()));
+            return inspect_elf_file(resolved.as_path());
+        });
+        module.function(
+            "dependencies"_Str,
+            [this](String file, luato::Table options) -> luato::Result<luato::Array> {
+                auto         resolved = rstd_try(path(file.as_str()));
+                const String fields[] = { "library_paths"_Str };
+                rstd_try(
+                    options.reject_unknown_fields(slice<String>::from_raw_parts(fields, usize(1))));
+                auto paths =
+                    rstd_try(elf_paths(rstd_try(optional_array(options, "library_paths"_str))));
+                for (auto& dir : paths) {
+                    auto absolute = rstd_try(path(dir.as_str()));
+                    dir           = rstd_try(path_text(absolute.as_path()));
+                }
+                auto deps   = rstd_try(elf::dependencies(environment, resolved.as_path(), paths)
+                                           .map_err([](String message) {
+                                             return luato::Error::binding(rstd::move(message));
+                                           }));
+                auto result = Vec<luato::Value>::with_capacity(deps.len());
+                for (auto& dep : deps) {
+                    auto item = luato::Table::make();
+                    rstd_try(item.set("name"_Str, rstd::move(dep.name)));
+                    rstd_try(item.set("path"_Str, rstd::move(dep.path)));
+                    rstd_try(item.set("canonical_path"_Str, rstd::move(dep.canonical_path)));
+                    result.push(luato::Value::Table(rstd::move(item)));
+                }
+                return Ok(luato::Array::from(rstd::move(result)));
+            });
+        module.raw_function(
+            "set_runpath"_Str, usize(2), [this](luato::CallFrame& frame) -> luato::BindingResult {
+                auto file     = rstd_try(luato::argument<String>(frame, usize {}));
+                auto resolved = rstd_try(path(file.as_str()));
+                auto table    = rstd_try(luato::argument<luato::TableHandle>(frame, usize(1)));
+                auto entries  = rstd_try(table.to_value());
+                auto paths    = Vec<String>::make();
+                if (entries.is_Array()) {
+                    paths = rstd_try(elf_paths(*entries.as_Array().value));
+                } else if (! entries.is_Table() ||
+                           ! entries.as_Table().value->entries().is_empty()) {
+                    return Err(luato::Error::binding("ELF RUNPATH must be an array"_Str));
+                }
+                rstd_try(elf::set_runpath(resolved.as_path(), paths).map_err([](String message) {
+                    return luato::Error::binding(rstd::move(message));
+                }));
+                return Ok(usize {});
+            });
+        return luato::NativeRequireModuleSpec(
+            "@lito.elf"_Str, "lito:pack-elf:v1"_Str, rstd::move(module));
+    }
+
     auto run(const luato::Table& options) const -> luato::Result<empty> {
         const String fields[] = { "tool"_Str, "args"_Str, "cwd"_Str };
         rstd_try(options.reject_unknown_fields(slice<String>::from_raw_parts(fields, usize(3))));
@@ -425,22 +528,13 @@ struct PackScriptSession::Impl {
             return Err(luato::Error::binding(rstd::format("cannot find pack tool '{}'", tool)));
         }
         auto command = rstd::process::Command::make(resolved->as_path().as_os_str());
-        if (options.contains("args"_str)) {
-            auto args = options.required<luato::Array>("args"_str);
-            if (args.is_err()) {
-                auto table = options.required<luato::Table>("args"_str);
-                if (table.is_err() || ! table->entries().is_empty()) {
-                    return Err(rstd::move(args).unwrap_err());
-                }
-            } else {
-                for (const auto& arg : args->values()) {
-                    if (! arg.is_String() || arg.as_String().value.as_str().contains("\0"_str)) {
-                        return Err(luato::Error::binding(
-                            "pack tool arguments must be strings without NUL"_Str));
-                    }
-                    command.arg(arg.as_String().value.as_str());
-                }
+        auto args    = rstd_try(optional_array(options, "args"_str));
+        for (const auto& arg : args.values()) {
+            if (! arg.is_String() || arg.as_String().value.as_str().contains("\0"_str)) {
+                return Err(
+                    luato::Error::binding("pack tool arguments must be strings without NUL"_Str));
             }
+            command.arg(arg.as_String().value.as_str());
         }
         command.current_dir(directory.as_path());
         system::apply_command_environment(command, environment);
@@ -548,6 +642,7 @@ auto PackScriptSession::load(ref<rstd::path::Path>                     package_r
         "@lito"_Str, "lito:pack-host-api:v2"_Str, rstd::move(module));
     native.set_global_alias("lito"_Str);
     rstd_try(impl->state.register_native_require_module(rstd::move(native)).map_err(module_error));
+    rstd_try(impl->state.register_native_require_module(impl->elf_module()).map_err(module_error));
     auto entry =
         rstd_try(impl->modules->entry(impl->script.as_path(), package_name).map_err(module_error));
     rstd_try(impl->state.execute_entry(rstd::move(entry)).map_err(module_error));

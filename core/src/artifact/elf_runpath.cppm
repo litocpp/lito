@@ -18,6 +18,7 @@ constexpr ElfWord SYMBOL_ENTRY_SIZE   = 24;
 
 constexpr ElfWord PT_LOAD    = 1;
 constexpr ElfWord PT_DYNAMIC = 2;
+constexpr ElfWord PT_INTERP  = 3;
 
 constexpr ElfWord SHT_STRTAB      = 3;
 constexpr ElfWord SHT_HASH        = 5;
@@ -135,32 +136,35 @@ struct ElfImage {
         return (section.flags & SHF_ALLOC) != 0 && mapped.is_some() && *mapped == section.file;
     }
 
-    auto string_equals(ElfRange table, ElfWord index, ref<str> string) const -> bool {
-        auto length = string.len().to_primitive();
-        if (index >= table.size || length >= table.size - index) return false;
-        for (ElfWord i = 0; i < length; ++i)
-            if (bytes[usize(table.offset + index + i)] != string[usize(i)]) return false;
-        return bytes[usize(table.offset + index + length)] == u8 {};
+    auto string_at(ElfRange table, ElfWord index) const -> Option<ref<str>> {
+        if (index >= table.size) return None();
+        const auto begin = table.offset + index;
+        auto       end   = begin;
+        while (end < table.end() && bytes[usize(end)] != u8 {}) ++end;
+        if (end == table.end()) return None();
+        return rstd::str_::from_utf8(bytes.get(usize(begin), usize(end - begin)).unwrap()).ok();
     }
 
-    auto parse_headers() -> bool {
+    auto string_equals(ElfRange table, ElfWord index, ref<str> string) const -> bool {
+        auto value = string_at(table, index);
+        return value.is_some() && *value == string;
+    }
+
+    auto parse_program_headers() -> bool {
         const auto file_size = bytes.len().to_primitive();
         if (file_size < ELF_HEADER_SIZE || read(0, 4) != 0x464c457f || read(4, 3) != 0x010102 ||
             (read(7, 1) != 0 && read(7, 1) != 3) || read(8, 1) != 0 ||
             (read(16, 2) != 2 && read(16, 2) != 3) || (read(18, 2) != 62 && read(18, 2) != 183) ||
             read(20, 4) != 1 || read(52, 2) != ELF_HEADER_SIZE ||
-            read(54, 2) != PROGRAM_HEADER_SIZE || read(58, 2) != SECTION_HEADER_SIZE)
+            read(54, 2) != PROGRAM_HEADER_SIZE)
             return false;
 
         program_headers = { read(32, 8), read(56, 2) * PROGRAM_HEADER_SIZE };
-        section_headers = { read(40, 8), read(60, 2) * SECTION_HEADER_SIZE };
-        section_names   = read(62, 2);
-        if (program_headers.size == 0 || section_headers.size == 0 ||
-            ! program_headers.fits(file_size) || ! section_headers.fits(file_size) ||
-            program_headers.offset < ELF_HEADER_SIZE || section_headers.offset < ELF_HEADER_SIZE ||
-            program_headers.overlaps(section_headers) || section_names >= read(60, 2))
+        if (program_headers.size == 0 || ! program_headers.fits(file_size) ||
+            program_headers.offset < ELF_HEADER_SIZE)
             return false;
 
+        bool loadable        = false;
         auto dynamic_address = ElfWord {};
         for (auto offset = program_headers.offset; offset < program_headers.end();
              offset += PROGRAM_HEADER_SIZE) {
@@ -174,6 +178,7 @@ struct ElfImage {
                 ! ElfRange { segment.address, segment.memory_size }.fits(ElfWord(-1)) ||
                 (segment.type == PT_LOAD && segment.file.size > segment.memory_size))
                 return false;
+            if (segment.type == PT_LOAD) loadable = true;
             if (segment.type == PT_DYNAMIC) {
                 if (dynamic.size != 0 || segment.file.size == 0 ||
                     segment.file.size != segment.memory_size ||
@@ -184,8 +189,20 @@ struct ElfImage {
             }
             segments.push(rstd::move(segment));
         }
+        if (dynamic.size == 0) return loadable;
         auto mapped_dynamic = map(dynamic_address, dynamic.size);
-        if (mapped_dynamic.is_none() || *mapped_dynamic != dynamic) return false;
+        return mapped_dynamic.is_some() && *mapped_dynamic == dynamic;
+    }
+
+    // Only rewriting requires section headers to establish ownership of the string.
+    auto parse_sections() -> bool {
+        const auto file_size = bytes.len().to_primitive();
+        section_headers      = { read(40, 8), read(60, 2) * SECTION_HEADER_SIZE };
+        section_names        = read(62, 2);
+        if (read(58, 2) != SECTION_HEADER_SIZE || section_headers.size == 0 ||
+            ! section_headers.fits(file_size) || section_headers.offset < ELF_HEADER_SIZE ||
+            program_headers.overlaps(section_headers) || section_names >= read(60, 2))
+            return false;
 
         for (auto offset = section_headers.offset; offset < section_headers.end();
              offset += SECTION_HEADER_SIZE) {
@@ -244,6 +261,71 @@ auto dynamic_value(const ElfDynamicValues& values, ElfWord tag) -> ElfWord {
     auto found = values.get(u64(tag));
     return found.is_some() ? (*found)->to_primitive() : 0;
 }
+
+struct ElfStringReference {
+    ElfWord tag;
+    ElfWord index;
+};
+
+enum class ElfAccess
+{
+    Inspect,
+    Rewrite,
+    Edit
+};
+
+struct ElfDynamicTable {
+    ElfDynamicValues        values = ElfDynamicValues::make();
+    Vec<ElfStringReference> references;
+    ElfRange                strings;
+    ElfWord                 terminator {};
+    ElfWord                 path_entry {};
+    ElfWord                 count_hint {};
+
+    auto parse(const ElfImage& image, ElfAccess access) -> Option<ref<str>> {
+        bool terminated = false;
+        for (auto offset = image.dynamic.offset; offset < image.dynamic.end();
+             offset += DYNAMIC_ENTRY_SIZE) {
+            const auto tag   = image.read(offset, 8);
+            const auto value = image.read(offset + 8, 8);
+            if (tag == DT_NULL) {
+                terminator = offset;
+                terminated = true;
+                break;
+            }
+            if (access != ElfAccess::Inspect) {
+                if (tag == DT_RPATH && access == ElfAccess::Rewrite)
+                    return Some("ELF contains a legacy RPATH tag"_str);
+                if (tag == DT_TEXTREL || (tag == DT_FLAGS && (value & DF_TEXTREL) != 0))
+                    return Some("ELF contains text relocations"_str);
+                if (! supported_dynamic_tag(tag)) return Some("unsupported ELF dynamic tag"_str);
+                if (tag == DT_RPATH || tag == DT_RUNPATH) {
+                    if (path_entry != 0) return Some("ambiguous ELF runtime search path"_str);
+                    path_entry = offset;
+                }
+                if (tag == 0x6ffffff9 || tag == 0x6ffffffa) count_hint = offset;
+            }
+            if (string_tag(tag) || tag == DT_RPATH || tag == DT_RUNPATH)
+                references.push(ElfStringReference { tag, value });
+            if (string_tag(tag)) continue;
+            if (access == ElfAccess::Inspect && tag != DT_STRTAB && tag != DT_STRSZ) continue;
+            if (values.get(u64(tag)).is_some()) return Some("duplicate ELF dynamic tag"_str);
+            values.insert(u64(tag), u64(value));
+        }
+        if (! terminated) return Some("unterminated ELF dynamic table"_str);
+        const auto address = dynamic_value(values, DT_STRTAB);
+        const auto size    = dynamic_value(values, DT_STRSZ);
+        if (references.is_empty() && address == 0 && size == 0 && access == ElfAccess::Inspect)
+            return None();
+        if (address == 0 || size == 0) return Some("missing ELF dynamic string table"_str);
+        const auto mapped = image.map(address, size);
+        if (mapped.is_none() || image.read(mapped->offset, 1) != 0 ||
+            image.read(mapped->end() - 1, 1) != 0)
+            return Some("invalid ELF dynamic string table"_str);
+        strings = *mapped;
+        return None();
+    }
+};
 
 auto check_dynamic_addresses(const ElfImage&         image,
                              const ElfDynamicValues& values,
@@ -467,10 +549,83 @@ auto check_sections(const ElfImage&         image,
                image, dynamic, string_index, strings, SHT_GNU_VERNEED, DT_VERNEED, DT_VERNEEDNUM);
 }
 
+auto owns_search_path(const ElfImage&        image,
+                      const ElfDynamicTable& dynamic,
+                      ElfWord                index,
+                      ElfWord                path,
+                      ElfWord                length) -> bool {
+    const auto strings = dynamic.strings;
+    const auto address = dynamic_value(dynamic.values, DT_STRTAB);
+    if (! check_dynamic_addresses(image, dynamic.values, { address, strings.size })) return false;
+    auto start = path;
+    while (start > 0 && image.read(strings.offset + start - 1, 1) != 0) --start;
+    const auto uses = ElfStringUse { strings, start, path + length };
+    for (const auto& reference : dynamic.references)
+        if (reference.tag != DT_RUNPATH && reference.tag != DT_RPATH &&
+            ! uses.allows(reference.index))
+            return false;
+    return check_sections(image, dynamic.values, index, uses);
+}
+
 } // namespace lito::artifact
 
 export namespace lito::artifact
 {
+
+struct ElfInfo {
+    String         arch;
+    bool           dynamic;
+    Vec<String>    needed;
+    Option<String> soname;
+    Option<String> interpreter;
+    Option<String> rpath;
+    Option<String> runpath;
+};
+
+auto inspect_elf(ref<u8[]> bytes) -> Result<Option<ElfInfo>, String> {
+    auto image = ElfImage { .bytes = bytes };
+    if (bytes.len() < usize(4) || image.read(0, 4) != 0x464c457f) return Ok(None());
+    if (bytes.len() < usize(ELF_HEADER_SIZE)) return Err("truncated ELF header"_Str);
+    const auto type = image.read(16, 2);
+    if (type == 1 || type == 4) return Ok(None());
+    if (! image.parse_program_headers())
+        return Err("unsupported or invalid ELF program headers"_Str);
+
+    auto info = ElfInfo {
+        .arch    = image.read(18, 2) == 62 ? "x86_64"_Str : "aarch64"_Str,
+        .dynamic = image.dynamic.size != 0,
+    };
+    for (const auto& segment : image.segments) {
+        if (segment.type != PT_INTERP) continue;
+        auto path = image.string_at(segment.file, 0);
+        if (info.interpreter.is_some() || path.is_none() || path->is_empty() ||
+            path->len().to_primitive() + 1 != segment.file.size)
+            return Err("invalid ELF interpreter"_Str);
+        info.interpreter = Some(String::make(*path));
+    }
+    if (! info.dynamic) return Ok(Some(rstd::move(info)));
+
+    auto table = ElfDynamicTable {};
+    auto error = table.parse(image, ElfAccess::Inspect);
+    if (error.is_some()) return Err(String::make(*error));
+    for (const auto& entry : table.references) {
+        auto name = image.string_at(table.strings, entry.index);
+        if (name.is_none()) return Err("invalid ELF dynamic string"_Str);
+        if (entry.tag == DT_NEEDED) {
+            if (name->is_empty()) return Err("empty ELF dependency name"_Str);
+            info.needed.push(String::make(*name));
+        } else if (entry.tag == DT_SONAME || entry.tag == DT_RPATH || entry.tag == DT_RUNPATH) {
+            auto& field = entry.tag == DT_SONAME  ? info.soname
+                          : entry.tag == DT_RPATH ? info.rpath
+                                                  : info.runpath;
+            if (field.is_some()) return Err("duplicate ELF dynamic string tag"_Str);
+            field = Some(String::make(*name));
+        }
+    }
+    return Ok(Some(rstd::move(info)));
+}
+
+auto set_elf_runpath(Vec<u8>& bytes, ref<str> desired) -> Result<bool, String>;
 
 // Declines without changing any bytes when the RUNPATH string cannot be replaced safely.
 auto replace_elf_runpath(mut_ref<u8[]> bytes, ref<str> expected, ref<str> desired)
@@ -480,31 +635,13 @@ auto replace_elf_runpath(mut_ref<u8[]> bytes, ref<str> expected, ref<str> desire
         return Some("RUNPATH contains a zero byte"_str);
 
     auto image = ElfImage { .bytes = bytes.as_ref() };
-    if (! image.parse_headers()) return Some("unsupported ELF layout"_str);
+    if (! image.parse_program_headers() || image.dynamic.size == 0 || ! image.parse_sections())
+        return Some("unsupported ELF layout"_str);
 
-    auto values     = ElfDynamicValues::make();
-    auto references = Vec<ElfWord>::make();
-    bool terminated = false;
-    for (auto offset = image.dynamic.offset; offset < image.dynamic.end();
-         offset += DYNAMIC_ENTRY_SIZE) {
-        const auto tag   = image.read(offset, 8);
-        const auto value = image.read(offset + 8, 8);
-        if (tag == DT_NULL) {
-            terminated = true;
-            break;
-        }
-        if (tag == DT_RPATH) return Some("ELF contains a legacy RPATH tag"_str);
-        if (tag == DT_TEXTREL || (tag == DT_FLAGS && (value & DF_TEXTREL) != 0))
-            return Some("ELF contains text relocations"_str);
-        if (! supported_dynamic_tag(tag)) return Some("unsupported ELF dynamic tag"_str);
-        if (string_tag(tag)) {
-            references.push(ElfWord(value));
-        } else {
-            if (values.get(u64(tag)).is_some()) return Some("duplicate ELF dynamic tag"_str);
-            values.insert(u64(tag), u64(value));
-        }
-    }
-    if (! terminated) return Some("unterminated ELF dynamic table"_str);
+    auto dynamic = ElfDynamicTable {};
+    auto error   = dynamic.parse(image, ElfAccess::Rewrite);
+    if (error.is_some()) return error;
+    const auto& values = dynamic.values;
     if (values.get(u64(DT_RUNPATH)).is_none()) return Some("ELF has no RUNPATH tag"_str);
 
     const auto address = dynamic_value(values, DT_STRTAB);
@@ -512,9 +649,8 @@ auto replace_elf_runpath(mut_ref<u8[]> bytes, ref<str> expected, ref<str> desire
     auto index = image.find_section(SHT_STRTAB, address);
     if (index.is_none()) return Some("unsupported ELF dynamic string table"_str);
     const auto& table   = image.section(*index);
-    const auto  strings = table.file;
-    if (strings.size != dynamic_value(values, DT_STRSZ) || ! image.is_mapped(table) ||
-        image.read(strings.offset, 1) != 0 || image.read(strings.end() - 1, 1) != 0)
+    const auto  strings = dynamic.strings;
+    if (strings != table.file || ! image.is_mapped(table))
         return Some("unsupported ELF dynamic string table"_str);
 
     const auto path = dynamic_value(values, DT_RUNPATH);
@@ -522,17 +658,7 @@ auto replace_elf_runpath(mut_ref<u8[]> bytes, ref<str> expected, ref<str> desire
         return Some("ELF RUNPATH does not match the build record"_str);
     if (desired.len() > expected.len())
         return Some("replacement RUNPATH does not fit in the existing string"_str);
-    if (! check_dynamic_addresses(image, values, { table.address, strings.size }))
-        return Some("ELF dynamic data overlaps the RUNPATH string table"_str);
-
-    // All references that overlap the writable range start in the same NUL-delimited string.
-    auto start = path;
-    while (start > 0 && image.read(strings.offset + start - 1, 1) != 0) --start;
-    const auto end  = path + expected.len().to_primitive();
-    const auto uses = ElfStringUse { strings, start, end };
-    for (const auto& reference : references)
-        if (! uses.allows(reference)) return Some("RUNPATH string is shared or out of bounds"_str);
-    if (! check_sections(image, values, *index, uses))
+    if (! owns_search_path(image, dynamic, *index, path, expected.len().to_primitive()))
         return Some("RUNPATH string ownership could not be verified"_str);
 
     const auto output = strings.offset + path;

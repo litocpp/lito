@@ -160,6 +160,7 @@ target_sources(
          src/build/generated/declaration.cppm
          src/build/generated/execution.cppm
          src/build/script/declaration.cppm
+         src/pack/elf.cppm
          src/pack/script.cppm
          src/script/runtime.cppm
          src/script/build_request.cppm

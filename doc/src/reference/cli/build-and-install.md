@@ -235,6 +235,26 @@ directly and reports any nonzero exit. `cwd` defaults to the package root. File 
 `link_file(source, destination)`. `list_dir` returns sorted names, and `link_file` returns `false`
 when the destination already exists. `temp_dir(parent)` allocates a temporary directory on the
 parent's filesystem and removes it after the callback.
+
+### ELF deployment
+
+Pack scripts can load `local elf = require("@lito.elf")`. Use these functions on trusted
+native Linux artifacts in the recipe callback. Relative filenames and library directories
+resolve from the package root.
+
+- `elf.inspect(file)` returns `nil` for non-ELF files and relocatable objects. For little-endian
+  x86_64 and AArch64 ELF64 executables and shared libraries it returns `arch`, `dynamic`,
+  `canonical_path`, ordered `needed` names and any `interpreter`, `soname`, `rpath` and `runpath`.
+- `elf.dependencies(file, { library_paths = {dir} })` uses the host glibc loader's `--list`
+  with an isolated environment. It returns the resolved dependency closure as entries with
+  `name`, `path` and `canonical_path`. Missing libraries fail the recipe. Pass `{}` for default
+  lookup. Resolve all inputs before copying libraries that might change the search results.
+- `elf.set_runpath(file, {"$ORIGIN/../lib"})` adds or replaces `DT_RUNPATH`, converting a
+  legacy `DT_RPATH`. Pass `{}` to remove the search path. Entries are stored literally.
+  Lito edits a regular file atomically, preserving permissions. Unsupported layouts, including
+  a full RELRO-protected dynamic table with no reusable relocation count, fail without
+  replacing the file. Apply this to staged copies after stripping symbols.
+
 ## Build cache
 
 `lito clean` removes project outputs. Choose `--profile PROFILE` or
