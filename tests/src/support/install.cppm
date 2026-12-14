@@ -37,7 +37,7 @@ auto install_script_input(const lito::manifest::PackageManifest& manifest,
         .root          = manifest.root.clone(),
         .manifest_path = manifest.manifest_path.clone(),
         .script        = Some(manifest.install_script->clone()),
-        .targets       = lito::resolve_install_targets(manifest, target),
+        .targets       = lito::resolve_install_targets(manifest, target, {}),
         .source =
             lito::source::ResolvedPackageSource {
                 .identity       = lito::source::path_source_identity(root.as_path()),

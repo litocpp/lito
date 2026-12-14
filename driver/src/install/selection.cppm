@@ -186,8 +186,10 @@ auto resolve_pkg_config_file(const InstallRecipe&                  recipe,
 export namespace lito
 {
 
-auto resolve_install_targets(const lito::manifest::PackageManifest& package,
-                             const TargetInfo& target) -> Vec<PackageInstallTarget> {
+auto resolve_install_targets(const lito::manifest::PackageManifest&     package,
+                             const TargetInfo&                          target,
+                             const Vec<lito::package::ResolvedFeature>& features)
+    -> Vec<PackageInstallTarget> {
     auto result = Vec<PackageInstallTarget>::make();
     for (const auto& candidate : package.targets) {
         const auto kind = lito::manifest::package_target_kind(candidate);
@@ -197,6 +199,9 @@ auto resolve_install_targets(const lito::manifest::PackageManifest& package,
             continue;
         auto predicate = lito::manifest::package_target_predicate(candidate);
         if (predicate.is_some() && ! (*predicate)->matches(target)) continue;
+        if (lito::manifest::package_target_is_host_tool(candidate) ||
+            lito::package::missing_target_feature(candidate, features).is_some())
+            continue;
         const auto product = kind == lito::package::PackageTargetKind::Binary
                                  ? lito::artifact::ProductKind::Executable
                                  : lito::artifact::ProductKind::SharedLibrary;
@@ -233,7 +238,7 @@ auto resolve_install_packages(const lito::package::ResolvedPackageSelection& sel
             return Err(InstallError::Message(
                 rstd::format("package '{}' has no installable version", name.as_str())));
         }
-        auto targets    = resolve_install_targets(package->manifest, target);
+        auto targets    = resolve_install_targets(package->manifest, target, package->features);
         auto has_binary = targets.iter().any([](auto candidate) {
             return candidate->target.kind == lito::package::PackageTargetKind::Binary;
         });
@@ -321,32 +326,41 @@ auto resolve_install_build_requirements(
                              recipe.owner.as_str(),
                              target.triple.as_str())));
         }
+        const auto resolve_target =
+            [&](const lito::package::PackageTargetId& id,
+                ref<str> what) -> InstallResult<const lito::manifest::PackageTargetManifest*> {
+            for (const auto& candidate : owner->manifest.targets) {
+                if (lito::manifest::package_target_kind(candidate) != id.kind ||
+                    lito::manifest::package_target_name(candidate) != id.name.as_str())
+                    continue;
+                auto predicate = lito::manifest::package_target_predicate(candidate);
+                if (predicate.is_some() && ! (*predicate)->matches(target)) {
+                    return Err(InstallError::Message(
+                        rstd::format("{} target '{}' is unavailable for platform '{}'",
+                                     what,
+                                     lito::package::package_target_id_text(id),
+                                     target.triple.as_str())));
+                }
+                auto missing = lito::package::missing_target_feature(candidate, owner->features);
+                if (missing.is_some()) {
+                    return Err(InstallError::Message(
+                        rstd::format("{} target '{}' requires feature '{}/{}'",
+                                     what,
+                                     lito::package::package_target_id_text(id),
+                                     id.package.as_str(),
+                                     *missing)));
+                }
+                return Ok(rstd::addressof(candidate));
+            }
+            return Err(InstallError::Message(rstd::format(
+                "unknown {} target '{}'", what, lito::package::package_target_id_text(id))));
+        };
         for (const auto& generated : recipe.generated_files) {
             if (generated.target.package != recipe.owner.as_str()) {
                 return Err(
                     InstallError::Message("generated_files target belongs to another package"_Str));
             }
-            auto found = false;
-            for (const auto& candidate : owner->manifest.targets) {
-                if (lito::manifest::package_target_kind(candidate) == generated.target.kind &&
-                    lito::manifest::package_target_name(candidate) ==
-                        generated.target.name.as_str()) {
-                    auto predicate = lito::manifest::package_target_predicate(candidate);
-                    if (predicate.is_some() && ! (*predicate)->matches(target)) {
-                        return Err(InstallError::Message(rstd::format(
-                            "generated_files target '{}' is unavailable for platform '{}'",
-                            lito::package::package_target_id_text(generated.target),
-                            target.triple.as_str())));
-                    }
-                    found = true;
-                    break;
-                }
-            }
-            if (! found) {
-                return Err(InstallError::Message(
-                    rstd::format("unknown generated_files target '{}'",
-                                 lito::package::package_target_id_text(generated.target))));
-            }
+            rstd_try(resolve_target(generated.target, "generated_files"_str));
             auto duplicate = false;
             for (const auto& selected : requirements.targets) {
                 if (selected == generated.target) duplicate = true;
@@ -369,27 +383,8 @@ auto resolve_install_build_requirements(
                                      lito::package::package_target_id_text(artifact.target))));
                 }
             }
-            const lito::manifest::PackageTargetManifest* declared = nullptr;
-            for (const auto& candidate : owner->manifest.targets) {
-                if (lito::manifest::package_target_kind(candidate) == artifact.target.kind &&
-                    lito::manifest::package_target_name(candidate) ==
-                        artifact.target.name.as_str()) {
-                    auto predicate = lito::manifest::package_target_predicate(candidate);
-                    if (predicate.is_some() && ! (*predicate)->matches(target)) {
-                        return Err(InstallError::Message(rstd::format(
-                            "install artifact target '{}' is unavailable for platform '{}'",
-                            lito::package::package_target_id_text(artifact.target),
-                            target.triple.as_str())));
-                    }
-                    declared = rstd::addressof(candidate);
-                    break;
-                }
-            }
-            if (declared == nullptr) {
-                return Err(InstallError::Message(
-                    rstd::format("unknown install artifact target '{}'",
-                                 lito::package::package_target_id_text(artifact.target))));
-            }
+            const auto* declared =
+                rstd_try(resolve_target(artifact.target, "install artifact"_str));
             const auto installable = declared->is_Binary() ||
                                      lito::manifest::package_target_is_cdylib(*declared) ||
                                      lito::manifest::package_library_is_shared(*declared);

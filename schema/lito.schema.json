@@ -654,6 +654,13 @@
           "type": "boolean",
           "default": false
         },
+        "required-features": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_-]*$" },
+          "description": "Enable this binary only when all listed package features are active."
+        },
         "module": {
           "$ref": "#/definitions/moduleName"
         },

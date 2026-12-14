@@ -50,6 +50,7 @@ struct TargetFields : TargetSource {
     Vec<String>                   linker_options;
     bool                          link_stdlib { true };
     bool                          host_tool {};
+    Option<Vec<String>>           required_features;
     bool                          llvm_dev {};
     bool                          attribute_only {};
     Option<Vec<String>>           attributes;
@@ -149,10 +150,12 @@ struct Impl<serde::Deserialize, lito::manifest::wire::Target<Kind>> {
                 auto host_tool = serde::DefaultedField<bool>("host-tool"_str, false);
                 auto resources = serde::OptionalField<Vec<lito::manifest::wire::RuntimeResource>>(
                     "resources"_str);
-                rstd_try(read(name, link_stdlib, target, host_tool, resources));
-                result.target    = target.take();
-                result.host_tool = host_tool.take();
-                result.resources = resources.take();
+                auto required = serde::OptionalField<Vec<String>>("required-features"_str);
+                rstd_try(read(name, link_stdlib, target, host_tool, resources, required));
+                result.required_features = required.take();
+                result.target            = target.take();
+                result.host_tool         = host_tool.take();
+                result.resources         = resources.take();
             } else if constexpr (Kind == TargetKind::Cdylib) {
                 auto target   = serde::OptionalField<lito::manifest::wire::Predicate>("target"_str);
                 auto artifact = serde::OptionalField<String>("artifact"_str);

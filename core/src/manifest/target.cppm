@@ -104,6 +104,7 @@ class PackageTargetManifest {
               (ProcMacro, (String name; TargetSourceManifest source;)),
               (Binary,
                (String name; TargetSourceManifest source; bool link_stdlib; bool host_tool;
+                Vec<String> required_features;
                 Vec<RuntimeResourceManifest>                                     resources;
                 Option<TargetPredicate>                                          target;)),
               (Cdylib,
@@ -193,6 +194,11 @@ auto package_target_predicate(const PackageTargetManifest& target) noexcept
                                                  : nullptr;
     if (predicate == nullptr || predicate->is_none()) return None();
     return Some(ref<TargetPredicate>::from_raw_parts(rstd::addressof(**predicate)));
+}
+
+auto package_target_is_conditional(const PackageTargetManifest& target) noexcept -> bool {
+    return package_target_predicate(target).is_some() ||
+           (target.is_Binary() && ! target.as_Binary().required_features.is_empty());
 }
 
 auto package_target_linker_options(const PackageTargetManifest& target) noexcept

@@ -539,6 +539,27 @@ auto assemble_manifest_document(PathBuf                               root,
     auto parsed_dependencies         = rstd::move(dependencies).unwrap();
     auto parsed_dev_dependencies     = rstd::move(dev_dependencies).unwrap();
     auto parsed_runtime_dependencies = rstd::move(runtime_dependencies).unwrap();
+    for (const auto& candidate : targets) {
+        if (! candidate.is_Binary()) continue;
+        const auto& bin  = candidate.as_Binary();
+        auto        seen = rstd::collections::BTreeMap<String, empty>::make();
+        for (const auto& required : bin.required_features) {
+            if (! features->iter().any([&](auto feature) {
+                    return feature->name == required.as_str();
+                })) {
+                return Err(ManifestSchemaError::Domain(
+                    rstd::format("bin '{}' required-features references unknown feature '{}'",
+                                 bin.name.as_str(),
+                                 required.as_str())));
+            }
+            if (seen.insert(required.clone(), empty {}).is_some()) {
+                return Err(ManifestSchemaError::Domain(
+                    rstd::format("bin '{}' required-features repeats feature '{}'",
+                                 bin.name.as_str(),
+                                 required.as_str())));
+            }
+        }
+    }
     for (const auto& feature : *features) {
         for (const auto& enabled : feature.enables) {
             if (! contains_dependency(parsed_dependencies, enabled.dependency.as_str()) &&

@@ -1373,7 +1373,7 @@ auto adapt_package_graph_metadata(lito::package::ResolvedPackageGraph        gra
                 .kind    = kind,
                 .name    = String::make(lito::manifest::package_target_name(manifest_target)),
             };
-            if (lito::manifest::package_target_predicate(manifest_target).is_some() &&
+            if (lito::manifest::package_target_is_conditional(manifest_target) &&
                 ! selected_target(available_targets, id)) {
                 continue;
             }

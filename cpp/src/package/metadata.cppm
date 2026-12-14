@@ -212,21 +212,21 @@ struct SelectedPackageMetadata {
 };
 
 struct PackageMetadata {
-    String                              name;
-    PathBuf                             root;
-    PathBuf                             manifest_path;
-    Vec<BuildScriptOwner>               build_scripts;
-    String                              default_profile;
-    Vec<lito::package::PackageTargetId> default_targets;
-    Vec<lito::package::PackageTargetId> available_targets;
-    Vec<lito::package::PackageTargetId> unavailable_targets;
-    String                              target_triple;
-    Vec<SelectedPackageMetadata>        selected_packages;
-    Vec<ExternalSourceRoot>             external_sources;
-    Vec<PackageBuildToolRequirement>    build_tools;
-    lito::config::ToolchainSpec         toolchain;
-    Vec<ProfileSpec>                    profiles;
-    Vec<ResolvedTarget>                 targets;
+    String                                       name;
+    PathBuf                                      root;
+    PathBuf                                      manifest_path;
+    Vec<BuildScriptOwner>                        build_scripts;
+    String                                       default_profile;
+    Vec<lito::package::PackageTargetId>          default_targets;
+    Vec<lito::package::PackageTargetId>          available_targets;
+    Vec<lito::package::UnavailablePackageTarget> unavailable_targets;
+    String                                       target_triple;
+    Vec<SelectedPackageMetadata>                 selected_packages;
+    Vec<ExternalSourceRoot>                      external_sources;
+    Vec<PackageBuildToolRequirement>             build_tools;
+    lito::config::ToolchainSpec                  toolchain;
+    Vec<ProfileSpec>                             profiles;
+    Vec<ResolvedTarget>                          targets;
 };
 
 } // namespace lito::cpp

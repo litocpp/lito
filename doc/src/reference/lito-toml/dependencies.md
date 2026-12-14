@@ -118,6 +118,12 @@ Normal and development dependencies accept tool usage. Workspace members set it 
 reference; `[workspace.dependencies]` continues to declare only the source. Development tool inputs
 are activated for development targets under the same rules as other development dependencies.
 
+Host binaries can require package features through [`required-features`](targets-and-sources.md#bin).
+Only binaries enabled by the resolved provider features and host platform are available. Set
+`default-features = false` and request specific `features` on the tool dependency to opt out of
+default tools. Other active consumers can still enable them. At least one host binary must remain
+enabled.
+
 A build script selects a declared tool through its consumer target:
 
 ```lua

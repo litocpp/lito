@@ -56,21 +56,21 @@ struct PackageSelection {
 };
 
 struct ResolvedPackageSelection {
-    ResolvedPackageGraph       graph;
-    SelectedPackageGraph       active_graph;
-    Vec<String>                selected_root_names;
-    Vec<String>                install_package_names;
-    Vec<String>                selected_package_names;
-    Vec<String>                host_package_names;
-    Vec<String>                plugin_package_names;
-    Vec<String>                proc_macro_provider_names;
-    Vec<String>                artifact_processor_package_names;
-    Vec<String>                host_tool_package_names;
-    Vec<PackageTargetId>       selected_targets;
-    Vec<PackageTargetId>       documentation_targets;
-    Vec<PackageTargetId>       effective_targets;
-    Vec<PackageTargetId>       unavailable_targets;
-    EffectiveLanguageStandards standards;
+    ResolvedPackageGraph          graph;
+    SelectedPackageGraph          active_graph;
+    Vec<String>                   selected_root_names;
+    Vec<String>                   install_package_names;
+    Vec<String>                   selected_package_names;
+    Vec<String>                   host_package_names;
+    Vec<String>                   plugin_package_names;
+    Vec<String>                   proc_macro_provider_names;
+    Vec<String>                   artifact_processor_package_names;
+    Vec<String>                   host_tool_package_names;
+    Vec<PackageTargetId>          selected_targets;
+    Vec<PackageTargetId>          documentation_targets;
+    Vec<PackageTargetId>          effective_targets;
+    Vec<UnavailablePackageTarget> unavailable_targets;
+    EffectiveLanguageStandards    standards;
 };
 
 } // namespace lito::package
@@ -139,13 +139,13 @@ auto selected_by_purpose(ProjectRootRole         role,
            kind == PackageTargetKind::ProcMacro;
 }
 
-auto append_selected_targets(Vec<PackageTargetId>&   output,
-                             Vec<PackageTargetId>&   unavailable,
-                             const ResolvedPackage&  package,
-                             ProjectRootRole         role,
-                             PackageSelectionPurpose purpose,
-                             const TargetInfo*       platform,
-                             PackageRootSelection    mode = PackageRootSelection::Targets) -> bool {
+auto append_selected_targets(Vec<PackageTargetId>&          output,
+                             Vec<UnavailablePackageTarget>& unavailable,
+                             const ResolvedPackage&         package,
+                             ProjectRootRole                role,
+                             PackageSelectionPurpose        purpose,
+                             const TargetInfo*              platform,
+                             PackageRootSelection mode = PackageRootSelection::Targets) -> bool {
     auto selected = false;
     for (const auto& target : package.manifest.targets) {
         if (lito::manifest::package_target_is_host_tool(target)) continue;
@@ -165,7 +165,7 @@ auto append_selected_targets(Vec<PackageTargetId>&   output,
         };
         auto predicate = lito::manifest::package_target_predicate(target);
         if (platform != nullptr && predicate.is_some() && ! (*predicate)->matches(*platform)) {
-            unavailable.push(rstd::move(id));
+            unavailable.push(UnavailablePackageTarget { .id = rstd::move(id) });
             continue;
         }
         output.push(rstd::move(id));
@@ -247,7 +247,7 @@ auto select_resolved_packages(ResolvedPackageGraph               graph,
     for (const auto& root : graph.roots) root_roles.insert(root.name.clone(), root.role);
     auto selected_roots      = Vec<String>::make();
     auto selected_targets    = Vec<PackageTargetId>::make();
-    auto unavailable_targets = Vec<PackageTargetId>::make();
+    auto unavailable_targets = Vec<UnavailablePackageTarget>::make();
     if (selection.packages.is_empty()) {
         auto defaults = StringSet::make();
         if (purpose != PackageSelectionPurpose::All) {
@@ -426,6 +426,31 @@ auto select_resolved_packages(ResolvedPackageGraph               graph,
         }
     }
 
+    // Dependency feature requests are unified only after selecting the candidate roots.
+    const auto unavailable_start = unavailable_targets.len();
+    for (const auto& package : graph.packages) {
+        for (const auto& candidate : package.manifest.targets) {
+            if (! candidate.is_Binary() || lito::manifest::package_target_is_host_tool(candidate))
+                continue;
+            auto missing = missing_target_feature(candidate, package.features);
+            if (missing.is_none()) continue;
+            selected_targets.retain([&](const PackageTargetId& id) {
+                if (id.kind != PackageTargetKind::Binary ||
+                    id.package != package.manifest.name.as_str() ||
+                    id.name != candidate.as_Binary().name.as_str())
+                    return true;
+                unavailable_targets.push(UnavailablePackageTarget {
+                    .id = id.clone(), .missing_feature = Some(String::make(*missing)) });
+                return false;
+            });
+        }
+    }
+    if (selected_targets.is_empty() && unavailable_targets.len() != unavailable_start &&
+        purpose != PackageSelectionPurpose::Install &&
+        selection.root_selection != PackageRootSelection::Recipe) {
+        return Err(
+            PackageSelectionError::Message(unavailable_targets[unavailable_start].message()));
+    }
     auto standards = resolve_effective_language_standards(graph, selected_packages->target);
     if (standards.is_err()) {
         return Err(rstd::into<PackageSelectionError>(rstd::move(standards).unwrap_err()));
@@ -540,7 +565,14 @@ auto resolve_plugin_host_selection(ResolvedPackageSelection selection,
             };
             auto predicate = lito::manifest::package_target_predicate(target);
             if (predicate.is_some() && ! (*predicate)->matches(host_target)) {
-                selection.unavailable_targets.push(rstd::move(id));
+                selection.unavailable_targets.push(
+                    UnavailablePackageTarget { .id = rstd::move(id) });
+                continue;
+            }
+            auto missing = missing_target_feature(target, package.features);
+            if (missing.is_some()) {
+                selection.unavailable_targets.push(UnavailablePackageTarget {
+                    .id = rstd::move(id), .missing_feature = Some(String::make(*missing)) });
                 continue;
             }
             if (is_provider || is_plugin || is_processor || is_tool)
@@ -576,6 +608,13 @@ auto resolve_plugin_host_selection(ResolvedPackageSelection selection,
     for (const auto& name : selection.host_tool_package_names) {
         if (! host.contains_key(name.as_str())) continue;
         if (! has_selected(name.as_str(), PackageTargetKind::Binary)) {
+            for (const auto& unavailable : selection.unavailable_targets) {
+                if (unavailable.id.package == name.as_str() &&
+                    unavailable.missing_feature.is_some()) {
+                    return Err(PackageSelectionError::Message(
+                        unavailable.message(host_target.triple.as_str())));
+                }
+            }
             return Err(PackageSelectionError::Message(
                 rstd::format("package '{}' has no host-tool target for host platform '{}'",
                              name.as_str(),
@@ -654,7 +693,7 @@ auto merge_host_build_selection(ResolvedPackageSelection& project,
                     auto& tools = dependency.as_Cpp().value.host_tools;
                     tools.retain([&](const PackageTargetId& tool) {
                         for (const auto& unavailable : host.unavailable_targets)
-                            if (unavailable == tool) return false;
+                            if (unavailable.id == tool) return false;
                         return true;
                     });
                 }

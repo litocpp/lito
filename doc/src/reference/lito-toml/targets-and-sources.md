@@ -676,6 +676,10 @@ expansion depth is limited to 64 and generated output to 16 MiB per compilation.
 A package can declare multiple binaries.
 
 - `name` is required.
+- `required-features` is an optional non-empty array of distinct features declared by this package.
+  All listed features must be enabled after feature resolution. Listing a feature does not enable it.
+  Lito skips disabled binaries during builds, host-tool discovery and installation. Selecting a
+  disabled binary with `--target bin:NAME` is an error.
 - `module`, `sources`, `source-groups`, and `when` have the same roles as for a library.
 - `target` is an optional [platform predicate](workspace-and-package.md#package) that further
   restricts the package's supported platforms.
@@ -685,6 +689,27 @@ A package can declare multiple binaries.
 With discovery, the runnable entry is `src/main.cppm`. When the entry imports the runnable target's
 declared root module, that root module uses `src/mod.cppm`. A convention-discovered `main.cppm`
 must itself declare a named module. If the target declares `module`, the provided name must match.
+
+Use `required-features` to select the whole binary and `when` to add source groups to an enabled
+binary. Platform predicates still apply. Dependencies are package-wide, so gate dependencies used
+only by one binary with the matching `condition`.
+
+```toml
+[features.codegen]
+default = false
+
+[dependencies]
+schema = { version = "1.0.0", condition = "feature.codegen" }
+
+[[bin]]
+name = "generate"
+host-tool = true
+required-features = ["codegen"]
+sources = ["generate.cpp"]
+```
+
+A consumer selects this tool using `usage = "tool"` and `features = ["codegen"]` on the
+[dependency](dependencies.md#tool-dependencies).
 
 ## `[[cdylib]]`
 

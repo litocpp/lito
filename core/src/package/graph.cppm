@@ -163,6 +163,34 @@ struct ResolvedFeature {
     Vec<String> activation_sources;
 };
 
+auto missing_target_feature(const lito::manifest::PackageTargetManifest& target,
+                            const Vec<ResolvedFeature>& features) -> Option<ref<str>> {
+    if (! target.is_Binary()) return None();
+    for (const auto& required : target.as_Binary().required_features) {
+        if (! features.iter().any([&](auto feature) {
+                return feature->enabled && feature->name == required.as_str();
+            }))
+            return Some(required.as_str());
+    }
+    return None();
+}
+
+struct UnavailablePackageTarget {
+    PackageTargetId id;
+    Option<String>  missing_feature;
+
+    auto message(ref<str> platform = ""_str) const -> String {
+        if (missing_feature.is_some()) {
+            return rstd::format("target '{}' requires feature '{}/{}'",
+                                package_target_id_text(id),
+                                id.package.as_str(),
+                                missing_feature->as_str());
+        }
+        return rstd::format(
+            "target '{}' is unavailable for platform '{}'", package_target_id_text(id), platform);
+    }
+};
+
 struct ResolvedPackage {
     String                                                     source_identity;
     lito::source::ResolvedPackageSource                        source;
