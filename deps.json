@@ -2,8 +2,8 @@
   "rstd": {
     "owner": "litocpp",
     "repo": "rstd",
-    "rev": "ea06171bd4adfa476369d76016e9293e8ede4b35",
-    "narHash": "sha256-evE3BwOcbjZl0V50OzqobjkVagQgZYqyMVY0tOyYJFw="
+    "rev": "da57277fad164d0d21f8f3b1e02d6f25cb620aa0",
+    "narHash": "sha256-vhA6SElIZmZh+cSypWdsYwxnms3/e6n2msgcVCoR4Lw="
   },
   "ligraph": {
     "owner": "litocpp",
@@ -20,14 +20,14 @@
   "licrypto": {
     "owner": "litocpp",
     "repo": "licrypto",
-    "rev": "952cf51f3773b01c5b9b3d70196d93b7103a909f",
-    "narHash": "sha256-ZWcXaJTAAors4Stq8fXuQ7mQu+eie94D1J6MBLIrKp0="
+    "rev": "d02b90582663f2e1962714ae53fab2d3bc704571",
+    "narHash": "sha256-Qiqe5ijFx6dNmEToaF8Il4CAL9YW6XDfo5XjfclepZQ="
   },
   "liresto": {
     "owner": "litocpp",
     "repo": "liresto",
-    "rev": "b184794bd8853cc1a647e97c3cf7eb933eb0fc12",
-    "narHash": "sha256-icV8DHPv/qI53RkODVImxOwCiSqGH6RuBzCaLnylogo="
+    "rev": "f5edd2cd78f5efccee9ff68b0e89197cc8269d3c",
+    "narHash": "sha256-2hx9bhk0Ogkkz2lgHUSK+yMNhVJCMx2DvBk8ql20SzU="
   },
   "zstd": {
     "owner": "facebook",
