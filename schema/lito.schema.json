@@ -463,6 +463,22 @@
     "pluginTarget": {
       "type": "object",
       "properties": {
+        "attribute-only": { "type": "boolean", "default": false },
+        "outputs": {
+          "type": "object",
+          "patternProperties": {
+            "^[a-z][a-z0-9_-]*$": {
+              "type": "object",
+              "required": ["extension", "version"],
+              "properties": {
+                "extension": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_-]*$" },
+                "version": { "type": "integer", "minimum": 1, "maximum": 4294967295 }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
         "module": {
           "$ref": "#/definitions/moduleName"
         },

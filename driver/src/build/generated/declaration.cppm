@@ -203,6 +203,93 @@ auto ToolActionSession::host_tool(BuildScriptHandle target_handle, ref<str> pack
     return Ok(handle);
 }
 
+auto ToolActionSession::plugin_outputs(BuildScriptHandle consumer,
+                                       ref<str>          dependency,
+                                       ref<str>          plugin,
+                                       ref<str> name) -> BuildScriptResult<BuildScriptHandle> {
+    auto target = target_index(consumer);
+    if (target.is_none())
+        return Err(
+            BuildScriptError::Message("plugin_outputs requires a target owned by this script"_Str));
+    const auto& owner    = metadata_->targets[*target];
+    auto        provider = Option<cpp::TargetId> {};
+    for (const auto& edge : owner.dependencies) {
+        if (edge.target.package != dependency ||
+            edge.target.kind != lito::package::PackageTargetKind::Library)
+            continue;
+        for (cpp::TargetId i {}; i < metadata_->targets.len(); ++i) {
+            const auto& candidate = metadata_->targets[i];
+            if (candidate.id != edge.target || i == *target) continue;
+            if (provider.is_some() && *provider != i)
+                return Err(BuildScriptError::Message(rstd::format(
+                    "plugin_outputs requires one library from dependency '{}'", dependency)));
+            provider = Some(i);
+        }
+    }
+    if (provider.is_none())
+        return Err(BuildScriptError::Message(
+            rstd::format("plugin_outputs: '{}' is not a direct library dependency of '{}'",
+                         dependency,
+                         lito::package::package_target_id_text(owner.id))));
+    const auto&                                 source      = metadata_->targets[*provider];
+    const lito::manifest::PluginOutputManifest* declaration = nullptr;
+    for (const auto& plugin_dependency : source.plugin_dependencies) {
+        if (plugin_dependency.package != plugin) continue;
+        for (const auto& output : plugin_dependency.outputs)
+            if (output.name == name) declaration = rstd::addressof(output);
+    }
+    if (declaration == nullptr)
+        return Err(BuildScriptError::Message(
+            rstd::format("plugin_outputs: dependency '{}' has no declared plugin output '{}.{}'",
+                         dependency,
+                         plugin,
+                         name)));
+    auto package = owner.id.package.as_str();
+    for (const auto& output : generated_outputs_) {
+        const auto& selection = actions_[output->producer].plugin_outputs;
+        if (selection.is_some() && output->package == package && selection->target == *provider &&
+            selection->plugin == plugin && selection->name == name)
+            return Ok(BuildScriptHandle { .identity = rstd::addressof(*output) });
+    }
+    auto identity = rstd_try(
+        licrypto::sha256_hex(rstd::format("plugin-outputs-v1\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
+                                          script_owner_.as_str(),
+                                          package,
+                                          profile_.as_str(),
+                                          lito::package::package_target_id_text(source.id),
+                                          plugin,
+                                          name,
+                                          declaration->extension.as_str(),
+                                          declaration->version)
+                                 .as_str()));
+    auto directory = PathBuf::from(rstd::format("plugin-outputs/{}", identity.as_str()));
+    rstd_try(output_registry_->claim(package, directory.as_path(), script_owner_.as_str()));
+    auto paths = Vec<PathBuf>::make();
+    paths.push(rstd::move(directory));
+    auto kinds = Vec<GeneratedOutputKind>::make();
+    kinds.emplace_back(GeneratedOutputKind::Directory);
+    auto producer = actions_.len();
+    actions_.push(RegisteredAction {
+        .kind              = RegisteredActionKind::PluginOutputs,
+        .package           = String::make(package),
+        .identity          = identity.clone(),
+        .label             = rstd::format("{}.{}.{}", dependency, plugin, name),
+        .working_directory = owner.root.clone(),
+        .outputs           = paths.clone(),
+        .directory_outputs = paths.clone(),
+        .plugin_outputs    = Some(PluginOutputSelection {
+            .target    = *provider,
+            .plugin    = String::make(plugin),
+            .name      = String::make(name),
+            .version   = rstd::format("{}", declaration->version),
+            .extension = declaration->extension.clone(),
+        }),
+        .availability      = cpp::GeneratedSourceAvailability::AfterHostTools,
+    });
+    auto result = make_outcome(false, package, paths, kinds, identity.as_str(), producer);
+    return Ok(result.outputs[usize {}]);
+}
+
 auto ToolActionSession::external_dependency_info(BuildScriptHandle dependency_handle) const
     -> BuildScriptResult<ScriptDependencyInfo> {
     for (const auto& target : metadata_->targets) {
@@ -560,30 +647,32 @@ auto ToolActionSession::finalize_module_identity() -> BuildScriptResult<empty> {
     return refresh_action_identities(closure.as_str(), None());
 }
 
-auto ToolActionSession::host_tool_targets() const -> Vec<lito::package::PackageTargetId> {
+auto ToolActionSession::prerequisite_targets() const -> Vec<lito::package::PackageTargetId> {
     auto       result = Vec<lito::package::PackageTargetId>::make();
-    const auto append = [&result](const ResolvedActionTool& tool) {
-        if (tool.target.is_none()) return;
-        for (const auto& existing : result) {
-            if (existing == *tool.target) return;
-        }
-        result.push(tool.target->clone());
+    const auto append = [&result](const lito::package::PackageTargetId& target) {
+        for (const auto& existing : result)
+            if (existing == target) return;
+        result.push(target.clone());
     };
     for (const auto& action : actions_) {
-        if (action.tool.is_some()) append(*action.tool);
-        for (const auto& tool : action.tools) append(tool);
+        if (action.plugin_outputs.is_some())
+            append(metadata_->targets[action.plugin_outputs->target].id);
+        if (action.tool.is_some() && action.tool->target.is_some()) append(*action.tool->target);
+        for (const auto& tool : action.tools)
+            if (tool.target.is_some()) append(*tool.target);
     }
     return result;
 }
 
-auto ToolActionSession::requires_package_host_tool(usize index) const noexcept -> bool {
+auto ToolActionSession::depends_on_compilation(usize index) const noexcept -> bool {
     const auto& action = actions_[index];
+    if (action.plugin_outputs.is_some()) return true;
     if (action.tool.is_some() && action.tool->target.is_some()) return true;
     for (const auto& tool : action.tools) {
         if (tool.target.is_some()) return true;
     }
     for (const auto& input : action.inputs) {
-        if (input.producer.is_some() && requires_package_host_tool(*input.producer)) return true;
+        if (input.producer.is_some() && depends_on_compilation(*input.producer)) return true;
     }
     return false;
 }
@@ -591,7 +680,7 @@ auto ToolActionSession::requires_package_host_tool(usize index) const noexcept -
 auto ToolActionSession::validate_action_schedule(slice<cpp::TargetId> host_targets) const
     -> BuildScriptResult<empty> {
     for (const auto& output : generated_outputs_) {
-        if (! requires_package_host_tool(output->producer)) continue;
+        if (! depends_on_compilation(output->producer)) continue;
         auto header =
             output->kind == GeneratedOutputKind::Header ||
             inferred_generated_output_kind(output->relative.as_path().to_string_lossy().as_str()) ==
@@ -613,6 +702,13 @@ auto ToolActionSession::validate_action_schedule(slice<cpp::TargetId> host_targe
     for (auto target_id : host_targets) {
         const auto& target = metadata_->targets[target_id];
         if (cpp::has_deferred_generated_sources(target)) {
+            for (const auto& action : actions_) {
+                if (action.plugin_outputs.is_some() && action.plugin_outputs->target == target_id)
+                    return Err(BuildScriptError::Message(rstd::format(
+                        "plugin output generation cycle: target '{}' requires a generated source "
+                        "that is not available before aggregation",
+                        lito::package::package_target_id_text(target.id))));
+            }
             return Err(BuildScriptError::Message(rstd::format(
                 "host-tool target '{}' depends on sources produced by an unbuilt host tool; "
                 "nested host-tool generation is not supported",
@@ -627,7 +723,31 @@ auto ToolActionSession::validate_action_schedule(slice<cpp::TargetId> host_targe
     return Ok(empty {});
 }
 
-auto ToolActionSession::bind_host_tools(const ResolvedPackageHostTools& tools)
+auto ToolActionSession::validate_plugin_outputs(slice<CompiledPluginOutput> outputs) const
+    -> BuildScriptResult<empty> {
+    for (const auto& action : actions_) {
+        if (action.plugin_outputs.is_none()) continue;
+        // Native graph expansion only appends units. The bound files form a prefix of each selection.
+        auto bound = action.inputs.len();
+        for (const auto& output : outputs) {
+            if (! action.plugin_outputs->matches(output)) continue;
+            if (bound == usize {}) {
+                return Err(BuildScriptError::Message(
+                    rstd::format("plugin output '{}' gained source '{}' after aggregation; "
+                                 "list it in the producer's sources or import it from the "
+                                 "producer's entry module",
+                                 action.label.as_str(),
+                                 output.source.as_path())));
+            }
+            --bound;
+        }
+    }
+    return Ok(empty {});
+}
+
+auto ToolActionSession::bind_prerequisites(const ResolvedPackageHostTools& tools,
+                                           const BuildActionGraph&         graph,
+                                           slice<CompiledPluginOutput>     plugin_outputs)
     -> BuildScriptResult<empty> {
     auto       closure = "lito-package-host-tools-v1"_Str;
     const auto bind    = [&tools, &closure](ResolvedActionTool& tool) -> BuildScriptResult<empty> {
@@ -653,6 +773,38 @@ auto ToolActionSession::bind_host_tools(const ResolvedPackageHostTools& tools)
     };
     auto bound = false;
     for (auto& action : actions_) {
+        if (action.plugin_outputs.is_some()) {
+            const auto& selection = *action.plugin_outputs;
+            for (const auto& label : plugin_outputs) {
+                if (! selection.matches(label)) continue;
+                auto artifact = graph.artifact(label.artifact);
+                if (artifact.is_none() || ! (**artifact).ready || (**artifact).path.is_none() ||
+                    label.version != selection.version.as_str())
+                    return Err(BuildScriptError::Message(
+                        rstd::format("plugin output '{}' is unavailable or incompatible",
+                                     action.label.as_str())));
+                auto relative = label.source.as_path().to_str();
+                if (relative.is_none())
+                    return Err(BuildScriptError::Message(
+                        "plugin output source name must be valid UTF-8"_Str));
+                action.inputs.push(ResolvedActionInput {
+                    .path     = (**artifact).path->clone(),
+                    .digest   = rstd_try(licrypto::sha256_hex(*relative)),
+                    .artifact = Some(BuildArtifactId(label.artifact)),
+                });
+            }
+            rstd::slice_::sort_unstable_by(
+                action.inputs.as_mut_slice().as_mut_ref(),
+                [](const ResolvedActionInput& a, const ResolvedActionInput& b) {
+                    return a.digest < b.digest;
+                });
+            for (usize i(1); i < action.inputs.len(); ++i) {
+                if (action.inputs[i].digest == action.inputs[i - usize(1)].digest)
+                    return Err(BuildScriptError::Message(rstd::format(
+                        "duplicate source in plugin output '{}'", action.label.as_str())));
+            }
+            bound = true;
+        }
         if (action.tool.is_some() && action.tool->target.is_some() &&
             action.tool->executable.is_empty()) {
             rstd_try(bind(*action.tool));
@@ -1010,8 +1162,14 @@ auto ToolActionSession::refresh_action_identities(
         auto& action = actions_[index];
         previous.push(action.identity.clone());
         if (availability.is_some() && action_availability(index) != *availability) continue;
-        action.identity = rstd_try(licrypto::sha256_hex(
-            rstd::format("{}\n{}", action.identity.as_str(), closure).as_str()));
+        auto key = rstd::format("{}\n{}", action.identity.as_str(), closure);
+        if (action.plugin_outputs.is_some()) {
+            for (const auto& input : action.inputs) {
+                key.push_ascii('\n');
+                key.push_str(input.digest.as_str());
+            }
+        }
+        action.identity = rstd_try(licrypto::sha256_hex(key.as_str()));
     }
     for (auto& action : actions_) {
         for (auto& input : action.inputs) {

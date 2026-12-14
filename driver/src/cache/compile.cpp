@@ -70,34 +70,33 @@ auto CompileCacheSession::shared_key(const SharedCompileRequest& request,
     return rstd::move(key).finish();
 }
 
+auto compile_cache_files(const CompileInvocation& invocation, bool staged) -> Vec<GlobalCacheFile> {
+    auto files = Vec<GlobalCacheFile>::with_capacity(usize(2) + invocation.plugin_outputs.len());
+    auto add   = [&](ref<str> role, const PathBuf& staging, const PathBuf& final) {
+        files.push({ .role = role, .path = (staged ? staging : final).as_path() });
+    };
+    for (const auto& output : invocation.plugin_outputs)
+        add(output.role.as_str(), output.staged_path, output.final_path);
+    if (invocation.final_bmi.is_some())
+        add("bmi"_str, *invocation.staged_bmi, *invocation.final_bmi);
+    if (invocation.final_object.is_some())
+        add("object"_str, invocation.staged_object, *invocation.final_object);
+    return files;
+}
+
 auto CompileCacheSession::restore_shared(ref<str> key, const CompileInvocation& invocation) const
     -> CacheResult<GlobalCacheRestore> {
-    auto outputs = Vec<GlobalCacheFile>::with_capacity(usize(2));
-    if (invocation.final_object.is_some())
-        outputs.push({ .role = "object"_str, .path = invocation.staged_object.as_path() });
-    if (invocation.staged_bmi.is_some())
-        outputs.push({ .role = "bmi"_str, .path = invocation.staged_bmi->as_path() });
+    auto outputs = compile_cache_files(invocation, true);
     for (const auto& output : outputs) (void)rstd::fs::remove_file(output.path);
     auto restored = rstd_try((*shared_)->cache.restore(key, outputs.as_slice()));
     if (restored.outputs.is_none()) return Ok(rstd::move(restored));
-    if (invocation.staged_bmi.is_some()) {
-        auto moved =
-            rstd::fs::rename(invocation.staged_bmi->as_path(), invocation.final_bmi->as_path());
+    auto destinations = compile_cache_files(invocation, false);
+    for (usize i {}; i < outputs.len(); ++i) {
+        auto moved = rstd::fs::rename(outputs[i].path, destinations[i].path);
         if (moved.is_err()) {
-            (void)rstd::fs::remove_file(invocation.staged_bmi->as_path());
-            if (invocation.final_object.is_some())
-                (void)rstd::fs::remove_file(invocation.staged_object.as_path());
-            return Err(CacheError::Io(
-                "restore BMI"_Str, invocation.final_bmi->clone(), rstd::move(moved).unwrap_err()));
-        }
-    }
-    if (invocation.final_object.is_some()) {
-        auto moved = rstd::fs::rename(invocation.staged_object.as_path(),
-                                      invocation.final_object->as_path());
-        if (moved.is_err()) {
-            (void)rstd::fs::remove_file(invocation.staged_object.as_path());
-            return Err(CacheError::Io("restore object"_Str,
-                                      invocation.final_object->clone(),
+            for (auto j = i; j < outputs.len(); ++j) (void)rstd::fs::remove_file(outputs[j].path);
+            return Err(CacheError::Io("restore compiler output"_Str,
+                                      PathBuf::from(destinations[i].path),
                                       rstd::move(moved).unwrap_err()));
         }
     }
@@ -157,11 +156,7 @@ auto CompileCacheSession::publish_shared(ref<str>                    key,
                                          const SharedCompileRequest& request,
                                          const CompileInvocation&    invocation) const
     -> CacheResult<GlobalCachePublish> {
-    auto outputs = Vec<GlobalCacheFile>::with_capacity(usize(2));
-    if (invocation.final_object.is_some())
-        outputs.push({ .role = "object"_str, .path = invocation.final_object->as_path() });
-    if (invocation.final_bmi.is_some())
-        outputs.push({ .role = "bmi"_str, .path = invocation.final_bmi->as_path() });
+    auto outputs  = compile_cache_files(invocation, false);
     auto metadata = GlobalCompileMetadata {
         .package         = request.package.as_str(),
         .package_version = request.package_version.is_some()

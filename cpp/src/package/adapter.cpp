@@ -1291,6 +1291,7 @@ auto adapt_package_graph_metadata(lito::package::ResolvedPackageGraph        gra
                 plugin_dependencies.push(CompilerPluginDependencySpec {
                     .package        = dependency.as_Plugin().value.name.clone(),
                     .attribute_only = dependency.as_Plugin().value.attribute_only,
+                    .outputs        = as<Clone>(dependency.as_Plugin().value.outputs).clone(),
                 });
                 continue;
             }
@@ -1317,6 +1318,7 @@ auto adapt_package_graph_metadata(lito::package::ResolvedPackageGraph        gra
                     dev_plugin_dependencies.push(CompilerPluginDependencySpec {
                         .package        = dependency.as_Plugin().value.name.clone(),
                         .attribute_only = dependency.as_Plugin().value.attribute_only,
+                        .outputs        = as<Clone>(dependency.as_Plugin().value.outputs).clone(),
                     });
                     continue;
                 }

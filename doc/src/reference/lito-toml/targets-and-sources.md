@@ -84,6 +84,31 @@ for unscoped `[[unsafe]]` and all attributes in the `safety` namespace, includin
 `__has_cpp_attribute` still use the active compiler, language mode, and target.
 `-Wno-unknown-attributes` disables Lito's warnings too.
 
+### `[plugin.outputs]`
+
+A plugin can declare one or more files per compile unit. Each entry names a distinct output
+and declares its file extension and format version.
+
+```toml
+[plugin]
+module = "example.plugin"
+
+[plugin.outputs]
+components = { extension = "vui", version = 1 }
+```
+
+Names must match `[a-z][a-z0-9_-]*`. Extensions must match `[a-z0-9][a-z0-9_-]*` and omit the
+leading dot. The version must be a positive 32-bit unsigned integer. Increment it when changing
+the output format. Lito orders entries by name and chooses each file's path.
+
+During compilation the plugin receives one `output=<name>=<path>` argument per declared
+output in `PluginASTAction::ParseArgs`. Split only at the first two equals signs. Write each
+requested file to the supplied path, including a valid empty result for a unit with no matching
+declarations. Lito verifies the files before publishing them with the compile result. Only
+units selected for this plugin produce files. Other frontend invocations can omit these arguments.
+Use [`lito.plugin_outputs`](../../guide/generated-sources-and-build-tools.md#compiler-plugin-outputs)
+to aggregate the files of a direct library dependency in a build script.
+
 ### Project safety checks
 
 Enable the `safety` checker in the selected [root profile](profiles-features-and-conditions.md#profilename)

@@ -1191,8 +1191,15 @@ auto discover_sources(const cpp::PackageMetadata&    package,
         }
     }
 
-    auto result = Vec<cpp::ResolvedTargetSources>::with_capacity(selected_targets.len());
-    for (auto target : selected_targets) {
+    auto result    = Vec<cpp::ResolvedTargetSources>::with_capacity(selected_targets.len());
+    auto requested = Vec<u8>::with_capacity(package.targets.len());
+    for (auto target = cpp::TargetId {}; target < package.targets.len(); ++target) {
+        requested.push(u8 {});
+    }
+    for (auto target : selected_targets) requested[target] = u8(1);
+    // A deferred import can discover another module in a previously scanned dependency.
+    for (auto target : plan.target_order) {
+        if (requested[target] == u8 {} && discovered[target].is_empty()) continue;
         auto sorted = sort_sources(rstd::move(discovered[target]));
         if (sorted.is_err()) {
             return Err(rstd::into<BuildError>(rstd::move(sorted).unwrap_err()));

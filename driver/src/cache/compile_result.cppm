@@ -34,9 +34,11 @@ enum class SharedCachePublication : rstd::size_t
 };
 
 struct CompileOutputDigests {
-    Option<String> object_digest;
-    Option<String> bmi_digest;
-    Option<String> bmi_sha256;
+    Option<String>                              object_digest;
+    Option<String>                              bmi_digest;
+    Option<String>                              bmi_sha256;
+    rstd::collections::BTreeMap<String, String> plugin_digests =
+        rstd::collections::BTreeMap<String, String>::make();
 };
 
 struct SharedCompileCacheExecution {

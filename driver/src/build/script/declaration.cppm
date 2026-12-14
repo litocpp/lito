@@ -52,10 +52,10 @@ public:
         invocations_.push(rstd::move(invocation));
     }
 
-    auto host_tool_targets() const -> Vec<lito::package::PackageTargetId> {
+    auto prerequisite_targets() const -> Vec<lito::package::PackageTargetId> {
         auto result = Vec<lito::package::PackageTargetId>::make();
         for (const auto& invocation : invocations_) {
-            auto targets = invocation.actions.host_tool_targets();
+            auto targets = invocation.actions.prerequisite_targets();
             for (auto& target : targets) {
                 auto repeated = false;
                 for (const auto& existing : result) {
@@ -75,6 +75,13 @@ public:
         return Ok(empty {});
     }
 
+    auto validate_plugin_outputs(slice<CompiledPluginOutput> outputs) const
+        -> BuildScriptResult<empty> {
+        for (const auto& invocation : invocations_)
+            rstd_try(invocation.actions.validate_plugin_outputs(outputs));
+        return Ok(empty {});
+    }
+
     auto execute_before_scan(BuildActionGraph& graph, const ExecutionDomainId& domain, usize jobs)
         -> BuildScriptResult<empty> {
         for (auto& invocation : invocations_) {
@@ -85,6 +92,7 @@ public:
     }
 
     auto execute(const ResolvedPackageHostTools& tools,
+                 slice<CompiledPluginOutput>     plugin_outputs,
                  cpp::PackageSpec&               package,
                  cpp::PackagePlan&               plan,
                  BuildActionGraph&               graph,
@@ -92,7 +100,7 @@ public:
                  usize                           jobs) -> BuildScriptResult<BuildScriptReport> {
         auto report = BuildScriptReport {};
         for (auto& invocation : invocations_) {
-            rstd_try(invocation.actions.bind_host_tools(tools));
+            rstd_try(invocation.actions.bind_prerequisites(tools, graph, plugin_outputs));
             invocation.actions.synchronize_generated_identities(package, plan);
             rstd_try(invocation.actions.execute(
                 graph, domain, cpp::GeneratedSourceAvailability::AfterHostTools, jobs));

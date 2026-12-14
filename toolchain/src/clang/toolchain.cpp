@@ -1276,6 +1276,42 @@ auto ClangToolchain::attach_compile_plugin(CompileInvocation&                 in
     return Ok(empty {});
 }
 
+auto ClangToolchain::attach_plugin_output(CompileInvocation&    invocation,
+                                          ref<str>              plugin,
+                                          ref<str>              name,
+                                          ref<str>              version,
+                                          ref<rstd::path::Path> path) -> ToolchainResult<empty> {
+    if (plugin.is_empty() || name.is_empty() || version.is_empty() || name.contains("="_str) ||
+        path.is_empty()) {
+        return Err(ToolchainError::Message("invalid compiler plugin output"_Str));
+    }
+    auto conflicts = [&](ref<rstd::path::Path> destination) {
+        return (invocation.final_object.is_some() &&
+                destination == invocation.final_object->as_path()) ||
+               (invocation.final_bmi.is_some() && destination == invocation.final_bmi->as_path());
+    };
+    if (conflicts(path))
+        return Err(ToolchainError::Message(
+            rstd::format("plugin output '{}' conflicts with a compiler output", path)));
+    for (const auto& output : invocation.plugin_outputs) {
+        if ((output.plugin == plugin && output.name == name) || output.final_path.as_path() == path)
+            return Err(ToolchainError::Message(
+                rstd::format("duplicate plugin output '{}.{}' at '{}'", plugin, name, path)));
+    }
+    auto staged   = rstd_try(staging_path(path));
+    auto identity = rstd::format("lito-plugin-output-v1\n{}:{}{}", plugin.len(), plugin, name);
+    auto digest   = rstd_try(licrypto::sha256_hex(identity.as_str()));
+    invocation.plugin_outputs.push(CompilePluginOutput {
+        .plugin      = String::make(plugin),
+        .name        = String::make(name),
+        .version     = String::make(version),
+        .role        = rstd::format("plugin-{}", digest.as_str()),
+        .staged_path = rstd::move(staged),
+        .final_path  = PathBuf::from(path),
+    });
+    return Ok(empty {});
+}
+
 auto ClangToolchain::append_plugin_arguments(Vec<String>&                       arguments,
                                              const ResolvedCompilerPluginUsage& usage)
     -> ToolchainResult<empty> {

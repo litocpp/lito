@@ -68,9 +68,10 @@ struct GeneratedActionOutput {
 };
 
 struct ResolvedActionInput {
-    PathBuf       path;
-    String        digest;
-    Option<usize> producer;
+    PathBuf                 path;
+    String                  digest;
+    Option<usize>           producer;
+    Option<BuildArtifactId> artifact;
 };
 
 struct ResolvedExternalSourceFile {
@@ -100,6 +101,7 @@ enum class RegisteredActionKind
     Write,
     Copy,
     CppLeadingPreamble,
+    PluginOutputs,
 };
 
 enum class ActionDepfileFormat
@@ -107,6 +109,19 @@ enum class ActionDepfileFormat
     Make,
     NMake,
     Dxc,
+};
+
+struct PluginOutputSelection {
+    cpp::TargetId target;
+    String        plugin;
+    String        name;
+    String        version;
+    String        extension;
+
+    auto matches(const CompiledPluginOutput& output) const noexcept -> bool {
+        return target == output.target && plugin == output.plugin.as_str() &&
+               name == output.name.as_str();
+    }
 };
 
 struct RegisteredAction {
@@ -128,6 +143,7 @@ struct RegisteredAction {
     ActionDepfileFormat              depfile_format { ActionDepfileFormat::Make };
     Vec<PathBuf>                     depfile_roots;
     String                           content;
+    Option<PluginOutputSelection>    plugin_outputs;
     cpp::GeneratedSourceAvailability availability {
         cpp::GeneratedSourceAvailability::BeforeHostTools
     };

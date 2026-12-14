@@ -147,6 +147,55 @@ The alias is used by `build.lua`; the script does not discover an arbitrary exec
 download directory. Host tool downloads participate in source acquisition and offline/source-bundle
 policy.
 
+## Compiler plugin outputs
+
+A build script can consume files produced while compiling a direct library dependency.
+Declare the files in the producer's compiler plugin under
+[`[plugin.outputs]`](../reference/lito-toml/targets-and-sources.md#pluginoutputs).
+The consuming application selects the library package, plugin package and output name.
+
+For example, an application depends on the library `widgets` and on a package
+`binding-tools` with `usage = "tool"`. The library uses the plugin `widget-plugin`,
+which declares an output named `components`.
+
+```lua
+local app = lito.target({ kind = "bin", name = "app" })
+local units = lito.plugin_outputs(app, "widgets", "widget-plugin", "components")
+local bindings = lito.run({
+  tool = lito.host_tool(app, "binding-tools", "generate"),
+  cwd = ".",
+  inputs = { units },
+  outputs = { "bindings.cppm", "widgets.d.ts" },
+  args = { "@INPUT:1@", "@OUTPUT:1@", "@OUTPUT:2@" },
+})
+lito.target_add_generated_source(app, bindings.outputs[1])
+lito.target_add_metadata(app, bindings.outputs[2])
+```
+
+`lito.plugin_outputs` returns a directory handle. Declare it in `inputs` and treat the
+directory passed to the tool as read-only. It contains one file per selected compilation
+unit for this output, with the declared extension. An attribute-only plugin may yield an
+empty directory. The file names are opaque. Encode any required module, symbol and format
+information in the files and order the records by their semantic keys in the generator.
+
+The script declares this dependency before compilation. Lito builds the producer and the
+required tools, assembles the directory from the current compilation graph, runs the
+generator and scans downstream sources. Adding or removing a unit changes the input set.
+A damaged compiler output is restored or rebuilt. If the resulting contents are unchanged,
+the generator can still reuse its previous result.
+
+Select a direct dependency of the given target. Transitive dependencies do not contribute
+files automatically. The producer and its prerequisites must be buildable before deferred
+generation. A generated source cannot feed back into the target supplying its inputs.
+For convention-based discovery, import all output-producing modules from the producer's
+entry module or declare them in its source list. Adding a selected output after the
+generator has run fails the build. Ordinary dependencies can still gain modules from
+downstream imports until their archives are needed by a host tool or the final link.
+The existing restrictions on [host-tool generation](../reference/lito-toml/dependencies.md)
+also apply to deferred sources. In particular, use a module source for generated C++.
+Compiler outputs describe compiled units. Link-time selection of symbols still requires the
+linked artifact.
+
 ## Generated directories
 
 `lito.run` can declare a complete directory tree as one output. Pass its handle to a later
@@ -164,7 +213,7 @@ local site = lito.run({
 local packed = lito.run({
   tool = packer,
   cwd = ".",
-  args = { "@INPUT@", "@OUTPUT@" },
+  args = { "@INPUT:1@", "@OUTPUT@" },
   inputs = { site.outputs[1] },
   outputs = { "resources.bin" },
 })

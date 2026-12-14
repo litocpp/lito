@@ -1,0 +1,275 @@
+"""Exercise compiler plugin outputs and generated C++ consumption through the Lito CLI."""
+
+import argparse
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+
+PLUGIN = r'''
+#include <clang/AST/ASTConsumer.h>
+#include <clang/AST/ASTContext.h>
+#include <clang/AST/Decl.h>
+#include <clang/Frontend/FrontendPluginRegistry.h>
+#include <fstream>
+
+class Emit final : public clang::ASTConsumer {
+    std::string components;
+    std::string audit;
+
+public:
+    Emit(std::string components, std::string audit)
+        : components(std::move(components)), audit(std::move(audit)) {}
+
+    void HandleTranslationUnit(clang::ASTContext& context) override {
+        if (components.empty() && audit.empty()) return;
+        for (auto* decl : context.getTranslationUnitDecl()->decls()) {
+            auto* alias = llvm::dyn_cast<clang::TypeAliasDecl>(decl);
+            if (!alias || alias->isFromASTFile()) continue;
+            auto name = alias->getName();
+            if (!name.consume_front("component_")) continue;
+            std::ofstream(components) << name.str();
+            if (name != "16") std::ofstream(audit) << "audit:" << name.str();
+            return;
+        }
+    }
+};
+
+class ExamplePlugin final : public clang::PluginASTAction {
+    std::string components;
+    std::string audit;
+
+public:
+    bool ParseArgs(const clang::CompilerInstance&, const std::vector<std::string>& args) override {
+        for (const auto& arg : args) {
+            llvm::StringRef value(arg);
+            if (value.consume_front("output=components=")) components = value.str();
+            else if (value.consume_front("output=audit=")) audit = value.str();
+            else return false;
+        }
+        return true;
+    }
+
+    std::unique_ptr<clang::ASTConsumer> CreateASTConsumer(
+        clang::CompilerInstance&, llvm::StringRef) override {
+        return std::make_unique<Emit>(components, audit);
+    }
+
+    ActionType getActionType() override { return AddBeforeMainAction; }
+};
+
+static clang::FrontendPluginRegistry::Add<ExamplePlugin> plugin("example-plugin", "emit components");
+'''
+
+SCRIPT = r'''local target = lito.target({kind="bin", name="consumer"})
+local function selected()
+  return lito.plugin_outputs(target, "producer", "example-plugin", "components")
+end
+local units = selected()
+assert(units == selected())
+local result = lito.run({
+  tool=lito.tool("python"), cwd=".", inputs={units}, outputs={"generated.cppm"},
+  args={"-c", [[
+from pathlib import Path
+import sys
+
+source, output = map(Path, sys.argv[1:])
+assert source.is_dir(), f"expected a directory input, received {source} in {Path.cwd()}"
+values = sorted(int(item.read_text()) for item in source.rglob("*") if item.is_file())
+output.write_text('export module example.app:generated;\n'
+                  'import helpers.extra;\n'
+                  'export const char* components() { return label("' + ','.join(map(str, values)) + '"); }\n')
+]], "@INPUT:1@", "@OUTPUT@"}
+})
+lito.target_add_generated_source(target, result.outputs[1])
+'''
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--lito", type=Path, required=True)
+    parser.add_argument("--llvm", type=Path, help="directory containing clang++, clang and llvm-ar")
+    parser.add_argument("--work-dir", type=Path, help="parent of the isolated test directory")
+    args = parser.parse_args()
+    root = Path(tempfile.mkdtemp(prefix="lito-plugin=outputs-", dir=args.work_dir)).resolve()
+    print(f"Plugin output test files in {root}", flush=True)
+    project = root / "project"
+    build = root / "build"
+    report = root / "outputs.json"
+    command = [args.lito.resolve(), "build", "--offline", "--profile", "release",
+               "--build-dir", build, "--outputs-json", report, "-j", "4"]
+
+    def write(name, text):
+        path = project / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+    if args.llvm:
+        write(".lito/config.toml",
+              f'[environment]\nappend-path = [{json.dumps(str(args.llvm.resolve()))}]\n')
+    manifest = f'''[package]
+name = "consumer"
+version = "0.1.0"
+
+[[bin]]
+name = "consumer"
+module = "example.app"
+sources = ["app.cppm", "main.cpp"]
+link-stdlib = false
+
+[dependencies]
+producer = {{ path = "producer" }}
+helpers = {{ path = "helpers" }}
+
+[build-tools.python]
+path = {json.dumps(sys.executable)}
+
+[profile.base]
+exceptions = false
+rtti = false
+'''
+    write("lito.toml", manifest)
+    write("app.cppm", "export module example.app;\nimport example.producer;\nexport import :generated;\n")
+    write("main.cpp", '''#include <stdio.h>
+import example.app;
+int main() { return puts(components()) < 0; }
+''')
+    write("build.lua", SCRIPT)
+    write("helpers/lito.toml", '''[package]
+name = "helpers"
+version = "0.1.0"
+
+[lib]
+name = "helpers"
+module = "helpers"
+archive = "helpers"
+''')
+    write("helpers/src/lib.cppm", "export module helpers;\nexport using Value = int;\n")
+    write("helpers/src/extra.cppm", "export module helpers.extra;\nexport const char* label(const char*);\n")
+    write("helpers/src/extra.cpp", '''module helpers.extra;
+const char* label(const char* value) { return value; }
+''')
+    write("plugin/lito.toml", '''[package]
+name = "example-plugin"
+version = "0.1.0"
+
+[plugin]
+module = "example.plugin"
+sources = ["plugin.cppm", "emit.cpp"]
+
+[plugin.outputs]
+components = { extension = "componentunit", version = 1 }
+audit = { extension = "auditunit", version = 2 }
+''')
+    write("plugin/plugin.cppm", "export module example.plugin;\n")
+    write("plugin/emit.cpp", PLUGIN)
+
+    def select(*sources, explicit=True):
+        source_list = 'sources = ' + json.dumps(["producer.cppm", *sources]) if explicit else ""
+        write("producer/lito.toml", f'''[package]
+name = "producer"
+version = "0.1.0"
+
+[lib]
+name = "producer"
+module = "example.producer"
+archive = "producer"
+{source_list}
+
+[dependencies]
+example-plugin = {{ path = "../plugin" }}
+helpers = {{ path = "../helpers" }}
+''')
+
+    write("producer/producer.cppm", "export module example.producer;\nimport helpers;\nusing component_1 = Value;\n")
+    write("producer/first.cpp", "using component_2 = int;\n")
+    write("producer/second.cpp", "using component_4 = int;\n")
+
+    def run(label, expected=None, *, error=None, warm=False, repaired=False):
+        result = subprocess.run(command, cwd=project, text=True, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT)
+        (root / f"{label}.log").write_text(result.stdout, encoding="utf-8")
+        if error is not None:
+            assert result.returncode != 0 and error in result.stdout, result.stdout
+            return
+        assert result.returncode == 0, result.stdout
+        if warm:
+            assert "0 compiled" in result.stdout, result.stdout
+        if warm or repaired:
+            assert "[build-tool-run]" not in result.stdout, result.stdout
+        artifacts = json.loads(report.read_text(encoding="utf-8"))["artifacts"]
+        executable, = (file["path"] for item in artifacts
+                       if item["package"] == "consumer" and item["kind"] == "bin"
+                       for file in item["files"] if file["role"] == "runtime")
+        actual = subprocess.check_output([executable], cwd=project, text=True).strip()
+        assert actual == expected, (label, expected, actual)
+
+    select("first.cpp")
+    run("initial", "1,2")
+    run("cached", "1,2", warm=True)
+    audit, = (path for path in build.rglob("*.auditunit") if path.read_bytes() == b"audit:2")
+    audit.unlink()
+    run("deleted", "1,2", repaired=True)
+    assert audit.read_bytes() == b"audit:2"
+    audit.write_bytes(b"audit:9")
+    run("corrupt", "1,2", repaired=True)
+    assert audit.read_bytes() == b"audit:2"
+
+    select("first.cpp", "second.cpp")
+    run("added", "1,2,4")
+    select("second.cpp")
+    run("removed", "1,4")
+    write("producer/second.cpp", "using component_8 = int;\n")
+    run("changed", "1,8")
+    write("producer/second.cpp", "using component_16 = int;\n")
+    run("incomplete", error="did not produce a regular output 'audit'")
+    assert not any(file.read_bytes() == b"16" for file in build.rglob("*.componentunit"))
+    write("producer/second.cpp", "using component_9 = int;\n")
+    run("recovered", "1,9")
+
+    for label, old, unknown in [
+        ("unknown-role", "components", "missing-role"),
+        ("unknown-plugin", "example-plugin", "missing-plugin"),
+        ("self", "producer", "consumer"),
+    ]:
+        write("build.lua", SCRIPT.replace(f'"{old}"', f'"{unknown}"', 1))
+        run(label, error="not a direct library dependency" if label == "self" else unknown)
+
+    write("lito.toml", manifest + '''
+[lib]
+name = "feedback"
+module = "example.feedback"
+archive = "feedback"
+sources = ["feedback.cppm"]
+
+[dependencies.example-plugin]
+path = "plugin"
+''')
+    write("feedback.cppm", "export module example.feedback;\nusing component_10 = int;\n")
+    cycle = SCRIPT.replace('"producer"', '"consumer"').replace("example.app", "example.feedback")
+    feedback = 'lito.target({kind="lib", name="feedback"})'
+    write("build.lua", cycle.replace("target, result.outputs", f"{feedback}, result.outputs"))
+    run("cycle", error="plugin output generation cycle: target 'consumer::lib::feedback'")
+    write("lito.toml", manifest)
+    write("build.lua", SCRIPT)
+    run("final", "1,9")
+    write("helpers/src/extra.cpp", '''module helpers.extra;
+const char* label(const char*) { return "relinked"; }
+''')
+    run("relinked", "relinked")
+    write("helpers/src/extra.cpp", "module helpers.extra;\nconst char* label(const char* value) { return value; }\n")
+    select(explicit=False)
+    write("producer/src/lib.cppm", "export module example.producer;\nusing component_1 = int;\n")
+    write("producer/src/extra.cppm", "export module example.producer.extra;\nusing component_5 = int;\n")
+    write("build.lua", SCRIPT.replace("import helpers.extra;", r"import helpers.extra;\nimport example.producer.extra;"))
+    run("late-producer", error="after aggregation")
+    write("producer/src/lib.cppm",
+          "export module example.producer;\nimport example.producer.extra;\nusing component_1 = int;\n")
+    run("complete-producer", "1,5")
+    print("Plugin output checks passed")
+
+
+if __name__ == "__main__":
+    main()

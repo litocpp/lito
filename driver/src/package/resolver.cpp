@@ -673,10 +673,11 @@ class PackageGraphResolver {
         });
     }
 
-    auto package_has_plugin(const lito::manifest::PackageManifest& package) const noexcept -> bool {
-        return package.targets.iter().any([&](auto target) {
-            return lito::manifest::package_target_kind((*target)) == PackageTargetKind::Plugin;
-        });
+    auto plugin_target(const lito::manifest::PackageManifest& package) const noexcept
+        -> const lito::manifest::PackageTargetManifest* {
+        for (const auto& target : package.targets)
+            if (target.is_Plugin()) return rstd::addressof(target);
+        return nullptr;
     }
 
     auto validate_pmacro_support_contract(const lito::manifest::DeclaredDependency& declaration,
@@ -686,7 +687,7 @@ class PackageGraphResolver {
             declaration.source.resolution.as_Builtin().id != "pmacro"_str) {
             return Ok(empty {});
         }
-        if (package_has_plugin(provider)) return Ok(empty {});
+        if (plugin_target(provider) != nullptr) return Ok(empty {});
         return Err(PackageError::Message(
             rstd::format("builtin package 'pmacro' at '{}' must provide [plugin]",
                          provider.manifest_path.as_path())));
@@ -832,7 +833,7 @@ class PackageGraphResolver {
                 .supports        = provider->manifest.script->supports.clone(),
             }));
         }
-        if (package_has_plugin(provider->manifest)) {
+        if (const auto* plugin = plugin_target(provider->manifest)) {
             if (declaration.usage.is_some() || declaration.is_public.is_some()) {
                 return Err(PackageError::Message(rstd::format(
                     "dependency '{}' resolves to plugin package '{}', so usage and pub are not "
@@ -840,17 +841,15 @@ class PackageGraphResolver {
                     declaration.name.as_str(),
                     provider->manifest.manifest_path.as_path())));
             }
-            auto features       = declaration.features.is_some() ? declaration.features->clone()
-                                                                 : Vec<String>::make();
-            auto attribute_only = provider->manifest.targets.iter().any([](auto target) {
-                return target->is_Plugin() && target->as_Plugin().attribute_only;
-            });
+            auto features = declaration.features.is_some() ? declaration.features->clone()
+                                                           : Vec<String>::make();
             return Ok(ResolvedRequiredDependency::Plugin(ResolvedPluginDependency {
                 .name     = provider->manifest.name.clone(),
                 .features = rstd::move(features),
                 .default_features =
                     declaration.default_features.is_some() ? *declaration.default_features : true,
-                .attribute_only = attribute_only,
+                .attribute_only = plugin->as_Plugin().attribute_only,
+                .outputs        = as<Clone>(plugin->as_Plugin().outputs).clone(),
             }));
         }
         if (package_has_proc_macro(provider->manifest)) {
@@ -1124,7 +1123,7 @@ public:
             [](const ResolvedRequiredDependency& left, const ResolvedRequiredDependency& right) {
                 return resolved_dependency_name_value(left) < resolved_dependency_name_value(right);
             });
-        if (package_has_plugin(loaded.package)) {
+        if (plugin_target(loaded.package) != nullptr) {
             for (const auto& dependency : dependencies) {
                 if (! dependency.is_Plugin()) continue;
                 return Err(PackageError::Message(

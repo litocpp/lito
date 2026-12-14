@@ -76,6 +76,18 @@ TEST_F(Manifest, TypedFieldSchemasRejectInvalidModesAndKeepPaths) {
         { R"toml(plugin = {module="plugin", name="other"})toml"_str,
           Kind::UnknownField,
           "plugin.name"_str },
+        { R"toml(plugin.outputs.info = {extension="json", version=1, path="file"})toml"_str,
+          Kind::UnknownField,
+          "plugin.outputs.info.path"_str },
+        { R"toml(plugin.outputs.info = {extension="json"})toml"_str,
+          Kind::MissingField,
+          "plugin.outputs.info.version"_str },
+        { R"toml(plugin.outputs.info = {version=1})toml"_str,
+          Kind::MissingField,
+          "plugin.outputs.info.extension"_str },
+        { R"toml(pmacro.outputs.info = {extension="json", version=1})toml"_str,
+          Kind::UnknownField,
+          "pmacro.outputs"_str },
         { R"toml(pmacro = {module="pmacro", link-stdlib=false})toml"_str,
           Kind::UnknownField,
           "pmacro.link-stdlib"_str },
@@ -3411,6 +3423,7 @@ sources = ["src/lib.cppm", "src/plugin.cpp"]
     ASSERT_TRUE(loaded->targets[usize {}].is_Plugin());
     EXPECT_EQ(loaded->targets[usize {}].as_Plugin().name.as_str(), "fixture-compiler-plugin"_str);
     EXPECT_FALSE(loaded->targets[usize {}].as_Plugin().attribute_only);
+    EXPECT_TRUE(loaded->targets[usize {}].as_Plugin().outputs.is_empty());
 
     constexpr ref<str> invalid[] = {
         R"toml([package]
@@ -3444,6 +3457,51 @@ module = "fixture.mixed_plugin_support"
         EXPECT_TRUE(
             lito::manifest::load_package_manifest(invalid_project->root.as_path()).is_err());
         ++index;
+    }
+}
+
+TEST_F(Manifest, PluginOutputsAreTypedAndOrdered) {
+    constexpr auto prefix = R"toml([package]
+name = "example_plugin"
+version = "0.1.0"
+[plugin]
+module = "example.plugin"
+[plugin.outputs]
+)toml"_str;
+
+    auto create = [&](ref<str> name, ref<str> entries) {
+        return manifest(name, rstd::format("{}{}", prefix, entries).as_str());
+    };
+    auto project = create("plugin-outputs"_str, R"toml(types = { extension = "json", version = 2 }
+components = { extension = "json", version = 1 }
+)toml"_str);
+    ASSERT_TRUE(project.is_ok());
+    auto loaded = lito::manifest::load_package_manifest(project->root.as_path());
+    ASSERT_TRUE(loaded.is_ok());
+    const auto& outputs = loaded->targets[usize {}].as_Plugin().outputs;
+    ASSERT_EQ(outputs.len(), usize(2));
+    EXPECT_EQ(outputs[usize {}].name.as_str(), "components"_str);
+    EXPECT_EQ(outputs[usize {}].extension.as_str(), "json"_str);
+    EXPECT_EQ(outputs[usize {}].version, u32(1));
+    EXPECT_EQ(outputs[usize(1)].name.as_str(), "types"_str);
+    EXPECT_EQ(outputs[usize(1)].version, u32(2));
+
+    constexpr ref<str> invalid[] = {
+        R"toml("../data" = { extension = "json", version = 1 })toml"_str,
+        R"toml("data=part" = { extension = "json", version = 1 })toml"_str,
+        R"toml(Data = { extension = "json", version = 1 })toml"_str,
+        R"toml(data = { extension = "../file", version = 1 })toml"_str,
+        R"toml(data = { extension = ".json", version = 1 })toml"_str,
+        R"toml(data = { extension = "json", version = 0 })toml"_str,
+        R"toml(data = { extension = "json", version = -1 })toml"_str,
+        R"toml(data = { extension = "json", version = 4294967296 })toml"_str,
+    };
+    auto index = usize {};
+    for (auto entry : invalid) {
+        SCOPED_TRACE(entry);
+        auto bad = create(rstd::format("invalid-output-{}", index++).as_str(), entry);
+        ASSERT_TRUE(bad.is_ok());
+        EXPECT_TRUE(lito::manifest::load_package_manifest(bad->root.as_path()).is_err());
     }
 }
 

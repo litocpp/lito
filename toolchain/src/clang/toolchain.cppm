@@ -236,6 +236,12 @@ public:
                                const ResolvedCompilerPluginUsage& usage) const
         -> ToolchainResult<empty>;
 
+    static auto attach_plugin_output(CompileInvocation&    invocation,
+                                     ref<str>              plugin,
+                                     ref<str>              name,
+                                     ref<str>              version,
+                                     ref<rstd::path::Path> path) -> ToolchainResult<empty>;
+
     static auto append_plugin_arguments(Vec<String>&                       arguments,
                                         const ResolvedCompilerPluginUsage& usage)
         -> ToolchainResult<empty>;

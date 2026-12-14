@@ -161,9 +161,11 @@ auto global_cache_digest(ref<Path> path, File* destination = nullptr)
 void record_compile_digest(CompileOutputDigests& outputs, ref<str> role, GlobalCacheDigest digest) {
     if (role == "object"_str) {
         outputs.object_digest = Some(rstd::move(digest.project_digest));
-    } else {
+    } else if (role == "bmi"_str) {
         outputs.bmi_digest = Some(rstd::move(digest.project_digest));
         outputs.bmi_sha256 = Some(rstd::move(digest.sha256));
+    } else {
+        outputs.plugin_digests.insert(String::make(role), rstd::move(digest.project_digest));
     }
 }
 
@@ -184,13 +186,24 @@ auto global_cache_record(ref<Path> entry, ref<str> key) -> Option<Json> {
     return Some(rstd::move(value).unwrap());
 }
 
+auto global_cache_plugin_role(ref<str> role) -> bool {
+    auto digest = role.strip_prefix("plugin-"_str);
+    return digest.is_some() && global_cache_hex(*digest, usize(64));
+}
+
 auto global_cache_outputs_valid(slice<GlobalCacheFile> outputs) -> bool {
-    if (outputs.is_empty() || outputs.len() > usize(2)) return false;
-    for (const auto& output : outputs) {
-        if (output.role != "object"_str && output.role != "bmi"_str) return false;
+    auto has_primary = false;
+    for (usize i {}; i < outputs.len(); ++i) {
+        const auto& output = outputs[i];
+        if (output.role == "object"_str || output.role == "bmi"_str)
+            has_primary = true;
+        else if (! global_cache_plugin_role(output.role))
+            return false;
+        for (usize j {}; j < i; ++j) {
+            if (output.role == outputs[j].role || output.path == outputs[j].path) return false;
+        }
     }
-    return outputs.len() != usize(2) || (outputs[usize()].role != outputs[usize(1)].role &&
-                                         outputs[usize()].path != outputs[usize(1)].path);
+    return has_primary;
 }
 
 auto global_cache_check_record(const Json&            record,
@@ -379,12 +392,21 @@ auto global_cache_collectable(ref<Json> record, const BuildCachePruneRequest& re
     return created.is_some() && *created <= now && now - *created >= *request.older_than_seconds;
 }
 
-auto global_cache_entry_size(ref<Path> entry) -> u64 {
+auto global_cache_entry_size(ref<Path> entry, const Json& record) -> u64 {
     auto total = u64();
-    for (auto role : { "entry.json"_str, "object"_str, "bmi"_str }) {
+    auto add   = [&](ref<str> role) {
         auto path     = global_cache_path(entry, role);
         auto metadata = rstd::fs::symlink_metadata(path.as_path());
         if (metadata.is_ok() && metadata->is_file()) total = total.saturating_add(metadata->size());
+    };
+    for (auto role : { "entry.json"_str, "object"_str, "bmi"_str }) add(role);
+    auto outputs = record.get("outputs"_str);
+    if (outputs.is_some()) {
+        auto entries = (**outputs).as_object();
+        if (entries.is_some()) {
+            for (auto role : (**entries).keys())
+                if (global_cache_plugin_role(role->as_str())) add(role->as_str());
+        }
     }
     return total;
 }
@@ -440,9 +462,9 @@ auto GlobalCompileCache::prune_entries(const BuildCachePruneRequest& request) co
                 global_cache_shard(*key) != *text)
                 continue;
             auto path   = entry.path();
-            auto bytes  = global_cache_entry_size(path.as_path());
-            total       = total.saturating_add(bytes);
             auto record = global_cache_record(path.as_path(), *key).unwrap_or(Json::Null());
+            auto bytes  = global_cache_entry_size(path.as_path(), record);
+            total       = total.saturating_add(bytes);
             auto view   = ref<Json>::from_raw_parts(&record);
             if (! global_cache_collectable(view, request, now)) continue;
             auto generation = json_text(view, "generation"_str).unwrap_or(""_str);
@@ -501,7 +523,7 @@ auto GlobalCompileCache::prune_entries(const BuildCachePruneRequest& request) co
                     ! global_cache_collectable(view, request, now)) {
                     continue;
                 }
-                bytes = global_cache_entry_size(entry.as_path());
+                bytes = global_cache_entry_size(entry.as_path(), record);
                 rstd_try(rstd::fs::rename(entry.as_path(), isolated.as_path())
                              .map_err(global_cache_operation("isolate evicted entry"_str,
                                                              entry.as_path())));

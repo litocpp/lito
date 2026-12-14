@@ -264,6 +264,7 @@ auto compiler_plugin_for_package(const Vec<BuiltCompilerPlugin>& products, ref<s
 auto attach_target_compiler_plugins(const cpp::PackageSpec&         package,
                                     const cpp::PackagePlan&         plan,
                                     const Vec<Vec<cpp::UnitId>>&    target_units,
+                                    const Vec<cpp::PreparedUnit>&   units,
                                     const Vec<cpp::ScanResult>&     scans,
                                     const Vec<BuiltCompilerPlugin>& products,
                                     const ClangToolchain&           toolchain,
@@ -316,6 +317,19 @@ auto attach_target_compiler_plugins(const cpp::PackageSpec&         package,
                                                     });
                 if (attached.is_err()) {
                     return Err(rstd::into<BuildError>(rstd::move(attached).unwrap_err()));
+                }
+                for (const auto& output : dependency.outputs) {
+                    auto path = PathBuf::from(rstd::format("{}.{}.{}.{}",
+                                                           units[unit].unit.object.as_path(),
+                                                           dependency.package.as_str(),
+                                                           output.name.as_str(),
+                                                           output.extension.as_str()));
+                    rstd_try(ClangToolchain::attach_plugin_output(
+                        *invocation,
+                        dependency.package.as_str(),
+                        output.name.as_str(),
+                        rstd::format("{}", output.version).as_str(),
+                        path.as_path()));
                 }
             }
         }

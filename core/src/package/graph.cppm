@@ -12,6 +12,7 @@ import :dependency.source;
 import :dependency.usage;
 import :manifest.build_script;
 import :manifest.package;
+import :manifest.target;
 import :package.identity;
 import :source.tree;
 
@@ -104,10 +105,11 @@ struct ResolvedPmacroDependency {
 };
 
 struct ResolvedPluginDependency {
-    String      name;
-    Vec<String> features;
-    bool        default_features { true };
-    bool        attribute_only {};
+    String                                    name;
+    Vec<String>                               features;
+    bool                                      default_features { true };
+    bool                                      attribute_only {};
+    Vec<lito::manifest::PluginOutputManifest> outputs;
 };
 
 struct ResolvedScriptPackageView {

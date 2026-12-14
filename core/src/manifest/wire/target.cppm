@@ -35,6 +35,13 @@ struct TargetSource {
     Vec<TargetSourceCondition> when;
 };
 
+struct PluginOutput {
+    String extension;
+    u32    version;
+};
+
+using PluginOutputs = rstd::collections::BTreeMap<String, PluginOutput>;
+
 struct TargetFields : TargetSource {
     Option<String>                name;
     Option<String>                kind;
@@ -44,6 +51,7 @@ struct TargetFields : TargetSource {
     bool                          link_stdlib { true };
     bool                          host_tool {};
     bool                          attribute_only {};
+    Option<PluginOutputs>         outputs;
     Option<Vec<RuntimeResource>>  resources;
     Option<Vec<TargetAttachment>> attach;
     Option<Predicate>             target;
@@ -65,6 +73,22 @@ using BenchmarkTarget = Target<TargetKind::Benchmark>;
 
 export namespace rstd
 {
+
+template<>
+struct Impl<serde::Deserialize, lito::manifest::wire::PluginOutput> {
+    template<typename Deserializer>
+    static auto deserialize(Deserializer& deserializer)
+        -> Result<lito::manifest::wire::PluginOutput, typename Deserializer::error_type> {
+        auto extension = serde::RequiredField<String>("extension"_str);
+        auto version   = serde::RequiredField<u32>("version"_str);
+        rstd_try(serde::deserialize_record(
+            deserializer, serde::UnknownFieldPolicy::Reject, extension, version));
+        return Ok(lito::manifest::wire::PluginOutput {
+            .extension = rstd_try(extension.take(deserializer)),
+            .version   = rstd_try(version.take(deserializer)),
+        });
+    }
+};
 
 template<lito::manifest::wire::TargetKind Kind>
 struct Impl<serde::Deserialize, lito::manifest::wire::Target<Kind>> {
@@ -95,8 +119,10 @@ struct Impl<serde::Deserialize, lito::manifest::wire::Target<Kind>> {
             rstd_try(read());
         } else if constexpr (Kind == TargetKind::Plugin) {
             auto attribute_only = serde::DefaultedField<bool>("attribute-only"_str, false);
-            rstd_try(read(attribute_only));
+            auto outputs = serde::OptionalField<lito::manifest::wire::PluginOutputs>("outputs"_str);
+            rstd_try(read(attribute_only, outputs));
             result.attribute_only = attribute_only.take();
+            result.outputs        = outputs.take();
         } else if constexpr (Kind == TargetKind::Library) {
             auto name           = serde::OptionalField<String>("name"_str);
             auto kind           = serde::OptionalField<String>("kind"_str);

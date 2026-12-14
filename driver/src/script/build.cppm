@@ -413,6 +413,19 @@ auto execute_build_script_invocation(cpp::PackageMetadata&                    me
                         return host_tool_binding(
                             actions, rstd::move(target), rstd::move(package), rstd::move(name));
                     });
+    module.function("plugin_outputs"_Str,
+                    [&actions](luato::OpaqueHandle target,
+                               String              dependency,
+                               String              plugin,
+                               String              name) -> luato::Result<luato::OpaqueHandle> {
+                        auto result = actions.plugin_outputs(BuildScriptHandle { target.identity },
+                                                             dependency.as_str(),
+                                                             plugin.as_str(),
+                                                             name.as_str());
+                        if (result.is_err())
+                            return Err(binding_error(rstd::move(result).unwrap_err()));
+                        return Ok(luato::OpaqueHandle { result->identity });
+                    });
     module.function("external_dependency_info"_Str, [&actions](luato::OpaqueHandle dependency) {
         return external_dependency_info_binding(actions, rstd::move(dependency));
     });

@@ -25,6 +25,8 @@ struct CompileStagingCleanup {
         (void)rstd::fs::remove_file(invocation.staged_object.as_path());
         if (invocation.staged_bmi.is_some())
             (void)rstd::fs::remove_file(invocation.staged_bmi->as_path());
+        for (const auto& output : invocation.plugin_outputs)
+            (void)rstd::fs::remove_file(output.staged_path.as_path());
     }
 };
 
@@ -135,6 +137,12 @@ public:
             cleared = clear_staged_output(invocation.staged_bmi->as_path());
             if (cleared.is_err()) return Err(rstd::move(cleared).unwrap_err());
         }
+        for (const auto& output : invocation.plugin_outputs) {
+            auto parent = create_parent(output.staged_path.as_path());
+            if (parent.is_err()) return Err(rstd::move(parent).unwrap_err());
+            cleared = clear_staged_output(output.staged_path.as_path());
+            if (cleared.is_err()) return Err(rstd::move(cleared).unwrap_err());
+        }
         auto response_file = write_response_file(invocation);
         if (response_file.is_err()) return Err(rstd::move(response_file).unwrap_err());
         auto response  = rstd::move(response_file).unwrap();
@@ -162,6 +170,20 @@ public:
                 }
                 verified = verify_staged_output(invocation.staged_bmi->as_path());
                 if (verified.is_err()) return Err(rstd::move(verified).unwrap_err());
+            }
+            for (const auto& plugin : invocation.plugin_outputs) {
+                auto metadata = rstd::fs::symlink_metadata(plugin.staged_path.as_path());
+                if (metadata.is_err() || ! metadata->is_file() || metadata->is_symlink())
+                    return Err(ToolchainError::Message(rstd::format(
+                        "compiler plugin '{}' did not produce a regular output '{}' at '{}'",
+                        plugin.plugin.as_str(),
+                        plugin.name.as_str(),
+                        plugin.staged_path.as_path())));
+            }
+            for (const auto& plugin : invocation.plugin_outputs) {
+                auto published =
+                    publish_output(plugin.staged_path.as_path(), plugin.final_path.as_path());
+                if (published.is_err()) return Err(rstd::move(published).unwrap_err());
             }
             if (invocation.staged_bmi.is_some() && invocation.final_bmi.is_some()) {
                 auto published = publish_output(invocation.staged_bmi->as_path(),

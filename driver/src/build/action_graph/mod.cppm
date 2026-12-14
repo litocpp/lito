@@ -23,6 +23,7 @@ enum class BuildArtifactKind
     Generated,
     Object,
     Bmi,
+    PluginOutput,
     Archive,
     SharedLibrary,
     ImportLibrary,
@@ -60,6 +61,15 @@ struct BuildActionId {
     usize value {};
 
     friend auto operator==(BuildActionId, BuildActionId) noexcept -> bool = default;
+};
+
+struct CompiledPluginOutput {
+    BuildArtifactId artifact;
+    usize           target;
+    String          plugin;
+    String          name;
+    String          version;
+    PathBuf         source;
 };
 
 struct BuildArtifactSpec {
@@ -135,6 +145,7 @@ auto artifact_kind_name(BuildArtifactKind kind) noexcept -> ref<str> {
     case BuildArtifactKind::Generated: return "generated"_str;
     case BuildArtifactKind::Object: return "object"_str;
     case BuildArtifactKind::Bmi: return "bmi"_str;
+    case BuildArtifactKind::PluginOutput: return "plugin-output"_str;
     case BuildArtifactKind::Archive: return "archive"_str;
     case BuildArtifactKind::SharedLibrary: return "shared-library"_str;
     case BuildArtifactKind::ImportLibrary: return "import-library"_str;

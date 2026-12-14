@@ -69,6 +69,16 @@ struct RuntimeResourceManifest {
     PathBuf             path;
 };
 
+struct PluginOutputManifest : DefaultInClass<PluginOutputManifest, Clone> {
+    String name;
+    String extension;
+    u32    version;
+
+    auto clone() const -> PluginOutputManifest {
+        return { .name = name.clone(), .extension = extension.clone(), .version = version };
+    }
+};
+
 class LibraryOutput {
     RSTD_ENUM(LibraryOutput, (Static, (String artifact;)), (Shared, (String artifact;)))
 };
@@ -78,7 +88,9 @@ class PackageTargetManifest {
               (Library,
                (String name; LibraryOutput output; TargetSourceManifest source;
                 Vec<String>                                             linker_options;)),
-              (Plugin, (String name; TargetSourceManifest source; bool attribute_only;)),
+              (Plugin,
+               (String name; TargetSourceManifest source; bool attribute_only;
+                Vec<PluginOutputManifest>                      outputs;)),
               (ProcMacro, (String name; TargetSourceManifest source;)),
               (Binary,
                (String name; TargetSourceManifest source; bool link_stdlib; bool host_tool;

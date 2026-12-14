@@ -177,17 +177,22 @@ auto receipt_output_paths(const Json& document) -> Vec<PathBuf> {
     auto result  = Vec<PathBuf>::make();
     auto outputs = document.get("outputs"_str);
     if (outputs.is_none()) return result;
-    const auto append = [&](ref<str> key) {
-        auto output = (**outputs).get(key);
-        if (output.is_none()) return;
-        auto path = (**output).get("path"_str);
+    const auto append = [&](const Json& output) {
+        auto path = output.get("path"_str);
         if (path.is_none()) return;
         auto text = (**path).as_str();
         if (text.is_some()) result.push(PathBuf::from(*text));
     };
-    append("bmi"_str);
-    append("object"_str);
-    append("archive"_str);
+    for (auto key : { "bmi"_str, "object"_str, "archive"_str }) {
+        auto output = (**outputs).get(key);
+        if (output.is_some()) append(**output);
+    }
+    auto plugins = (**outputs).get("plugins"_str);
+    if (plugins.is_some()) {
+        auto list = (**plugins).as_array();
+        if (list.is_some())
+            for (const auto& output : **list) append(output);
+    }
     return result;
 }
 

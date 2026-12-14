@@ -1187,6 +1187,85 @@ TEST(ClangToolchain, AttachesResolvedCompilerPluginUsageToCompileIdentity) {
     EXPECT_NE(invocation.identity().as_str(), original_identity.as_str());
 }
 
+TEST(ClangToolchain, TracksPluginOutputsWithoutWritingDuringAnalysis) {
+    auto planned = CompileInvocation {
+        .arguments     = strings("clang++"_str, "-c"_str, "source.cpp"_str),
+        .staged_object = PathBuf::from("object.o.building"_str),
+        .final_object  = Some(PathBuf::from("object.o"_str)),
+    };
+    auto initial  = planned.identity();
+    auto metadata = PathBuf::from("widget.vui"_str);
+    auto attach   = [&](ref<str> plugin, ref<str> role, const PathBuf& path) {
+        return ClangToolchain::attach_plugin_output(planned, plugin, role, "1"_str, path.as_path());
+    };
+    ASSERT_TRUE(attach("custom-ui"_str, "components"_str, metadata).is_ok());
+    EXPECT_NE(initial.as_str(), planned.identity().as_str());
+    EXPECT_TRUE(attach("custom-ui"_str, "components"_str, PathBuf::from("other"_str)).is_err());
+    EXPECT_TRUE(attach("other"_str, "components"_str, metadata).is_err());
+    EXPECT_TRUE(attach("other"_str, "components"_str, *planned.final_object).is_err());
+    auto next = planned.clone();
+    ASSERT_EQ(next.plugin_outputs.len(), usize(1));
+    EXPECT_EQ(next.identity().as_str(), planned.identity().as_str());
+    next.plugin_outputs[usize {}].version = "2"_Str;
+    EXPECT_NE(next.shared_cache_identity().as_str(), planned.shared_cache_identity().as_str());
+    auto analysis = ClangToolchain::prepare_frontend_plugin(
+        planned, PathBuf::from("source.cpp"_str).as_path(), "check"_str);
+    EXPECT_FALSE(has_argument(analysis.arguments, "-plugin-arg-custom-ui"_str));
+}
+
+TEST(ClangToolchain, PublishesOnlyCompletePluginOutputs) {
+    if (! rstd::fs::exists(PathBuf::from("/bin/sh"_str).as_path()).unwrap_or(false)) {
+        GTEST_SKIP() << "Requires /bin/sh";
+    }
+    auto directory = rstd::fs::TempDir::make("lito-plugin-outputs"_str);
+    ASSERT_TRUE(directory.is_ok());
+    auto root     = PathBuf::from(directory->path());
+    auto staged   = root.join(PathBuf::from("widget.o.building"_str).as_path());
+    auto object   = root.join(PathBuf::from("widget.o"_str).as_path());
+    auto metadata = root.join(PathBuf::from("plugin dir/widget.vui"_str).as_path());
+    auto missing  = root.join(PathBuf::from("widget.other"_str).as_path());
+    auto environment =
+        lito::system::ResolvedProcessEnvironment::resolve(lito::system::ProcessEnvironmentSpec {});
+    ASSERT_TRUE(environment.is_ok());
+    auto executor = ClangCompileExecutor(*environment);
+    auto script   = R"sh(
+printf object > "$2"
+for arg do
+  case "$arg" in
+    -plugin-arg-custom-ui) plugin=enabled ;;
+    output=components=*) test "$plugin" = enabled || exit 3
+      printf metadata > "${arg#output=components=}" ;;
+  esac
+done
+)sh"_str;
+    auto planned  = CompileInvocation {
+        .arguments         = strings("/bin/sh"_str,
+                                     "-c"_str,
+                                     script,
+                                     "compiler"_str,
+                                     "-o"_str,
+                                     staged.as_path().to_str().unwrap()),
+        .working_directory = root.clone(),
+        .staged_object     = staged.clone(),
+        .final_object      = Some(object.clone()),
+    };
+    ASSERT_TRUE(ClangToolchain::attach_plugin_output(
+                    planned, "custom-ui"_str, "components"_str, "1"_str, metadata.as_path())
+                    .is_ok());
+    auto partial = planned.clone();
+    ASSERT_TRUE(ClangToolchain::attach_plugin_output(
+                    partial, "custom-ui"_str, "other"_str, "1"_str, missing.as_path())
+                    .is_ok());
+    EXPECT_TRUE(executor.execute(partial).is_err());
+    EXPECT_FALSE(rstd::fs::exists(object.as_path()).unwrap());
+    EXPECT_FALSE(rstd::fs::exists(metadata.as_path()).unwrap());
+    auto result = executor.execute(planned);
+    ASSERT_TRUE(result.is_ok());
+    EXPECT_EQ(result->exit_code, i32 {});
+    EXPECT_EQ(rstd::fs::read_to_string(object.as_path()).unwrap().as_str(), "object"_str);
+    EXPECT_EQ(rstd::fs::read_to_string(metadata.as_path()).unwrap().as_str(), "metadata"_str);
+}
+
 TEST(ClangToolchain, ResolvesAndAttachesCompilerPluginSdkFromCompilerPrefix) {
     auto environment =
         lito::system::ResolvedProcessEnvironment::resolve(lito::system::ProcessEnvironmentSpec {});

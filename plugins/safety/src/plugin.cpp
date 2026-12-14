@@ -338,6 +338,11 @@ public:
                 options_.mode = Mode::DeferFlow;
                 return true;
             }
+            constexpr auto prefix = std::string_view("output=effects=");
+            if (argument.starts_with(prefix) && argument.size() > prefix.size()) {
+                options_ = { Mode::Extract, {}, argument.substr(prefix.size()) };
+                return true;
+            }
             if (argument.starts_with("extract=") && argument.size() > 8) {
                 options_ = { Mode::Extract, {}, argument.substr(8) };
                 return true;

@@ -1358,6 +1358,9 @@ version = "0.1.0"
 attribute-only = true
 module = "fixture.compiler_plugin"
 sources = ["lib.cppm"]
+
+[plugin.outputs]
+components = { extension = "vui", version = 3 }
 )toml"_str },
         { "plugin/lib.cppm"_str, "export module fixture.compiler_plugin;\n"_str },
     };
@@ -1379,6 +1382,11 @@ sources = ["lib.cppm"]
     ASSERT_EQ(consumer->dependencies.len(), usize(1));
     EXPECT_TRUE(consumer->dependencies[usize {}].is_Plugin());
     EXPECT_TRUE(consumer->dependencies[usize {}].as_Plugin().value.attribute_only);
+    const auto& outputs = consumer->dependencies[usize {}].as_Plugin().value.outputs;
+    ASSERT_EQ(outputs.len(), usize(1));
+    EXPECT_EQ(outputs[usize {}].name.as_str(), "components"_str);
+    EXPECT_EQ(outputs[usize {}].extension.as_str(), "vui"_str);
+    EXPECT_EQ(outputs[usize {}].version, u32(3));
     ASSERT_EQ(selected->plugin_package_names.len(), usize(1));
     EXPECT_EQ(selected->plugin_package_names[usize {}].as_str(), "fixture_compiler_plugin"_str);
     ASSERT_EQ(selected->host_package_names.len(), usize(1));

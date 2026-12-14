@@ -25,6 +25,31 @@ struct CompileSharedCacheArgument : DefaultInClass<CompileSharedCacheArgument, C
     }
 };
 
+struct CompilePluginOutput : DefaultInClass<CompilePluginOutput, Clone> {
+    String  plugin;
+    String  name;
+    String  version;
+    String  role;
+    PathBuf staged_path;
+    PathBuf final_path;
+
+    auto clone() const -> CompilePluginOutput {
+        return {
+            .plugin      = plugin.clone(),
+            .name        = name.clone(),
+            .version     = version.clone(),
+            .role        = role.clone(),
+            .staged_path = staged_path.clone(),
+            .final_path  = final_path.clone(),
+        };
+    }
+
+    auto retained_bytes() const noexcept -> usize {
+        return plugin.capacity() + name.capacity() + version.capacity() + role.capacity() +
+               staged_path.capacity() + final_path.capacity();
+    }
+};
+
 struct CompileInvocation {
     Vec<String>                     arguments;
     Vec<String>                     identity_inputs;
@@ -34,6 +59,7 @@ struct CompileInvocation {
     Option<PathBuf>                 final_object;
     Option<PathBuf>                 staged_bmi;
     Option<PathBuf>                 final_bmi;
+    Vec<CompilePluginOutput>        plugin_outputs;
     Vec<PathBuf>                    shared_cache_inputs;
     Vec<CompileSharedCacheArgument> relocatable_cache_arguments;
     bool                            supports_project_cache {};
@@ -49,6 +75,7 @@ struct CompileInvocation {
             .final_object        = final_object.is_some() ? Some(final_object->clone()) : None(),
             .staged_bmi          = staged_bmi.is_some() ? Some(staged_bmi->clone()) : None(),
             .final_bmi           = final_bmi.is_some() ? Some(final_bmi->clone()) : None(),
+            .plugin_outputs      = as<Clone>(plugin_outputs).clone(),
             .shared_cache_inputs = as<Clone>(shared_cache_inputs).clone(),
             .relocatable_cache_arguments = as<Clone>(relocatable_cache_arguments).clone(),
             .supports_project_cache      = supports_project_cache,
@@ -85,6 +112,13 @@ private:
             result.push_str(
                 rstd::format("identity:{}:{}\n", input.size(), input.as_str()).as_str());
         }
+        for (const auto& output : plugin_outputs) {
+            result.push_str(rstd::format("output:{}:{}:{}\n",
+                                         output.role.as_str(),
+                                         output.version.len(),
+                                         output.version.as_str())
+                                .as_str());
+        }
         return result;
     }
 
@@ -110,6 +144,8 @@ public:
         if (final_object.is_some()) result += final_object->capacity();
         if (staged_bmi.is_some()) result += staged_bmi->capacity();
         if (final_bmi.is_some()) result += final_bmi->capacity();
+        result += plugin_outputs.capacity() * usize(sizeof(CompilePluginOutput));
+        for (const auto& output : plugin_outputs) result += output.retained_bytes();
         for (const auto& path : shared_cache_inputs) result += path.capacity();
         result +=
             relocatable_cache_arguments.capacity() * usize(sizeof(CompileSharedCacheArgument));

@@ -48,6 +48,7 @@ struct CompileCacheReceipt {
     String                           environment;
     Option<CacheBmiOutputReceipt>    bmi;
     Option<CacheObjectOutputReceipt> object;
+    Vec<CompilePluginOutput>         plugin_outputs;
     String                           scan_receipt;
     String                           source;
     String                           source_path;
@@ -69,6 +70,8 @@ struct CompileCacheReceipt {
                       bmi->representation.capacity() + bmi->source_embedding.capacity();
         }
         if (object.is_some()) result += object->path.capacity() + object->recipe.capacity();
+        result += plugin_outputs.capacity() * usize(sizeof(CompilePluginOutput));
+        for (const auto& output : plugin_outputs) result += output.retained_bytes();
         return result;
     }
 };
@@ -107,6 +110,19 @@ auto complete_receipt_json(const CompileCacheReceipt& receipt) -> Json {
         object_json = Json::Object(rstd::move(value));
     }
     outputs.insert("object"_Str, rstd::move(object_json));
+    if (! receipt.plugin_outputs.is_empty()) {
+        auto plugins = JsonArray::with_capacity(receipt.plugin_outputs.len());
+        for (const auto& output : receipt.plugin_outputs) {
+            auto value = JsonMap::make();
+            value.insert("plugin"_Str, cache_string(output.plugin.as_str()));
+            value.insert("name"_Str, cache_string(output.name.as_str()));
+            value.insert("version"_Str, cache_string(output.version.as_str()));
+            value.insert("role"_Str, cache_string(output.role.as_str()));
+            value.insert("path"_Str, cache_string(output.final_path.as_path().to_str().unwrap()));
+            plugins.push(Json::Object(rstd::move(value)));
+        }
+        outputs.insert("plugins"_Str, Json::Array(rstd::move(plugins)));
+    }
 
     auto complete = JsonMap::make();
     complete.insert("artifact"_Str, cache_string(receipt.artifact.as_str()));
@@ -308,6 +324,17 @@ class CompileCacheSession {
                 return Ok(CurrentCompileRecord {});
             }
         }
+        for (const auto& output : receipt.plugin_outputs) {
+            auto stored = json_text(*stored_digests, output.role.as_str());
+            if (stored.is_none()) return Ok(CurrentCompileRecord {});
+            auto path     = output.final_path.as_path();
+            auto metadata = rstd::fs::symlink_metadata(path);
+            if (metadata.is_err() || ! metadata->is_file() || metadata->is_symlink())
+                return Ok(CurrentCompileRecord {});
+            auto actual = output_content_digest(path);
+            if (actual.is_err()) return Err(rstd::move(actual).unwrap_err());
+            if (actual->as_str() != *stored) return Ok(CurrentCompileRecord {});
+        }
         return Ok(CurrentCompileRecord {
             .current = true,
             .object  = rstd::move(object_identity),
@@ -433,6 +460,7 @@ public:
             .environment    = environment_.clone(),
             .bmi            = rstd::move(bmi_receipt),
             .object         = rstd::move(object_receipt),
+            .plugin_outputs = as<Clone>(invocation.plugin_outputs).clone(),
             .scan_receipt   = String::make(scan_receipt),
             .source         = rstd::move(relative).unwrap(),
             .source_path    = rstd::move(source).unwrap(),
@@ -450,6 +478,8 @@ public:
             const auto* bmi_artifact   = cpp::unit_bmi(unit.unit);
             if (bmi_artifact != nullptr)
                 current_output = current_output || path.as_path() == bmi_artifact->path.as_path();
+            for (const auto& output : invocation.plugin_outputs)
+                current_output = current_output || path.as_path() == output.final_path.as_path();
             if (! current_output) stale_outputs.push(rstd::move(path));
         }
 
@@ -566,6 +596,20 @@ public:
                 digest(bmi_artifact->path.as_path(), &CompileOutputDigests::bmi_digest);
             if (bmi_digest.is_err()) return Err(rstd::move(bmi_digest).unwrap_err());
             digests.insert("bmi"_Str, cache_string(bmi_digest->as_str()));
+        }
+        for (const auto& output : decision.receipt_.plugin_outputs) {
+            if (verified != nullptr) {
+                auto previous = verified->plugin_digests.get(output.role.as_str());
+                if (previous.is_none())
+                    return Err(CacheError::Record(
+                        rstd::format("shared cache did not verify plugin output '{}'",
+                                     output.final_path.as_path())));
+                digests.insert(output.role.clone(), cache_string((**previous).as_str()));
+            } else {
+                auto content = output_content_digest(output.final_path.as_path());
+                if (content.is_err()) return Err(rstd::move(content).unwrap_err());
+                digests.insert(output.role.clone(), cache_string(content->as_str()));
+            }
         }
         auto complete        = complete_receipt_json(decision.receipt_);
         auto complete_object = complete.as_object_mut();

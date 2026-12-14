@@ -120,6 +120,10 @@ public:
     auto host_tool(BuildScriptHandle target_handle, ref<str> package, ref<str> name)
         -> BuildScriptResult<BuildScriptHandle>;
 
+    auto
+    plugin_outputs(BuildScriptHandle consumer, ref<str> dependency, ref<str> plugin, ref<str> name)
+        -> BuildScriptResult<BuildScriptHandle>;
+
     auto external_dependency_info(BuildScriptHandle dependency_handle) const
         -> BuildScriptResult<ScriptDependencyInfo>;
 
@@ -151,12 +155,17 @@ public:
 
     auto finalize_module_identity() -> BuildScriptResult<empty>;
 
-    auto host_tool_targets() const -> Vec<lito::package::PackageTargetId>;
+    auto prerequisite_targets() const -> Vec<lito::package::PackageTargetId>;
 
     auto validate_action_schedule(slice<cpp::TargetId> host_targets) const
         -> BuildScriptResult<empty>;
 
-    auto bind_host_tools(const ResolvedPackageHostTools& tools) -> BuildScriptResult<empty>;
+    auto validate_plugin_outputs(slice<CompiledPluginOutput> outputs) const
+        -> BuildScriptResult<empty>;
+
+    auto bind_prerequisites(const ResolvedPackageHostTools& tools,
+                            const BuildActionGraph&         graph,
+                            slice<CompiledPluginOutput> plugin_outputs) -> BuildScriptResult<empty>;
 
     void synchronize_generated_identities(cpp::PackageSpec& package,
                                           cpp::PackagePlan& plan) const noexcept;
@@ -174,7 +183,7 @@ public:
                  usize                            jobs) -> BuildScriptResult<empty>;
 
 private:
-    auto requires_package_host_tool(usize action) const noexcept -> bool;
+    auto depends_on_compilation(usize action) const noexcept -> bool;
 
     auto action_availability(usize index) const noexcept -> cpp::GeneratedSourceAvailability;
 

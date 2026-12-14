@@ -101,6 +101,10 @@ auto ToolActionSession::publish_actions(BuildActionGraph&                graph,
             inputs.emplace_back(*artifact);
         }
         for (const auto& input : action.inputs) {
+            if (input.artifact.is_some()) {
+                inputs.emplace_back(*input.artifact);
+                continue;
+            }
             if (input.producer.is_some()) {
                 if (*input.producer >= outputs.len()) {
                     return Err(
@@ -608,6 +612,25 @@ auto ToolActionSession::execute_action(const RegisteredAction& action) const
                                                 executed->exit_code,
                                                 rstd::move(executed->standard_output),
                                                 rstd::move(executed->standard_error))));
+        }
+    } else if (action.kind == RegisteredActionKind::PluginOutputs) {
+        auto output  = staging.join(action.outputs[usize {}].as_path());
+        auto created = rstd::fs::create_dir_all(output.as_path());
+        if (created.is_err())
+            return Err(BuildScriptError::Io("stage plugin output directory"_Str,
+                                            output.clone(),
+                                            rstd::move(created).unwrap_err()));
+        for (const auto& input : action.inputs) {
+            auto file =
+                output.join(PathBuf::from(rstd::format("{}.{}",
+                                                       input.digest.as_str(),
+                                                       action.plugin_outputs->extension.as_str()))
+                                .as_path());
+            auto copied = rstd::fs::copy(input.path.as_path(), file.as_path());
+            if (copied.is_err())
+                return Err(BuildScriptError::Io("stage plugin output"_Str,
+                                                input.path.clone(),
+                                                rstd::move(copied).unwrap_err()));
         }
     } else if (action.kind == RegisteredActionKind::Write) {
         rstd_try(write_action_staging(action, staging.as_path()));

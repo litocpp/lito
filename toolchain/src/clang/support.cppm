@@ -89,6 +89,15 @@ auto with_private_compile_staging(const CompileInvocation& invocation) -> Compil
             runtime.staged_bmi = Some(PathBuf::from(private_path.as_str()));
         }
     }
+    for (auto& output : runtime.plugin_outputs) {
+        auto path =
+            rstd::format("{}{}", output.staged_path.as_path(), process_compile_staging_suffix());
+        output.staged_path = PathBuf::from(path.as_str());
+        runtime.arguments.push("-Xclang"_Str);
+        runtime.arguments.push(rstd::format("-plugin-arg-{}", output.plugin.as_str()));
+        runtime.arguments.push("-Xclang"_Str);
+        runtime.arguments.push(rstd::format("output={}={}", output.name.as_str(), path.as_str()));
+    }
     return runtime;
 }
 

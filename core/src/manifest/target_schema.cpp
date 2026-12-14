@@ -584,6 +584,49 @@ auto parse_library_target(Option<wire::LibraryTarget> value,
         rstd::move(name), rstd::move(output), rstd::move(source), rstd::move(linker_options))));
 }
 
+auto valid_plugin_output_part(ref<str> value, bool allow_leading_digit) -> bool {
+    if (value.is_empty()) return false;
+    for (usize index {}; index < value.size(); ++index) {
+        auto byte = value[index];
+        if (byte >= u8('a') && byte <= u8('z')) continue;
+        if ((allow_leading_digit || index != usize {}) && byte >= u8('0') && byte <= u8('9'))
+            continue;
+        if (index != usize {} && (byte == u8('_') || byte == u8('-'))) continue;
+        return false;
+    }
+    return true;
+}
+
+auto parse_plugin_outputs(Option<wire::PluginOutputs> value)
+    -> ManifestSchemaResult<Vec<PluginOutputManifest>> {
+    if (value.is_none()) return Ok(Vec<PluginOutputManifest>::make());
+    auto outputs = rstd::move(value).unwrap();
+    auto result  = Vec<PluginOutputManifest>::with_capacity(outputs.len());
+    auto path    = DataPath().with_field("plugin"_str).with_field("outputs"_str);
+    for (auto name : outputs.keys()) {
+        auto item = path.with_map_key(name->as_str());
+        if (! valid_plugin_output_part(name->as_str(), false)) {
+            return Err(ManifestSchemaError::Data(rstd::serde::Error::invalid_value(
+                rstd::move(item), "output name must match [a-z][a-z0-9_-]*"_str)));
+        }
+        auto specification = outputs.get_mut(name->as_str()).unwrap_unchecked();
+        if (! valid_plugin_output_part(specification->extension.as_str(), true)) {
+            return Err(ManifestSchemaError::Data(rstd::serde::Error::invalid_value(
+                item.with_field("extension"_str), "extension must match [a-z0-9][a-z0-9_-]*"_str)));
+        }
+        if (specification->version == u32 {}) {
+            return Err(ManifestSchemaError::Data(rstd::serde::Error::invalid_value(
+                item.with_field("version"_str), "must be a positive integer"_str)));
+        }
+        result.push(PluginOutputManifest {
+            .name      = name->clone(),
+            .extension = rstd::move(specification->extension),
+            .version   = specification->version,
+        });
+    }
+    return Ok(rstd::move(result));
+}
+
 auto parse_plugin_target(Option<wire::PluginTarget> value,
                          ref<str>                   package_name,
                          PackageLanguage            language)
@@ -599,13 +642,14 @@ auto parse_plugin_target(Option<wire::PluginTarget> value,
             "manifest.plugin.attribute-only requires the package name to be a non-reserved "
             "attribute scope; the scope must match the package name exactly"_Str));
     }
-    auto source = rstd_try(parse_target_source(rstd::move(wire),
-                                               "manifest.plugin"_str,
-                                               DataPath().with_field("plugin"_str),
-                                               true,
-                                               language));
+    auto outputs = rstd_try(parse_plugin_outputs(rstd::move(wire.outputs)));
+    auto source  = rstd_try(parse_target_source(rstd::move(wire),
+                                                "manifest.plugin"_str,
+                                                DataPath().with_field("plugin"_str),
+                                                true,
+                                                language));
     return Ok(Some(PackageTargetManifest::Plugin(
-        String::make(package_name), rstd::move(source), attribute_only)));
+        String::make(package_name), rstd::move(source), attribute_only, rstd::move(outputs))));
 }
 
 auto parse_pmacro_target(Option<wire::ModuleTarget> value,

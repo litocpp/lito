@@ -549,6 +549,28 @@ auto build_link_target(const BuildRequest&                 request,
     });
 }
 
+template<typename Predicate>
+auto link_target_closure(const cpp::PackagePlan& plan,
+                         slice<cpp::TargetId>    candidates,
+                         Predicate               include) -> Vec<u8> {
+    auto selected = Vec<u8>::with_capacity(plan.link_inputs.len());
+    for (auto target = cpp::TargetId {}; target < plan.link_inputs.len(); ++target)
+        selected.push(u8 {});
+    auto pending = Vec<cpp::TargetId>::make();
+    for (auto target : candidates) {
+        if (include(target)) pending.emplace_back(target);
+    }
+    while (! pending.is_empty()) {
+        const auto target = rstd::move(pending.pop()).unwrap_unchecked();
+        if (selected[target] != u8 {}) continue;
+        selected[target] = u8(1);
+        for (const auto& input : plan.link_inputs[target]) {
+            if (input.is_Target()) pending.emplace_back(input.as_Target().target);
+        }
+    }
+    return selected;
+}
+
 template<typename TargetExecutor>
 auto execute_native_action_graph(NativeActionGraph&                   actions,
                                  const cpp::PackageSpec&              package,
@@ -561,7 +583,6 @@ auto execute_native_action_graph(NativeActionGraph&                   actions,
                                  ResolvedCompileExecution             policy,
                                  CompileProgressTracker&              progress,
                                  const Vec<u8>&                       completed_targets,
-                                 const Vec<cpp::TargetId>&            stop_targets,
                                  TargetExecutor&                      execute_target,
                                  BuildStageTimingReport&              stage_timing)
     -> BuildResult<CompileActionSessionResult> {
@@ -605,37 +626,9 @@ auto execute_native_action_graph(NativeActionGraph&                   actions,
                                                        progress,
                                                        stage_timing);
     if (session_result.is_err()) return Err(rstd::move(session_result).unwrap_err());
-    auto       session                = rstd::move(session_result).unwrap();
-    auto       execute_scope          = stage_timing.scope(BuildStage::CompileExecute);
-    const auto stop_targets_succeeded = [&]() noexcept -> bool {
-        if (stop_targets.is_empty()) return false;
-        for (auto target : stop_targets) {
-            if (target >= actions.target_actions.len() ||
-                actions.target_actions[target].is_none()) {
-                continue;
-            }
-            if ((**actions.graph.action(*actions.target_actions[target])).state !=
-                BuildActionState::Succeeded) {
-                return false;
-            }
-        }
-        return true;
-    };
+    auto session       = rstd::move(session_result).unwrap();
+    auto execute_scope = stage_timing.scope(BuildStage::CompileExecute);
     while (true) {
-        if (stop_targets_succeeded()) {
-            if (session.has_in_flight()) {
-                auto completed = session.recv();
-                if (completed.is_err()) return Err(rstd::move(completed).unwrap_err());
-                auto action = actions.compile_actions[completed->unit];
-                if (completed->error.is_some()) {
-                    rstd_try(actions.graph.mark_failed(action));
-                    return Err(rstd::move(completed->error).unwrap());
-                }
-                rstd_try(actions.graph.mark_succeeded(action));
-                continue;
-            }
-            break;
-        }
         auto ready         = actions.graph.ready_actions();
         auto target_action = Option<BuildActionId> {};
         for (auto action : ready) {
@@ -688,16 +681,11 @@ auto execute_native_action_graph(NativeActionGraph&                   actions,
         return Err(BuildError::Message(
             "native action graph has a ready action without an execution adapter"_Str));
     }
-    if (stop_targets.is_empty()) {
-        for (const auto& action : *actions.graph.actions()) {
-            if (action.state != BuildActionState::Succeeded) {
-                return Err(BuildError::Message(
-                    rstd::format("native action '{}' did not complete", action.identity.as_str())));
-            }
+    for (const auto& action : *actions.graph.actions()) {
+        if (action.state != BuildActionState::Succeeded) {
+            return Err(BuildError::Message(
+                rstd::format("native action '{}' did not complete", action.identity.as_str())));
         }
-    } else if (! stop_targets_succeeded()) {
-        return Err(BuildError::Message(
-            "native action graph stopped before its requested targets completed"_Str));
     }
     return session.finish();
 }
@@ -1074,20 +1062,20 @@ auto execute_build(const BuildRequest&                       request,
                                       execution->jobs);
     });
     auto script_declaration        = rstd_try(rstd::move(script_declaration_result));
-    auto host_tool_targets         = Vec<lito::package::PackageTargetId>::make();
-    for (const auto& requested : script_declaration.host_tool_targets()) {
+    auto prerequisite_targets      = Vec<lito::package::PackageTargetId>::make();
+    for (const auto& requested : script_declaration.prerequisite_targets()) {
         if (package_tools.get(requested).is_some()) continue;
-        host_tool_targets.push(requested.clone());
+        prerequisite_targets.push(requested.clone());
     }
     auto host_selection = cpp::SourceTargetSelection {
         .profile          = native_target_plan.profile,
         .selected_targets = Vec<cpp::TargetId>::make(),
         .target_order     = Vec<cpp::TargetId>::make(),
     };
-    if (! host_tool_targets.is_empty()) {
+    if (! prerequisite_targets.is_empty()) {
         auto no_target_names = Vec<String>::make();
         auto resolved_host   = cpp::resolve_source_selection(
-            metadata, metadata.default_profile.as_str(), no_target_names, host_tool_targets);
+            metadata, metadata.default_profile.as_str(), no_target_names, prerequisite_targets);
         if (resolved_host.is_err()) {
             return Err(rstd::into<BuildError>(rstd::move(resolved_host).unwrap_err()));
         }
@@ -1238,26 +1226,11 @@ auto execute_build(const BuildRequest&                       request,
     }
     const auto prepare_plugins =
         [&](CompilePlan& compile, const Vec<cpp::TargetId>& ready_targets) -> BuildResult<empty> {
-        auto plugin_scope   = stage_timing.scope(BuildStage::Plugin);
-        auto plugin_targets = Vec<u8>::with_capacity(package.targets.len());
-        for (auto target = cpp::TargetId {}; target < package.targets.len(); ++target) {
-            plugin_targets.push(u8 {});
-        }
-        auto pending_plugin_targets = Vec<cpp::TargetId>::make();
-        for (auto target : ready_targets) {
-            if (package.targets[target].artifact_kind == cpp::ArtifactKind::CompilerPlugin) {
-                pending_plugin_targets.emplace_back(target);
-            }
-        }
-        while (! pending_plugin_targets.is_empty()) {
-            const auto target = rstd::move(pending_plugin_targets.pop()).unwrap_unchecked();
-            if (plugin_targets[target] != u8 {}) continue;
-            plugin_targets[target] = u8(1);
-            for (const auto& input : package_plan.link_inputs[target]) {
-                if (input.is_Target())
-                    pending_plugin_targets.emplace_back(input.as_Target().target);
-            }
-        }
+        auto plugin_scope = stage_timing.scope(BuildStage::Plugin);
+        auto plugin_targets =
+            link_target_closure(package_plan, ready_targets.as_slice(), [&](auto target) {
+                return package.targets[target].artifact_kind == cpp::ArtifactKind::CompilerPlugin;
+            });
 
         auto roots = Vec<cpp::UnitId>::make();
         for (auto target : ready_targets)
@@ -1325,6 +1298,7 @@ auto execute_build(const BuildRequest&                       request,
         return Ok(empty {});
     };
 
+    auto effect_units = Vec<SafetyEffectUnit>::make();
     if (! host_selection.target_order.is_empty()) {
         auto incremental = semantic_scan_graph.snapshot(units, scans);
         if (incremental.is_err()) {
@@ -1361,7 +1335,7 @@ auto execute_build(const BuildRequest&                       request,
                                                          units,
                                                          scans,
                                                          rstd::move(semantics).unwrap(),
-                                                         host_tool_targets.as_slice(),
+                                                         prerequisite_targets.as_slice(),
                                                          BuildResultProjection {},
                                                          request.observer,
                                                          safety);
@@ -1376,10 +1350,22 @@ auto execute_build(const BuildRequest&                       request,
         rstd_try(attach_target_compiler_plugins(package,
                                                 package_plan,
                                                 target_units,
+                                                units,
                                                 scans,
                                                 compiler_plugins,
                                                 toolchain,
                                                 host_action_plan.compile));
+        if (safety != nullptr && ! prepare_analysis)
+            rstd_try(prepare_safety_effect_units(
+                host_action_plan.compile, units, object_identities, layout.output(), effect_units));
+        // Plugin output consumers need compiled units. Only host tools require linked products here.
+        auto linked = link_target_closure(
+            package_plan, host_selection.target_order.as_slice(), [&](auto target) {
+                return package.targets[target].host_tool;
+            });
+        auto host_products = Vec<cpp::TargetId>::make();
+        for (auto target : host_selection.target_order)
+            if (linked[target] != u8 {}) host_products.emplace_back(target);
         auto host_graph = extend_native_action_graph(native_graph,
                                                      package,
                                                      package_plan,
@@ -1388,7 +1374,7 @@ auto execute_build(const BuildRequest&                       request,
                                                      units,
                                                      target_units,
                                                      host_action_plan.compile,
-                                                     host_selection.target_order.as_slice(),
+                                                     host_products.as_slice(),
                                                      execution_domain,
                                                      request.observer);
         if (host_graph.is_err()) return Err(rstd::move(host_graph).unwrap_err());
@@ -1429,8 +1415,8 @@ auto execute_build(const BuildRequest&                       request,
             if (linked.is_err()) return Err(rstd::move(linked).unwrap_err());
             auto artifact             = rstd::move(linked).unwrap();
             completed_targets[target] = u8(1);
-            for (const auto& requested : host_tool_targets) {
-                if (requested != artifact.target) continue;
+            for (const auto& requested : prerequisite_targets) {
+                if (requested != artifact.target || ! target_spec.host_tool) continue;
                 package_tools.push(Box<ResolvedPackageHostTool>::make(ResolvedPackageHostTool {
                     .target     = artifact.target.clone(),
                     .executable = artifact.primary.path.clone(),
@@ -1455,7 +1441,6 @@ auto execute_build(const BuildRequest&                       request,
                                                           *compile_execution,
                                                           compile_progress,
                                                           completed_targets,
-                                                          host_selection.target_order,
                                                           execute_host_target,
                                                           stage_timing);
         if (host_execution.is_err()) return Err(rstd::move(host_execution).unwrap_err());
@@ -1478,6 +1463,7 @@ auto execute_build(const BuildRequest&                       request,
     }
     auto script_result        = stage_timing.measure(BuildStage::Script, [&] {
         return script_declaration.execute(package_tools,
+                                          native_graph.plugin_outputs.as_slice(),
                                           package,
                                           package_plan,
                                           native_graph.graph,
@@ -1655,27 +1641,12 @@ auto execute_build(const BuildRequest&                       request,
         }
     }
 
-    object_identities   = rstd::move(prerequisite_identities);
-    auto compile_tests  = Vec<CompileTestExecution>::make();
-    auto plugin_targets = Vec<u8>::with_capacity(package.targets.len());
-    for (auto target = cpp::TargetId {}; target < package.targets.len(); ++target) {
-        plugin_targets.push(u8 {});
-    }
-    auto pending_plugin_targets = Vec<cpp::TargetId>::make();
-    for (auto target : package_plan.target_order) {
-        if (package.targets[target].artifact_kind == cpp::ArtifactKind::CompilerPlugin) {
-            pending_plugin_targets.emplace_back(target);
-        }
-    }
-    while (! pending_plugin_targets.is_empty()) {
-        const auto target = rstd::move(pending_plugin_targets.pop()).unwrap_unchecked();
-        if (plugin_targets[target] != u8 {}) continue;
-        plugin_targets[target] = u8(1);
-        for (const auto& input : package_plan.link_inputs[target]) {
-            if (input.is_Target()) pending_plugin_targets.emplace_back(input.as_Target().target);
-        }
-    }
-
+    object_identities  = rstd::move(prerequisite_identities);
+    auto compile_tests = Vec<CompileTestExecution>::make();
+    auto plugin_targets =
+        link_target_closure(package_plan, package_plan.target_order.as_slice(), [&](auto target) {
+            return package.targets[target].artifact_kind == cpp::ArtifactKind::CompilerPlugin;
+        });
     auto provider_targets = Vec<u8>::with_capacity(package.targets.len());
     for (auto target = cpp::TargetId {}; target < package.targets.len(); ++target)
         provider_targets.emplace_back(u8 {});
@@ -1707,6 +1678,7 @@ auto execute_build(const BuildRequest&                       request,
         auto attached = attach_target_compiler_plugins(package,
                                                        package_plan,
                                                        target_units,
+                                                       units,
                                                        scans,
                                                        compiler_plugins,
                                                        toolchain,
@@ -1716,6 +1688,7 @@ auto execute_build(const BuildRequest&                       request,
         auto attached = attach_target_compiler_plugins(package,
                                                        package_plan,
                                                        target_units,
+                                                       units,
                                                        scans,
                                                        compiler_plugins,
                                                        toolchain,
@@ -1828,38 +1801,52 @@ auto execute_build(const BuildRequest&                       request,
         }));
     }
     rstd_try(sync_compilation_database(actions.compile, units, layout));
-    if (safety != nullptr) {
-        auto effect_units = prepare_safety_effect_units(actions.compile, units, object_identities);
-        if (! effect_units.is_empty()) {
-            auto selection = Vec<u8>::with_capacity(actions.compile.nodes.len());
-            for (auto unit = cpp::UnitId {}; unit < actions.compile.nodes.len(); ++unit)
-                selection.push(object_identities[unit].is_none() ? u8(1) : u8 {});
-            auto checked = rstd_try(execute_compile_plan_selection(package,
-                                                                   units,
-                                                                   actions.compile,
-                                                                   selection,
-                                                                   rstd::move(object_identities),
-                                                                   cache,
-                                                                   toolchain.compile_executor(),
-                                                                   request.observer,
-                                                                   *compile_execution,
-                                                                   stage_timing));
-            object_identities = rstd::move(checked.object_identities);
-            compiled += checked.compiled;
-            reused += checked.reused;
-            compile_statistics.merge(checked.statistics);
-            const auto& compile_timing = checked.timing.timing(BuildOperation::Compile);
-            if (compile_timing.count != usize {})
-                build_timing.record(BuildOperation::Compile, compile_timing.total);
-            for (auto& test : checked.compile_tests) compile_tests.push(rstd::move(test));
-            auto safety_scope = stage_timing.scope(BuildStage::Plugin);
-            rstd_try(check_safety_effects(toolchain,
-                                          *safety,
-                                          layout.output(),
-                                          effect_units,
-                                          object_identities,
-                                          *compile_execution));
-        }
+    if (safety != nullptr)
+        rstd_try(prepare_safety_effect_units(
+            actions.compile, units, object_identities, layout.output(), effect_units));
+    auto extended = extend_native_action_graph(native_graph,
+                                               package,
+                                               package_plan,
+                                               layout,
+                                               native_format,
+                                               units,
+                                               target_units,
+                                               actions.compile,
+                                               package_plan.target_order.as_slice(),
+                                               execution_domain,
+                                               request.observer);
+    if (extended.is_err()) return Err(rstd::move(extended).unwrap_err());
+    rstd_try(script_declaration.validate_plugin_outputs(native_graph.plugin_outputs.as_slice()));
+
+    if (safety != nullptr && ! effect_units.is_empty()) {
+        auto selection = Vec<u8>::with_capacity(actions.compile.nodes.len());
+        for (auto unit = cpp::UnitId {}; unit < actions.compile.nodes.len(); ++unit)
+            selection.push(object_identities[unit].is_none() ? u8(1) : u8 {});
+        auto checked      = rstd_try(execute_compile_plan_selection(package,
+                                                                    units,
+                                                                    actions.compile,
+                                                                    selection,
+                                                                    rstd::move(object_identities),
+                                                                    cache,
+                                                                    toolchain.compile_executor(),
+                                                                    request.observer,
+                                                                    *compile_execution,
+                                                                    stage_timing));
+        object_identities = rstd::move(checked.object_identities);
+        compiled += checked.compiled;
+        reused += checked.reused;
+        compile_statistics.merge(checked.statistics);
+        const auto& compile_timing = checked.timing.timing(BuildOperation::Compile);
+        if (compile_timing.count != usize {})
+            build_timing.record(BuildOperation::Compile, compile_timing.total);
+        for (auto& test : checked.compile_tests) compile_tests.push(rstd::move(test));
+        auto safety_scope = stage_timing.scope(BuildStage::Plugin);
+        rstd_try(check_safety_effects(toolchain,
+                                      *safety,
+                                      layout.output(),
+                                      effect_units,
+                                      object_identities,
+                                      *compile_execution));
     }
     const BuiltArtifact* configured_artifact_processor = nullptr;
     if (project.configuration.toolchain.wasm.is_some() &&
@@ -1893,18 +1880,6 @@ auto execute_build(const BuildRequest&                       request,
                 return (*selected) == target;
             });
         };
-    auto extended = extend_native_action_graph(native_graph,
-                                               package,
-                                               package_plan,
-                                               layout,
-                                               native_format,
-                                               units,
-                                               target_units,
-                                               actions.compile,
-                                               package_plan.target_order.as_slice(),
-                                               execution_domain,
-                                               request.observer);
-    if (extended.is_err()) return Err(rstd::move(extended).unwrap_err());
 
     const auto installing =
         ! prepared_defaults && request.purpose == lito::package::PackageSelectionPurpose::Install;
@@ -2017,21 +1992,19 @@ auto execute_build(const BuildRequest&                       request,
         }
         return Ok(empty {});
     };
-    auto complete_execution_targets = Vec<cpp::TargetId>::make();
-    auto native_execution           = execute_native_action_graph(native_graph,
-                                                                  package,
-                                                                  units,
-                                                                  actions.compile,
-                                                                  object_identities,
-                                                                  cache,
-                                                                  toolchain.compile_executor(),
-                                                                  request.observer,
-                                                                  *compile_execution,
-                                                                  compile_progress,
-                                                                  completed_targets,
-                                                                  complete_execution_targets,
-                                                                  execute_target,
-                                                                  stage_timing);
+    auto native_execution = execute_native_action_graph(native_graph,
+                                                        package,
+                                                        units,
+                                                        actions.compile,
+                                                        object_identities,
+                                                        cache,
+                                                        toolchain.compile_executor(),
+                                                        request.observer,
+                                                        *compile_execution,
+                                                        compile_progress,
+                                                        completed_targets,
+                                                        execute_target,
+                                                        stage_timing);
     if (native_execution.is_err()) return Err(rstd::move(native_execution).unwrap_err());
     if (installing || (artifact_link_variants != nullptr && ! artifact_link_variants->is_empty())) {
         for (auto target : package_plan.target_order) {

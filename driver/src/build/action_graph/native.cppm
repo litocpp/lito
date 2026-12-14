@@ -69,6 +69,7 @@ struct NativeActionGraph {
     Vec<BuildActionId>           compile_actions;
     Vec<BuildArtifactId>         object_artifacts;
     Vec<Option<BuildArtifactId>> bmi_artifacts;
+    Vec<CompiledPluginOutput>    plugin_outputs;
     Vec<Option<BuildActionId>>   target_actions;
     Vec<Option<BuildArtifactId>> target_artifacts;
     Vec<Option<BuildArtifactId>> import_libraries;
@@ -229,6 +230,35 @@ auto extend_native_action_graph(NativeActionGraph&            result,
         outputs.emplace_back(result.object_artifacts[unit]);
         if (result.bmi_artifacts[unit].is_some()) {
             outputs.emplace_back(*result.bmi_artifacts[unit]);
+        }
+        const auto& invocation = compile.nodes[unit].invocation;
+        auto        owner      = cpp::project_target(units[unit].unit);
+        if (owner.is_some() && result.target_actions[*owner].is_some()) {
+            return Err(BuildError::Message(rstd::format(
+                "source '{}' was discovered after linking host dependency '{}'; "
+                "list it in the dependency's sources or import it from its entry module",
+                units[unit].unit.relative_source.as_path(),
+                lito::package::package_target_id_text(package.targets[*owner].id))));
+        }
+        if (invocation.is_some() && owner.is_some()) {
+            for (const auto& output : invocation->plugin_outputs) {
+                auto artifact = rstd_try(result.graph.add_artifact(BuildArtifactSpec {
+                    .identity = rstd::format(
+                        "plugin-output:{}:{}", output.role.as_str(), output.final_path.as_path()),
+                    .domain = domain.clone(),
+                    .kind   = BuildArtifactKind::PluginOutput,
+                    .path   = Some(output.final_path.clone()),
+                }));
+                outputs.emplace_back(artifact);
+                result.plugin_outputs.push(CompiledPluginOutput {
+                    .artifact = artifact,
+                    .target   = *owner,
+                    .plugin   = output.plugin.clone(),
+                    .name     = output.name.clone(),
+                    .version  = output.version.clone(),
+                    .source   = units[unit].unit.relative_source.clone(),
+                });
+            }
         }
         result.compile_actions.emplace_back(rstd_try(result.graph.add_action(BuildActionSpec {
             .identity = rstd::format("compile:{}:{}",

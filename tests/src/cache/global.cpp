@@ -99,3 +99,46 @@ TEST_F(GlobalCompileCacheTest, MaintainsCapacityAndSkipsBusyShard) {
     ASSERT_TRUE(remaining.is_ok());
     EXPECT_EQ(remaining->entries, u64 {});
 }
+
+TEST_F(GlobalCompileCacheTest, RestoresAndValidatesPluginOutputs) {
+    auto cache = lito::GlobalCompileCache(cache_root("shared"_str));
+    auto data  = lito::GlobalCompileMetadata {
+        .package       = "example"_str,
+        .source_origin = "fixture"_str,
+        .target        = "test"_str,
+        .toolchain     = "test clang"_str,
+    };
+    auto object  = build_root("widget.o"_str);
+    auto bmi     = build_root("widget.pcm"_str);
+    auto ui      = build_root("widget.vui"_str);
+    auto effects = build_root("widget.json"_str);
+    ASSERT_TRUE(rstd::fs::write(object.as_path(), "object"_str.as_bytes()).is_ok());
+    ASSERT_TRUE(rstd::fs::write(bmi.as_path(), "bmi"_str.as_bytes()).is_ok());
+    ASSERT_TRUE(rstd::fs::write(ui.as_path(), "ui"_str.as_bytes()).is_ok());
+    ASSERT_TRUE(rstd::fs::write(effects.as_path(), "effects"_str.as_bytes()).is_ok());
+    auto ui_role      = rstd::format("plugin-{}", first_key);
+    auto effects_role = rstd::format("plugin-{}", second_key);
+    auto outputs      = array<lito::GlobalCacheFile, 4> {
+        lito::GlobalCacheFile { .role = "object"_str, .path = object.as_path() },
+        lito::GlobalCacheFile { .role = "bmi"_str, .path = bmi.as_path() },
+        lito::GlobalCacheFile { .role = ui_role.as_str(), .path = ui.as_path() },
+        lito::GlobalCacheFile { .role = effects_role.as_str(), .path = effects.as_path() },
+    };
+    auto published = cache.publish(first_key, data, outputs.as_slice());
+    ASSERT_TRUE(published.is_ok());
+    ASSERT_TRUE(published->inserted);
+    for (const auto& output : outputs) ASSERT_TRUE(rstd::fs::remove_file(output.path).is_ok());
+    outputs[usize(2)].role = effects_role.as_str();
+    EXPECT_TRUE(cache.restore(first_key, outputs.as_slice()).is_err());
+    outputs[usize(2)].role = "plugin-../unsafe"_str;
+    EXPECT_TRUE(cache.restore(first_key, outputs.as_slice()).is_err());
+    outputs[usize(2)].role = ui_role.as_str();
+    auto restored          = cache.restore(first_key, outputs.as_slice());
+    ASSERT_TRUE(restored.is_ok());
+    ASSERT_TRUE(restored->outputs.is_some());
+    EXPECT_EQ(restored->bytes, u64(18));
+    EXPECT_TRUE(restored->outputs->bmi_sha256.is_some());
+    EXPECT_EQ(restored->outputs->plugin_digests.len(), usize(2));
+    EXPECT_EQ(rstd::fs::read_to_string(ui.as_path()).unwrap().as_str(), "ui"_str);
+    EXPECT_EQ(rstd::fs::read_to_string(effects.as_path()).unwrap().as_str(), "effects"_str);
+}

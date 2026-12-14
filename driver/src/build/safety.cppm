@@ -238,13 +238,15 @@ auto resolve_safety_plugin(const Option<lito::config::LitoBootstrapConfig>& regi
 struct SafetyEffectUnit {
     cpp::UnitId              unit;
     FrontendPluginInvocation invocation;
+    PathBuf                  summary;
 };
 
 auto prepare_safety_effect_units(CompilePlan&                               plan,
                                  const Vec<cpp::PreparedUnit>&              units,
-                                 const Vec<Option<CachedArtifactIdentity>>& objects)
-    -> Vec<SafetyEffectUnit> {
-    auto result = Vec<SafetyEffectUnit>::make();
+                                 const Vec<Option<CachedArtifactIdentity>>& objects,
+                                 ref<rstd::path::Path>                      output,
+                                 Vec<SafetyEffectUnit>& result) -> BuildResult<empty> {
+    auto root = safety_cache_path(output, "safety-effects"_str);
     for (auto unit = cpp::UnitId {}; unit < plan.nodes.len(); ++unit) {
         auto&       node    = plan.nodes[unit];
         auto&       compile = node.invocation;
@@ -252,14 +254,20 @@ auto prepare_safety_effect_units(CompilePlan&                               plan
         if (node.completed || compile.is_none() || objects[unit].is_some() ||
             source.compile_test != nullptr || ! source.context->allows_build_plugin())
             continue;
+        auto key =
+            rstd_try(licrypto::sha256_hex(rstd_try(path_string(source.object.as_path())).as_str()));
+        auto summary =
+            safety_cache_path(root.as_path(), rstd::format("tu-{}.json", key.as_str()).as_str());
+        rstd_try(ClangToolchain::attach_plugin_output(
+            *compile, "safety"_str, "effects"_str, "1"_str, summary.as_path()));
         result.push(SafetyEffectUnit {
             .unit       = unit,
             .invocation = ClangToolchain::prepare_frontend_plugin(
                 *compile, source.source.as_path(), "safety effect analysis"_str),
+            .summary = rstd::move(summary),
         });
-        compile->arguments.push("-fplugin-arg-safety-defer-flow"_Str);
     }
-    return result;
+    return Ok(empty {});
 }
 
 namespace
@@ -361,10 +369,10 @@ auto populate_effect_index(const ClangToolchain&              toolchain,
                            const ResolvedCompilerPluginUsage& plugin,
                            ref<rstd::path::Path>              root,
                            ref<rstd::path::Path>              output,
-                           const Vec<SummaryArtifact>&        summaries) -> BuildResult<empty> {
+                           const Vec<SafetyEffectUnit>&       summaries) -> BuildResult<empty> {
     auto paths = rstd::json::Array::make();
-    for (const auto& summary : summaries) {
-        auto name = rstd_try(path_string(summary.data.as_path()));
+    for (const auto& unit : summaries) {
+        auto name = rstd_try(path_string(unit.summary.as_path()));
         paths.push(rstd::json::Value::String(rstd::move(name)));
     }
     auto list     = safety_cache_path(root, "inputs.json"_str);
@@ -413,46 +421,32 @@ auto check_safety_effects(const ClangToolchain&                      toolchain,
     auto lock = rstd_try(safety_cache_lock(root.as_path()));
     (void)lock;
 
-    auto keys      = Vec<String>::with_capacity(units.len());
-    auto summaries = Vec<SummaryArtifact>::with_capacity(units.len());
-    auto commands  = Vec<FrontendPluginInvocation>::make();
+    auto keys       = Vec<String>::with_capacity(units.len());
+    auto index_seed = rstd::format("lito-safety-index-v2\n{}\n", plugin.identity.as_str());
+    auto commands   = Vec<FrontendPluginInvocation>::make();
     for (const auto& unit : units) {
         const auto& identity = objects[unit.unit];
         if (identity.is_none())
             return Err(
                 BuildError::Message("safety analysis requires a compiled translation unit"_Str));
-        auto seed    = rstd::format("lito-safety-summary-v1\n{}\n{}\n{}\n",
-                                    plugin.identity.as_str(),
-                                    identity->recipe.as_str(),
-                                    identity->content.as_str());
-        auto key     = rstd_try(licrypto::sha256_hex(seed.as_str()));
-        auto summary = summary_artifact(root.as_path(), key.as_str(), "tu"_str);
-        if (summary.digest.is_none()) {
-            auto path = rstd_try(path_string(summary.data.as_path()));
-            commands.push(effect_command(
-                unit.invocation, rstd::format("-fplugin-arg-safety-extract={}", path.as_str())));
-        }
-        keys.push(rstd::move(key));
-        summaries.push(rstd::move(summary));
-    }
-    rstd_try(run_effect_commands(toolchain, commands, policy));
-    auto index_seed = rstd::format("lito-safety-index-v1\n{}\n", plugin.identity.as_str());
-    for (auto& summary : summaries) {
-        if (summary.digest.is_none())
-            summary.digest =
-                Some(rstd_try(record_effect(summary.data.as_path(), summary.receipt.as_path())));
-        index_seed.push_str(summary.digest->as_str());
+        auto digest = rstd_try(effect_digest(unit.summary.as_path()));
+        auto seed   = rstd::format("lito-safety-check-input-v2\n{}\n{}\n{}\n{}\n",
+                                   plugin.identity.as_str(),
+                                   identity->recipe.as_str(),
+                                   identity->content.as_str(),
+                                   digest.as_str());
+        keys.push(rstd_try(licrypto::sha256_hex(seed.as_str())));
+        index_seed.push_str(digest.as_str());
         index_seed.push_ascii('\n');
     }
     auto index_key = rstd_try(licrypto::sha256_hex(index_seed.as_str()));
     auto index     = summary_artifact(root.as_path(), index_key.as_str(), "index"_str);
     if (index.digest.is_none()) {
-        rstd_try(populate_effect_index(
-            toolchain, plugin, root.as_path(), index.data.as_path(), summaries));
+        rstd_try(
+            populate_effect_index(toolchain, plugin, root.as_path(), index.data.as_path(), units));
         index.digest = Some(rstd_try(record_effect(index.data.as_path(), index.receipt.as_path())));
     }
 
-    commands.clear();
     auto receipts   = Vec<PathBuf>::make();
     auto index_path = rstd_try(path_string(index.data.as_path()));
     for (usize i {}; i < units.len(); ++i) {
