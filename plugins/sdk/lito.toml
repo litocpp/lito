@@ -3,7 +3,7 @@ name = "lito-plugin-sdk"
 version = "0.1.0"
 license = "MIT OR Apache-2.0"
 standard = "c++20"
-lito-version = "0.8.17"
+lito-version = "0.8.18"
 
 [lib]
 module = "lito.plugin"

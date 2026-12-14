@@ -69,7 +69,7 @@ For example, a plugin can depend on an ordinary host support library.
 name = "widget-plugin"
 version = "1.0.0"
 standard = "c++23"
-lito-version = "0.8.17"
+lito-version = "0.8.18"
 
 [plugin]
 module = "widget.plugin"

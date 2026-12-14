@@ -45,7 +45,7 @@ library, binary, or benchmark must resolve a version. A test-only or compile-tes
 omit it. A package discovered through `install.lua` must also resolve a version, including when it
 has no compile target.
 
-Use `lito-version = "0.8.17"` to require that version of Lito or a newer one. The
+Use `lito-version = "0.8.18"` to require that version of Lito or a newer one. The
 field accepts a single semantic version with major, minor, and patch components.
 Lito checks this lower bound when loading the package manifest, including manifests
 of dependencies. It preserves the field in the published manifest. Omit it to leave

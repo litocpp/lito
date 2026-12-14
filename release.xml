@@ -1,3 +1,22 @@
+<release version="0.8.18" date="2026-12-15">
+  <description>
+    <ul>
+      <li>Bundle lito-plugin-sdk with helpers for inspecting Clang declarations, exported functions, and tokens.</li>
+      <li>Let packages require a minimum Lito version with package.lito-version.</li>
+      <li>Give libraries private access to LLVM and Clang headers with lib.llvm-dev.</li>
+      <li>Let plugins declare exact attributes and package owners grant access to attribute prefixes in the Registry.</li>
+      <li>Skip unknown attribute warnings for safety annotations when the checker is disabled.</li>
+      <li>Expose compiler plugin outputs to build scripts through lito.plugin_outputs.</li>
+      <li>Cache safety effects alongside compiled units.</li>
+      <li>Run host tools and expand procedural macros in dependency order.</li>
+      <li>Let lito pack recipes work with temporary installation trees.</li>
+      <li>Add @lito.elf to inspect ELF dependencies and edit RUNPATH in pack recipes.</li>
+      <li>Support native WebAssembly exceptions and separate host-exceptions settings for build tools.</li>
+      <li>Evaluate build.link-stdlib conditions on link-only dependencies for each final target.</li>
+      <li>Suppress default C++ libraries on MSVC ABI targets when link-stdlib is false.</li>
+    </ul>
+  </description>
+</release>
 <release version="0.8.17" date="2026-12-13">
   <description>
     <ul>
