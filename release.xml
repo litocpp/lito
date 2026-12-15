@@ -1,3 +1,10 @@
+<release version="0.8.20" date="2026-12-15">
+  <description>
+    <ul>
+      <li>Fix AppImage packaging on Linux ARM64 when the glibc loader lists a vDSO without a name.</li>
+    </ul>
+  </description>
+</release>
 <release version="0.8.19" date="2026-12-15">
   <description>
     <ul>
