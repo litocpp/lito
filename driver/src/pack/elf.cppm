@@ -53,6 +53,16 @@ auto join_paths(const Vec<String>& paths) -> Result<String, String> {
     return Ok(rstd::move(joined));
 }
 
+auto is_loader_address(ref<str> field) -> bool {
+    auto address = field.strip_prefix("(0x"_str);
+    if (! address) return false;
+    auto digits = address->strip_suffix(")"_str);
+    if (! digits || digits->is_empty()) return false;
+    for (auto byte : *digits)
+        if (! rstd::ascii::is_hex_digit(byte)) return false;
+    return true;
+}
+
 auto dependencies(const system::ResolvedProcessEnvironment& env,
                   ref<rstd::path::Path>                     file,
                   const Vec<String>& library_paths) -> Result<Vec<Dependency>, String> {
@@ -94,10 +104,12 @@ auto dependencies(const system::ResolvedProcessEnvironment& env,
             return Err(rstd::format("missing dependency of '{}': {}", file, line));
 
         // Only the final address delimits the path, which may contain spaces.
-        auto address = line.rsplit_once(" (0x"_str);
-        if (address.is_none() || ! line.ends_with(")"_str))
+        auto fields = line.rsplit_once(" "_str);
+        if (! is_loader_address(fields ? fields->get<1>() : line))
             return Err(rstd::format("unexpected loader output for '{}': {}", file, line));
-        auto entry = address->get<0>();
+        // glibc can list an unnamed vDSO as just an address.
+        if (! fields) continue;
+        auto entry = fields->get<0>();
         if (entry == "linux-vdso.so.1"_str || entry == loader) continue;
         auto mapped = entry.split_once(" => "_str);
         if (mapped.is_none())
