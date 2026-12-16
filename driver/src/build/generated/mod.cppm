@@ -114,6 +114,11 @@ public:
     auto external_source_file(BuildScriptHandle source_handle, String relative)
         -> BuildScriptResult<BuildScriptHandle>;
 
+    auto npm_dependencies(BuildScriptHandle target) -> BuildScriptResult<BuildScriptHandle>;
+
+    auto npm_file(BuildScriptHandle dependencies, ref<str> name, String relative)
+        -> BuildScriptResult<BuildScriptHandle>;
+
     auto external_tool(BuildScriptHandle dependency_handle, ref<str> name) const
         -> BuildScriptResult<BuildScriptHandle>;
 
@@ -215,7 +220,8 @@ private:
     }
 
     auto render_process_invocation(const RegisteredAction& action,
-                                   ref<rstd::path::Path>   staging) const
+                                   ref<rstd::path::Path>   staging,
+                                   const Vec<PathBuf>&     staged_inputs) const
         -> BuildScriptResult<Vec<String>>;
 
     auto write_action_staging(const RegisteredAction& action, ref<rstd::path::Path> staging) const
@@ -234,6 +240,12 @@ private:
 
     auto external_source_root(BuildScriptHandle handle) const noexcept
         -> const cpp::ExternalSourceRoot*;
+
+    auto npm_dependency_set(BuildScriptHandle handle) const
+        -> BuildScriptResult<const NpmDependencySet*>;
+
+    auto source_file(const cpp::ExternalSourceRoot& source, String relative)
+        -> BuildScriptResult<BuildScriptHandle>;
 
     auto external_source_file(BuildScriptHandle handle) const noexcept
         -> const ResolvedExternalSourceFile*;
@@ -280,6 +292,7 @@ private:
     Vec<Box<GeneratedActionOutput>>   generated_outputs_ = Vec<Box<GeneratedActionOutput>>::make();
     Vec<Box<ResolvedExternalSourceFile>> external_source_files_ =
         Vec<Box<ResolvedExternalSourceFile>>::make();
+    Vec<Box<NpmDependencySet>>      npm_dependencies_ = Vec<Box<NpmDependencySet>>::make();
     Vec<Box<PackageHostToolHandle>> package_host_tool_handles_ =
         Vec<Box<PackageHostToolHandle>>::make();
     struct GeneratedIdentityReplacement {

@@ -1712,6 +1712,17 @@
         }
       ]
     },
+    "npmDependencies": {
+      "description": "Direct npm packages with exact versions, including scoped names.",
+      "type": "object",
+      "patternProperties": {
+        "^(?=.{1,214}$)(?!(?:node_modules|favicon[.]ico)$)(?:@[a-z0-9-][a-z0-9._-]*/)?[a-z0-9-][a-z0-9._-]*$": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)(-(?!0[0-9]+(?:[.]|$))[a-zA-Z0-9-]+([.](?!0[0-9]+(?:[.]|$))[a-zA-Z0-9-]+)*)?$"
+        }
+      },
+      "additionalProperties": false
+    },
     "dependencies": {
       "type": "object",
       "patternProperties": {
@@ -2576,6 +2587,9 @@
         },
         "build-tools": {
           "$ref": "#/definitions/hostBuildTools"
+        },
+        "npm-dependencies": {
+          "$ref": "#/definitions/npmDependencies"
         },
         "script": {
           "$ref": "#/definitions/scriptPackage"

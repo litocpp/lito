@@ -10,6 +10,7 @@ import :source.git;
 import :parse;
 import :registry.archive;
 import :registry.release;
+import :npm;
 
 using namespace rstd::prelude;
 
@@ -38,6 +39,7 @@ struct LockedPackage {
     Vec<String>                      dependencies;
     Vec<String>                      runtime_dependencies;
     Vec<LockedPackageExternalSource> externals;
+    Vec<lito::npm::Pin>              npm;
 };
 
 struct LockedProject {

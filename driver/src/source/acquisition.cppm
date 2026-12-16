@@ -58,6 +58,18 @@ struct ExternalSourceFetchOutcome {
     Vec<ResolvedPackageSource> sources;
 };
 
+auto cache_npm_archive(const lito::npm::Pin&             pin,
+                       lito::tools::ToolResolver&        resolver,
+                       const ResolvedProcessEnvironment& environment,
+                       const PackageSourceConfig&        source_config)
+    -> SourceResult<lito::tools::acquisition::VerifiedFile>;
+
+auto materialize_npm_archive(const lito::npm::Pin&             pin,
+                             lito::tools::ToolResolver&        resolver,
+                             const ResolvedProcessEnvironment& environment,
+                             const PackageSourceConfig&        source_config)
+    -> SourceResult<AcquiredSource>;
+
 auto cache_archive_frontier(Vec<ArchiveSourceFetchRequest>    requests,
                             usize                             jobs,
                             lito::tools::ToolResolver&        resolver,

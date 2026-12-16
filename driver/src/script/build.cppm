@@ -22,22 +22,24 @@ namespace lito
 
 constexpr auto build_host_lua_api = R"lua(local native_external_source = lito._external_source
 local native_external_source_file = lito._external_source_file
+local native_npm_dependencies = lito._npm_dependencies
+local native_npm_file = lito._npm_file
 
-lito.external_source = function(target, alias)
-  local handle = native_external_source(target, alias)
+local function source_handle(handle, file)
   return setmetatable({ _handle = handle }, {
-    __index = function(_, key)
-      if key == "file" then
-        return function(path)
-          return native_external_source_file(handle, path)
-        end
-      end
-      return nil
-    end,
+    __index = { file = function(...) return file(handle, ...) end },
   })
+end
+lito.external_source = function(target, alias)
+  return source_handle(native_external_source(target, alias), native_external_source_file)
+end
+lito.npm_dependencies = function(target)
+  return source_handle(native_npm_dependencies(target), native_npm_file)
 end
 lito._external_source = nil
 lito._external_source_file = nil
+lito._npm_dependencies = nil
+lito._npm_file = nil
 )lua"_str;
 
 auto binding_error(BuildScriptError error) -> luato::Error {
@@ -405,6 +407,22 @@ auto execute_build_script_invocation(cpp::PackageMetadata&                    me
         "_external_source_file"_Str, [&actions](luato::OpaqueHandle source, String relative) {
             return external_source_file_binding(actions, rstd::move(source), rstd::move(relative));
         });
+    module.function("_npm_dependencies"_Str,
+                    [&actions](luato::OpaqueHandle target) -> luato::Result<luato::OpaqueHandle> {
+                        auto set = actions.npm_dependencies(BuildScriptHandle { target.identity });
+                        if (set.is_err()) return Err(binding_error(rstd::move(set).unwrap_err()));
+                        return Ok(luato::OpaqueHandle { set->identity });
+                    });
+    module.function("_npm_file"_Str,
+                    [&actions](luato::OpaqueHandle dependencies,
+                               String              name,
+                               String              relative) -> luato::Result<luato::OpaqueHandle> {
+                        auto file = actions.npm_file(BuildScriptHandle { dependencies.identity },
+                                                     name.as_str(),
+                                                     rstd::move(relative));
+                        if (file.is_err()) return Err(binding_error(rstd::move(file).unwrap_err()));
+                        return Ok(luato::OpaqueHandle { file->identity });
+                    });
     module.function("external_tool"_Str, [&actions](luato::OpaqueHandle dependency, String name) {
         return external_tool_binding(actions, rstd::move(dependency), rstd::move(name));
     });

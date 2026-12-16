@@ -223,6 +223,7 @@ struct PackageMetadata {
     String                                       target_triple;
     Vec<SelectedPackageMetadata>                 selected_packages;
     Vec<ExternalSourceRoot>                      external_sources;
+    Vec<ExternalSourceRoot>                      npm_sources;
     Vec<PackageBuildToolRequirement>             build_tools;
     lito::config::ToolchainSpec                  toolchain;
     Vec<ProfileSpec>                             profiles;

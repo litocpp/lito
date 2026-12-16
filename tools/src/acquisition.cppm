@@ -63,6 +63,15 @@ struct VerifiedArchiveRequest {
     lito::tools::HostToolRequirement extraction_requirement;
 };
 
+struct ContentArchiveRequest {
+    String                           label;
+    lito::parse::FetchUrl            url;
+    licrypto::Sha512Digest           sha512;
+    Option<u64>                      expected_size;
+    Option<PathBuf>                  provided_source;
+    lito::tools::HostToolRequirement download_requirement;
+};
+
 struct VerifiedFile {
     String  identity;
     PathBuf path;
@@ -106,6 +115,20 @@ struct ExtractedArchive {
     PathBuf root;
     String  identity;
 };
+
+auto acquire_content_archive(const ContentArchiveRequest&      request,
+                             lito::tools::ToolResolver&        resolver,
+                             const ResolvedProcessEnvironment& environment,
+                             bool                              offline,
+                             AcquisitionEventSink observer = {}) -> AcquisitionResult<VerifiedFile>;
+
+auto materialize_content_tree(VerifiedFile                            file,
+                              ref<str>                                expected_root,
+                              const lito::tools::HostToolRequirement& requirement,
+                              lito::tools::ToolResolver&              resolver,
+                              const ResolvedProcessEnvironment&       environment,
+                              AcquisitionEventSink                    observer = {})
+    -> AcquisitionResult<ExtractedArchive>;
 
 auto acquire_verified_files(Vec<VerifiedArchiveRequest>       requests,
                             usize                             jobs,

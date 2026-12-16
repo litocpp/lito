@@ -120,9 +120,8 @@ class SourceCacheSession {
         : state_(rstd::move(state)), writable_(writable) {}
     friend class LitoDataRoot;
 
-    auto open_cache(ref<str> name) const -> SystemResult<PathBuf> {
-        auto root = join(state_->root.as_path(), name);
-        if (! writable_) {
+    static auto open_cache(PathBuf root, bool writable) -> SystemResult<PathBuf> {
+        if (! writable) {
             auto canonical = rstd::fs::canonicalize(root.as_path());
             if (canonical.is_err()) {
                 return Err(SystemError::Io("resolve existing source cache"_Str,
@@ -157,13 +156,13 @@ public:
     auto root() const noexcept -> ref<rstd::path::Path> { return state_->root.as_path(); }
 
     auto open_git_cache() const -> SystemResult<GitCacheLayout> {
-        auto root = open_cache("git"_str);
+        auto root = open_cache(join(state_->root.as_path(), "git"_str), writable_);
         if (root.is_err()) return Err(rstd::move(root).unwrap_err());
         return Ok(GitCacheLayout { rstd::move(root).unwrap() });
     }
 
     auto open_file_cache() const -> SystemResult<FileCacheLayout> {
-        auto root = open_cache("files"_str);
+        auto root = open_cache(join(state_->root.as_path(), "files"_str), writable_);
         if (root.is_err()) return Err(rstd::move(root).unwrap_err());
         return Ok(FileCacheLayout { rstd::move(root).unwrap() });
     }
@@ -260,6 +259,10 @@ public:
 
     auto root() const noexcept -> ref<rstd::path::Path> { return root_.as_path(); }
     auto registry_cache_root() const -> PathBuf { return join(root_.as_path(), "registry"_str); }
+
+    auto open_archive_cache() const -> SystemResult<PathBuf> {
+        return SourceCacheSession::open_cache(join(root_.as_path(), "archives"_str), true);
+    }
 
     auto acquire_source_cache() const -> SystemResult<SourceCacheSession> {
         auto created = rstd::fs::create_dir_all(root_.as_path());

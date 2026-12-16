@@ -157,6 +157,7 @@ auto project_host_manifest(const PackageManifest& manifest) -> PackageManifest {
                                                result.condition = Some(tool.condition->clone());
                                            return result;
                                        }),
+        .npm_dependencies = clone_entries(manifest.npm_dependencies),
         .external_sources = project_entries(
             manifest.external_sources,
             [](const auto& declaration) {
@@ -283,6 +284,7 @@ auto project_host_package(const ResolvedPackage& package) -> ResolvedPackage {
                                                          feature.activation_sources.clone() };
                             }),
         .externals = project_entries(package.externals, project_external),
+        .npm       = clone_entries(package.npm),
         .host_inputs = {
             .external = Some(SelectedExternalDependencies {
                 .pkg_config = clone_entries(package.host_inputs.external.is_some() ?

@@ -8,6 +8,7 @@ import rstd.serde;
 import rstd.toml;
 import :lock;
 import :lock.wire;
+import :npm;
 import :package.graph;
 import :dependency.source;
 import :manifest;
@@ -132,6 +133,20 @@ auto graph_wire(const lito::package::ResolvedPackageGraph& graph, u64 format_ver
         }
         rstd::slice_::sort_unstable(runtime_dependencies.as_mut_slice().as_mut_ref());
 
+        auto npm = Vec<lito::lock::wire::Npm>::with_capacity(package.npm.len());
+        for (const auto& pin : package.npm) {
+            npm.push(lito::lock::wire::Npm {
+                .name      = pin.name.clone(),
+                .version   = pin.version.clone(),
+                .url       = String::make(pin.url.as_str()),
+                .integrity = lito::npm::format_integrity(pin.sha512),
+            });
+        }
+        rstd::slice_::sort_unstable_by(npm.as_mut_slice().as_mut_ref(),
+                                       [](const auto& left, const auto& right) {
+                                           return left.name < right.name;
+                                       });
+
         auto external_indices = Vec<usize>::with_capacity(package.externals.len());
         for (usize external {}; external < package.externals.len(); ++external) {
             external_indices.push(usize(external));
@@ -185,6 +200,7 @@ auto graph_wire(const lito::package::ResolvedPackageGraph& graph, u64 format_ver
             .dependencies         = rstd::move(dependencies),
             .runtime_dependencies = rstd::move(runtime_dependencies),
             .externals            = rstd::move(externals),
+            .npm                  = rstd::move(npm),
         });
     }
     return Ok(lito::lock::wire::Document {
@@ -345,6 +361,46 @@ auto parse_locked_registry_source(ref<str>              value,
     }));
 }
 
+auto parse_locked_npm(Vec<lito::lock::wire::Npm> entries, rstd::serde::DataPath path)
+    -> LockResult<Vec<lito::npm::Pin>> {
+    auto pins  = Vec<lito::npm::Pin>::with_capacity(entries.len());
+    auto names = StringSet::make();
+    for (usize index {}; index < entries.len(); ++index) {
+        auto  item  = path.with_index(index);
+        auto& entry = entries[index];
+        if (! lito::npm::valid_name(entry.name.as_str())) {
+            return Err(LockError::Data(rstd::serde::Error::invalid_value(
+                item.with_field("name"_str), "invalid npm package name"_str)));
+        }
+        if (names.contains_key(entry.name.as_str())) {
+            return Err(LockError::Data(rstd::serde::Error::invalid_value(
+                item.with_field("name"_str), "npm package name is repeated"_str)));
+        }
+        names.insert(entry.name.clone(), empty {});
+        if (! lito::npm::valid_exact_version(entry.version.as_str())) {
+            return Err(LockError::Data(rstd::serde::Error::invalid_value(
+                item.with_field("version"_str), "expected an exact npm version"_str)));
+        }
+        auto url = lito::npm::parse_tarball_url(entry.url.as_str());
+        if (url.is_err()) {
+            return Err(LockError::Data(rstd::serde::Error::invalid_value(
+                item.with_field("url"_str), rstd::move(url).unwrap_err().as_str())));
+        }
+        auto digest = lito::npm::parse_integrity(entry.integrity.as_str());
+        if (digest.is_err()) {
+            return Err(LockError::Data(rstd::serde::Error::invalid_value(
+                item.with_field("integrity"_str), rstd::move(digest).unwrap_err().as_str())));
+        }
+        pins.push(lito::npm::Pin {
+            .name    = rstd::move(entry.name),
+            .version = rstd::move(entry.version),
+            .url     = rstd::move(url).unwrap(),
+            .sha512  = rstd::move(digest).unwrap(),
+        });
+    }
+    return Ok(rstd::move(pins));
+}
+
 auto parse_lock_wire(lito::lock::wire::Document document) -> LockResult<LockedProject> {
     auto root = rstd::serde::DataPath();
     if (document.version != LOCK_FORMAT_VERSION) {
@@ -495,6 +551,8 @@ auto parse_lock_wire(lito::lock::wire::Document document) -> LockResult<LockedPr
             .dependencies         = rstd::move(dependencies),
             .runtime_dependencies = rstd::move(runtime_dependencies),
             .externals            = rstd::move(locked_externals),
+            .npm                  = rstd_try(
+                parse_locked_npm(rstd::move(package.npm), package_path.with_field("npm"_str))),
         });
     }
     for (usize package_index {}; package_index < result.packages.len(); ++package_index) {
@@ -704,6 +762,14 @@ auto lito::lock::load_lock_session(ref<rstd::path::Path>           root,
     }
     if (registry == RegistryLockPolicy::Reuse) {
         rstd_try(append_project_registry_pins(options, *project));
+    }
+    for (auto& package : project->packages) {
+        for (auto& pin : package.npm) {
+            options.npm_sources.push(lito::npm::LockedPin {
+                .owner = package.name.clone(),
+                .pin   = rstd::move(pin),
+            });
+        }
     }
     auto session                 = LockSession {};
     session.locked_              = locked;

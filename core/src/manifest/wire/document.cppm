@@ -64,6 +64,7 @@ struct Document {
     Option<rstd::collections::BTreeMap<String, ExternalSource<false>>> external_sources;
     Option<SourceGroups>                                               source_groups;
     Option<BuildTools>                                                 build_tools;
+    Option<NpmDependencies>                                            npm_dependencies;
     Option<Script>                                                     script;
     Option<Profiles>                                                   profile;
     Option<Vec<Condition>>                                             when;

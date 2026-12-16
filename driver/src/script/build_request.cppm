@@ -205,6 +205,7 @@ auto parse_run_request(const luato::Table& table, const Option<String>& fallback
                              "args"_str,
                              "inputs"_str,
                              "input_roots"_str,
+                             "npm"_str,
                              "outputs"_str,
                              "depfile"_str,
                              "output_cwd"_str }));
@@ -222,9 +223,14 @@ auto parse_run_request(const luato::Table& table, const Option<String>& fallback
     request.cwd         = rstd::move(cwd);
     request.tools       = rstd_try(script_handles(tools, false));
     request.input_roots = rstd_try(script_handles(roots, true));
-    request.args        = rstd_try(script_strings(args, "lito.run.args"_str));
-    request.outputs     = rstd_try(script_outputs(outputs, "lito.run.outputs"_str));
-    request.inputs      = rstd_try(script_inputs(inputs, "lito.run.inputs"_str));
+    if (table.contains("npm"_str)) {
+        auto set    = rstd_try(script_field(table.required<luato::Table>("npm"_str)));
+        auto npm    = rstd_try(script_field(set.required<luato::OpaqueHandle>("_handle"_str)));
+        request.npm = Some(BuildScriptHandle { npm.identity });
+    }
+    request.args    = rstd_try(script_strings(args, "lito.run.args"_str));
+    request.outputs = rstd_try(script_outputs(outputs, "lito.run.outputs"_str));
+    request.inputs  = rstd_try(script_inputs(inputs, "lito.run.inputs"_str));
     if (table.contains("output_cwd"_str))
         request.output_cwd = Some(rstd_try(script_field(table.required<i64>("output_cwd"_str))));
     if (table.contains("depfile"_str)) {

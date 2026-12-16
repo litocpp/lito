@@ -55,6 +55,12 @@ public:
             .join(PathBuf::from(lito::registry::registry_archive_filename(pin)).as_path());
     }
 
+    auto npm_archive(const licrypto::Sha512Digest& digest) const -> PathBuf {
+        return version_root()
+            .join(PathBuf::from("npm/sha512"_str).as_path())
+            .join(PathBuf::from(rstd::format("{}.tgz", digest)).as_path());
+    }
+
     auto registry_index(const lito::registry::RegistryPackageId& package) const
         -> SourceResult<PathBuf> {
         return Ok(

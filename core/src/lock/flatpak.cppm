@@ -182,6 +182,11 @@ auto project_flatpak_sources(const LockedProject&           project,
         rstd::collections::BTreeMap<String, RegistryFlatpakCandidate>::make();
     for (usize index {}; index < project.packages.len(); ++index) {
         const auto& package = project.packages[index];
+        if (! package.npm.is_empty()) {
+            return Err(LockError::Schema(rstd::format(
+                "Flatpak source export does not support npm dependencies of package '{}'",
+                package.name.as_str())));
+        }
         if (package.source.is_some() && package.source->is_Git()) {
             const auto& source        = package.source->as_Git();
             auto        architectures = Vec<Architecture>::make();

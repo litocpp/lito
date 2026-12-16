@@ -295,6 +295,57 @@ struct MaterializedArchiveTask {
 namespace lito::source
 {
 
+auto cache_npm_archive(const lito::npm::Pin&             pin,
+                       lito::tools::ToolResolver&        resolver,
+                       const ResolvedProcessEnvironment& environment,
+                       const PackageSourceConfig&        source_config)
+    -> SourceResult<lito::tools::acquisition::VerifiedFile> {
+    auto provided = Option<PathBuf> {};
+    for (const auto& bundle : source_config.source_bundles) {
+        auto path   = SourceBundleLayout(bundle.clone()).npm_archive(pin.sha512);
+        auto exists = rstd::fs::exists(path.as_path());
+        if (exists.is_err()) {
+            return Err(SourceError::Io("inspect npm source bundle entry"_Str,
+                                       rstd::move(path),
+                                       rstd::move(exists).unwrap_err()));
+        }
+        if (*exists) {
+            provided = Some(rstd::move(path));
+            break;
+        }
+    }
+    auto request = lito::tools::acquisition::ContentArchiveRequest {
+        .label                = rstd::format("npm {}@{}", pin.name, pin.version),
+        .url                  = pin.url.clone(),
+        .sha512               = pin.sha512.clone(),
+        .provided_source      = rstd::move(provided),
+        .download_requirement = external_source_tool_requirement(
+            HostToolCapability::HttpDownload, "npm"_str, pin.name.as_str()),
+    };
+    auto archive = lito::tools::acquisition::acquire_content_archive(
+        request, resolver, environment, source_config.network == NetworkPolicy::Offline);
+    if (archive.is_err()) return Err(acquisition_source_error(rstd::move(archive).unwrap_err()));
+    return Ok(rstd::move(archive).unwrap());
+}
+
+auto materialize_npm_archive(const lito::npm::Pin&             pin,
+                             lito::tools::ToolResolver&        resolver,
+                             const ResolvedProcessEnvironment& environment,
+                             const PackageSourceConfig&        source_config)
+    -> SourceResult<AcquiredSource> {
+    auto file        = rstd_try(cache_npm_archive(pin, resolver, environment, source_config));
+    auto requirement = external_source_tool_requirement(
+        HostToolCapability::ArchiveExtraction, "npm"_str, pin.name.as_str());
+    auto tree = lito::tools::acquisition::materialize_content_tree(
+        rstd::move(file), "package"_str, requirement, resolver, environment);
+    if (tree.is_err()) return Err(acquisition_source_error(rstd::move(tree).unwrap_err()));
+    return Ok(AcquiredSource {
+        .root      = rstd::move(tree->root),
+        .identity  = rstd::move(tree->identity),
+        .cacheable = true,
+    });
+}
+
 auto cache_archive_frontier(Vec<ArchiveSourceFetchRequest>    requests,
                             usize                             jobs,
                             lito::tools::ToolResolver&        resolver,

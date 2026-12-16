@@ -81,6 +81,7 @@ struct TreeRenderTask {
     bool                   root { false };
     Option<usize>          edge;
     Option<DependencyKind> group;
+    Option<usize>          npm;
 };
 
 auto render_tree(const TreeReport& report, const TreeRenderOptions& options)
@@ -169,6 +170,13 @@ auto render_tree(const TreeReport& report, const TreeRenderOptions& options)
             if (! task.root)
                 result.push_str(task.last ? (ascii ? "`-- "_str : "└── "_str)
                                           : (ascii ? "|-- "_str : "├── "_str));
+            if (task.npm.is_some()) {
+                const auto& pin = packages[task.node / usize(2)].npm[*task.npm];
+                result.push_str(
+                    rstd::format("{} v{} [npm]\n", pin.name.as_str(), pin.version.as_str())
+                        .as_str());
+                continue;
+            }
             if (task.group.is_some()) {
                 result.push_str(*task.group == DependencyKind::Development
                                     ? "[dev-dependencies]\n"_str
@@ -192,7 +200,7 @@ auto render_tree(const TreeReport& report, const TreeRenderOptions& options)
                     }
                 }
                 if (task.node % usize(2) != usize {}) result.push_str(" [host]"_str);
-                auto expand = ! adjacency[task.node].is_empty() &&
+                auto expand = (! adjacency[task.node].is_empty() || ! package.npm.is_empty()) &&
                               (options.depth.is_none() || task.depth < *options.depth);
                 if (expand) {
                     const auto remaining =
@@ -226,6 +234,14 @@ auto render_tree(const TreeReport& report, const TreeRenderOptions& options)
             } else {
                 for (auto edge : adjacency[task.node])
                     if (graph.dependencies[edge].kind == DependencyKind::Normal) child(edge);
+                const auto& pins = packages[task.node / usize(2)].npm;
+                for (usize index {}; index < pins.len(); ++index)
+                    children.push(TreeRenderTask {
+                        .node   = task.node,
+                        .depth  = task.depth + usize(1),
+                        .prefix = prefix.clone(),
+                        .npm    = Some(index),
+                    });
                 constexpr DependencyKind groups[] = { DependencyKind::Development,
                                                       DependencyKind::Runtime };
                 for (auto group : groups) {

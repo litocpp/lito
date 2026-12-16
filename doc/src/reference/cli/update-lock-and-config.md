@@ -17,6 +17,12 @@ For Cargo external dependencies, an output bundle contains Cargo's versioned ven
 a validated relative source configuration. Offline builds pass that configuration to Cargo without
 changing the external project's manifest or lock file.
 
+For [npm dependencies](../lito-toml/build-tools-and-external-inputs.md#npm-dependencies),
+fetch verifies each original `.tgz` against its locked SHA-512 integrity. A source bundle
+contains these original archives. Builds derive shared read-only package files from the
+verified bytes as needed. An offline build needs a matching lock and the archive in the
+local cache or a supplied source bundle.
+
 `--locked`, `--offline`, and `--frozen` have the same lock and network semantics as build. Fetch
 reuses locked Git commits and Registry releases; dependency upgrades remain the responsibility of
 `lito update`.

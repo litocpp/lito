@@ -4,6 +4,7 @@ module;
 module lito.driver;
 
 import :project;
+import :npm;
 
 import rstd;
 import lito.tools;
@@ -284,6 +285,7 @@ auto resolve_project(ProjectResolutionRequest                       request,
                                platform.processor,
                                rstd::addressof(platform.conditions)));
     }
+    rstd_try(npm::resolve_dependencies(started.selection.graph, started.external, tool_resolver));
     auto declared_sources =
         rstd_try(resolve_external_dependency_sources(started.selection.graph,
                                                      rstd::move(started.external),
@@ -924,6 +926,8 @@ auto resolve_project_metadata(ResolvedProjectSession         session,
                                                                   cmake_find_install_prefix));
     auto assets         = rstd::move(external_usage.assets);
     auto provenance     = rstd::move(external_usage.provenance);
+    auto npm_sources    = rstd_try(npm::prepare_roots(
+        project.graph, project.selected_package_names, inputs.resolver, inputs.sources));
     auto metadata = cpp::adapt_package_graph_metadata(rstd::move(project.graph),
                                                       project.selected_package_names,
                                                       project.selected_targets,
@@ -938,6 +942,7 @@ auto resolve_project_metadata(ResolvedProjectSession         session,
     if (metadata.is_err()) {
         return Err(rstd::into<ProjectError>(rstd::move(metadata).unwrap_err()));
     }
+    metadata->npm_sources         = rstd::move(npm_sources);
     metadata->unavailable_targets = rstd::move(project.unavailable_targets);
     metadata->target_triple       = session.platform.effective_target.triple.clone();
     return Ok(ResolvedProjectMetadata {

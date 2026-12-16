@@ -29,6 +29,7 @@ A package manifest accepts:
   `[external-dependencies.cargo.NAME]`;
 - `[external-sources.NAME]` and `[source-groups.NAME]`;
 - `[build-tools.NAME]`;
+- `[npm-dependencies]`;
 - `[profile]` and `[profile.NAME]`.
 
 ## Workspace top-level fields

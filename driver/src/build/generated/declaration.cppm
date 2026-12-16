@@ -107,15 +107,86 @@ auto ToolActionSession::external_source_file(BuildScriptHandle source_handle, St
         return Err(BuildScriptError::BuildToolAction(BuildToolActionError::InvalidRequest(
             "external source handle does not belong to this build script"_Str)));
     }
+    return source_file(*source, rstd::move(relative));
+}
+
+auto resolve_action_input_root(const cpp::ExternalSourceRoot& source)
+    -> BuildScriptResult<ResolvedActionInputRoot> {
+    auto canonical = rstd::fs::canonicalize(source.root.as_path());
+    if (canonical.is_err()) {
+        return Err(BuildScriptError::Io("resolve build-tool input root"_Str,
+                                        source.root.clone(),
+                                        rstd::move(canonical).unwrap_err()));
+    }
+    auto inspected = rstd::fs::symlink_metadata(canonical->as_path());
+    if (inspected.is_err() || ! inspected->is_dir()) {
+        return Err(BuildScriptError::BuildToolAction(BuildToolActionError::InvalidInput(
+            canonical->clone(), "build-tool input root is not a directory"_Str)));
+    }
+    return Ok(ResolvedActionInputRoot {
+        .source = rstd::addressof(source),
+        .path   = rstd::move(canonical).unwrap(),
+    });
+}
+
+auto ToolActionSession::npm_dependencies(BuildScriptHandle target)
+    -> BuildScriptResult<BuildScriptHandle> {
+    auto index = target_index(target);
+    if (index.is_none()) {
+        return Err(BuildScriptError::BuildToolAction(BuildToolActionError::InvalidRequest(
+            "target handle does not belong to this build script"_Str)));
+    }
+    const auto& package = metadata_->targets[*index].id.package;
+    for (const auto& set : npm_dependencies_) {
+        if (set->package == package.as_str())
+            return Ok(BuildScriptHandle { .identity = rstd::addressof(*set) });
+    }
+    auto roots = Vec<ResolvedActionInputRoot>::make();
+    for (const auto& source : metadata_->npm_sources) {
+        if (source.package_name == package.as_str())
+            roots.push(rstd_try(resolve_action_input_root(source)));
+    }
+    rstd::slice_::sort_unstable_by(roots.as_mut_slice().as_mut_ref(),
+                                   [](const auto& left, const auto& right) {
+                                       return left.source->name < right.source->name;
+                                   });
+    auto set = Box<NpmDependencySet>::make(
+        NpmDependencySet { .package = package.clone(), .roots = rstd::move(roots) });
+    auto handle = BuildScriptHandle { .identity = rstd::addressof(*set) };
+    npm_dependencies_.push(rstd::move(set));
+    return Ok(handle);
+}
+
+auto ToolActionSession::npm_dependency_set(BuildScriptHandle handle) const
+    -> BuildScriptResult<const NpmDependencySet*> {
+    for (const auto& set : npm_dependencies_) {
+        if (rstd::addressof(*set) == handle.identity) return Ok(rstd::addressof(*set));
+    }
+    return Err(BuildScriptError::BuildToolAction(BuildToolActionError::InvalidRequest(
+        "expected npm dependencies from lito.npm_dependencies(target)"_Str)));
+}
+
+auto ToolActionSession::npm_file(BuildScriptHandle dependencies, ref<str> name, String relative)
+    -> BuildScriptResult<BuildScriptHandle> {
+    auto set = rstd_try(npm_dependency_set(dependencies));
+    for (const auto& root : set->roots) {
+        if (root.source->name == name) return source_file(*root.source, rstd::move(relative));
+    }
+    return Err(BuildScriptError::BuildToolAction(BuildToolActionError::InvalidRequest(rstd::format(
+        "package '{}' has no direct npm dependency '{}'", set->package.as_str(), name))));
+}
+
+auto ToolActionSession::source_file(const cpp::ExternalSourceRoot& source, String relative)
+    -> BuildScriptResult<BuildScriptHandle> {
     auto normalized =
         rstd_try(normal_relative_path(rstd::move(relative), "external source file"_str));
-    auto source_root = rstd::fs::canonicalize(source->root.as_path());
+    auto source_root = rstd::fs::canonicalize(source.root.as_path());
     if (source_root.is_err()) {
         return Err(BuildScriptError::Io("resolve external source root"_Str,
-                                        PathBuf::from(source->root.as_path()),
+                                        source.root.clone(),
                                         rstd::move(source_root).unwrap_err()));
     }
-    auto requested = source->root.join(normalized.as_path());
+    auto requested = source.root.join(normalized.as_path());
     auto inspected = rstd::fs::symlink_metadata(requested.as_path());
     if (inspected.is_err() || inspected->is_symlink() || ! inspected->is_file()) {
         return Err(BuildScriptError::BuildToolAction(BuildToolActionError::InvalidInput(
@@ -132,7 +203,7 @@ auto ToolActionSession::external_source_file(BuildScriptHandle source_handle, St
             canonical->clone(), "external source path escapes source root"_Str)));
     }
     auto owned  = Box<ResolvedExternalSourceFile>::make(ResolvedExternalSourceFile {
-        .source   = source,
+        .source   = rstd::addressof(source),
         .relative = rstd::move(normalized),
         .path     = rstd::move(canonical).unwrap(),
     });
@@ -893,21 +964,19 @@ auto ToolActionSession::run(RunScriptRequest request) -> BuildScriptResult<ToolA
                              source->package_name.as_str(),
                              package->as_str()))));
         }
-        auto canonical = rstd::fs::canonicalize(source->root.as_path());
-        if (canonical.is_err()) {
-            return Err(BuildScriptError::Io("resolve build-tool input root"_Str,
-                                            PathBuf::from(source->root.as_path()),
-                                            rstd::move(canonical).unwrap_err()));
-        }
-        auto inspected = rstd::fs::symlink_metadata(canonical->as_path());
-        if (inspected.is_err() || ! inspected->is_dir()) {
-            return Err(BuildScriptError::BuildToolAction(BuildToolActionError::InvalidInput(
-                canonical->clone(), "build-tool input root is not a directory"_Str)));
-        }
-        input_roots.push(ResolvedActionInputRoot {
-            .source = source,
-            .path   = rstd::move(canonical).unwrap(),
-        });
+        input_roots.push(rstd_try(resolve_action_input_root(*source)));
+    }
+    const NpmDependencySet* npm = nullptr;
+    if (request.npm.is_some()) {
+        npm = rstd_try(npm_dependency_set(*request.npm));
+        if (npm->package != package->as_str())
+            return Err(BuildScriptError::BuildToolAction(BuildToolActionError::InvalidRequest(
+                rstd::format("npm dependencies belong to package '{}', requested by '{}'",
+                             npm->package.as_str(),
+                             package->as_str()))));
+        if (request.output_cwd.is_some())
+            return Err(BuildScriptError::BuildToolAction(BuildToolActionError::InvalidRequest(
+                "lito.run.npm needs its own working directory and cannot use output_cwd"_Str)));
     }
     auto package_root = find_package_root(*metadata_, package->as_str());
     if (package_root.is_none()) {
@@ -1088,6 +1157,17 @@ auto ToolActionSession::run(RunScriptRequest request) -> BuildScriptResult<ToolA
         identity_text.push_ascii(':');
         identity_text.push_str(root.path.as_path().to_string_lossy().as_str());
     }
+    if (npm != nullptr) {
+        identity_text.push_str("\nnpm-pnp:v1"_str);
+        for (const auto& root : npm->roots) {
+            identity_text.push_str("\nnpm:"_str);
+            identity_text.push_str(root.source->name.as_str());
+            identity_text.push_ascii(':');
+            identity_text.push_str(root.source->identity.as_str());
+            identity_text.push_ascii(':');
+            identity_text.push_str(root.path.as_path().to_string_lossy().as_str());
+        }
+    }
     for (usize index {}; index < input_records.len(); ++index) {
         identity_text.push_ascii('\n');
         identity_text.push_str(input_records[index].path.as_path().to_string_lossy().as_str());
@@ -1135,6 +1215,7 @@ auto ToolActionSession::run(RunScriptRequest request) -> BuildScriptResult<ToolA
         .tool                     = Some(rstd::move(primary_tool)),
         .tools                    = rstd::move(secondary_tools),
         .input_roots              = rstd::move(input_roots),
+        .npm                      = npm,
         .arguments                = rstd::move(arguments),
         .inputs                   = rstd::move(input_records),
         .outputs                  = output_paths.clone(),

@@ -152,12 +152,13 @@ struct Impl<serde::Deserialize, lito::manifest::wire::DocumentInput<Embedded>> {
         auto external_sources =
             serde::OptionalField<rstd::collections::BTreeMap<String, ExternalSource<false>>>(
                 "external-sources"_str);
-        auto source_groups = serde::OptionalField<SourceGroups>("source-groups"_str);
-        auto build_tools   = serde::OptionalField<BuildTools>("build-tools"_str);
-        auto script        = serde::OptionalField<Script>("script"_str);
-        auto profile       = serde::OptionalField<Profiles>("profile"_str);
-        auto when          = serde::OptionalField<Vec<Condition>>("when"_str);
-        auto features      = serde::OptionalField<Features>("features"_str);
+        auto source_groups    = serde::OptionalField<SourceGroups>("source-groups"_str);
+        auto build_tools      = serde::OptionalField<BuildTools>("build-tools"_str);
+        auto npm_dependencies = serde::OptionalField<NpmDependencies>("npm-dependencies"_str);
+        auto script           = serde::OptionalField<Script>("script"_str);
+        auto profile          = serde::OptionalField<Profiles>("profile"_str);
+        auto when             = serde::OptionalField<Vec<Condition>>("when"_str);
+        auto features         = serde::OptionalField<Features>("features"_str);
         rstd_try(serde::deserialize_record(d,
                                            serde::UnknownFieldPolicy::Reject,
                                            workspace,
@@ -179,6 +180,7 @@ struct Impl<serde::Deserialize, lito::manifest::wire::DocumentInput<Embedded>> {
                                            external_sources,
                                            source_groups,
                                            build_tools,
+                                           npm_dependencies,
                                            script,
                                            profile,
                                            when,
@@ -202,6 +204,7 @@ struct Impl<serde::Deserialize, lito::manifest::wire::DocumentInput<Embedded>> {
             .external_sources      = external_sources.take(),
             .source_groups         = source_groups.take(),
             .build_tools           = build_tools.take(),
+            .npm_dependencies      = npm_dependencies.take(),
             .script                = script.take(),
             .profile               = profile.take(),
             .when                  = when.take(),
@@ -236,6 +239,8 @@ struct Impl<serde::Deserialize, lito::manifest::wire::DocumentInput<Embedded>> {
                 return Err(d.unknown_field(source_groups.names().canonical()));
             if (result.build_tools.is_some())
                 return Err(d.unknown_field(build_tools.names().canonical()));
+            if (result.npm_dependencies.is_some())
+                return Err(d.unknown_field(npm_dependencies.names().canonical()));
             if (result.script.is_some()) return Err(d.unknown_field(script.names().canonical()));
             if (result.when.is_some()) return Err(d.unknown_field(when.names().canonical()));
             if (result.features.is_some())

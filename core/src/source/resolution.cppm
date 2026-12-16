@@ -5,6 +5,7 @@ import :source.git;
 import :source.config;
 import :source.error;
 import :registry.release;
+import :npm;
 
 using namespace rstd::prelude;
 
@@ -23,6 +24,7 @@ struct SourceResolutionOptions {
     SourceMaterializationPolicy materialization { SourceMaterializationPolicy::Materialize };
     Vec<GitSourcePin>           git_sources;
     Vec<lito::registry::RegistryReleasePin> registry_sources;
+    Vec<lito::npm::LockedPin>               npm_sources;
     PackageSourceConfig                     sources;
 
     auto clone() const -> SourceResolutionOptions {
@@ -44,7 +46,12 @@ struct SourceResolutionOptions {
             .materialization  = materialization,
             .git_sources      = rstd::move(pins),
             .registry_sources = rstd::move(registry_pins),
-            .sources          = sources.clone(),
+            .npm_sources      = npm_sources.iter()
+                                    .map([](auto entry) {
+                                   return entry->clone();
+                               })
+                               .collect<Vec<lito::npm::LockedPin>>(),
+            .sources = sources.clone(),
         };
     }
 };

@@ -4,6 +4,7 @@ module;
 module lito.driver:build.generated.execution;
 
 import :build.generated;
+import :build.generated.npm;
 
 using namespace rstd::prelude;
 using namespace rstd::literals;
@@ -86,7 +87,8 @@ auto ToolActionSession::publish_actions(BuildActionGraph&        graph,
         };
         if (action.tool.is_some()) rstd_try(append_tool(*action.tool));
         for (const auto& tool : action.tools) rstd_try(append_tool(tool));
-        for (const auto& root : action.input_roots) {
+        const auto append_root =
+            [&](const ResolvedActionInputRoot& root) -> BuildScriptResult<empty> {
             auto artifact = graph.add_artifact(BuildArtifactSpec {
                 .identity = rstd::format(
                     "input-root:{}:{}", root.source->identity.as_str(), root.path.as_path()),
@@ -99,6 +101,11 @@ auto ToolActionSession::publish_actions(BuildActionGraph&        graph,
                 return Err(BuildScriptError::Message(rstd::format("{}", artifact.unwrap_err())));
             }
             inputs.emplace_back(*artifact);
+            return Ok(empty {});
+        };
+        for (const auto& root : action.input_roots) rstd_try(append_root(root));
+        if (action.npm != nullptr) {
+            for (const auto& root : action.npm->roots) rstd_try(append_root(root));
         }
         for (const auto& input : action.inputs) {
             if (input.artifact.is_some()) {
@@ -329,7 +336,8 @@ auto ToolActionSession::current_action_dependencies(const RegisteredAction& acti
 }
 
 auto ToolActionSession::render_process_invocation(const RegisteredAction& action,
-                                                  ref<rstd::path::Path>   staging) const
+                                                  ref<rstd::path::Path>   staging,
+                                                  const Vec<PathBuf>&     staged_inputs) const
     -> BuildScriptResult<Vec<String>> {
     auto invocation = Vec<String>::make();
     if (action.tool.is_none() || action.tool->executable.is_empty()) {
@@ -397,10 +405,10 @@ auto ToolActionSession::render_process_invocation(const RegisteredAction& action
             replaced_output = true;
         }
         for (usize input_index {}; input_index < action.inputs.len(); ++input_index) {
-            auto marker = rstd::format("@INPUT:{}@", input_index + usize(1));
-            replace_all(argument,
-                        marker.as_str(),
-                        action.inputs[input_index].path.as_path().to_string_lossy().as_str());
+            auto        marker = rstd::format("@INPUT:{}@", input_index + usize(1));
+            const auto& input  = staged_inputs.is_empty() ? action.inputs[input_index].path
+                                                          : staged_inputs[input_index];
+            replace_all(argument, marker.as_str(), input.as_path().to_string_lossy().as_str());
         }
         for (usize tool_index {}; tool_index < action.tools.len(); ++tool_index) {
             auto marker = rstd::format("@TOOL:{}@", tool_index + usize(1));
@@ -597,8 +605,16 @@ auto ToolActionSession::execute_action(const RegisteredAction& action) const
     }
 
     if (action.kind == RegisteredActionKind::Process) {
-        auto invocation = rstd_try(render_process_invocation(action, staging.as_path()));
         auto process_working_directory = action.working_directory.clone();
+        auto staged_inputs             = Vec<PathBuf>::make();
+        if (action.npm != nullptr) {
+            auto workspace = rstd_try(
+                prepare_npm_action(action, action_root.as_path(), generated_root.as_path()));
+            process_working_directory = rstd::move(workspace.working_directory);
+            staged_inputs             = rstd::move(workspace.inputs);
+        }
+        auto invocation =
+            rstd_try(render_process_invocation(action, staging.as_path(), staged_inputs));
         if (action.output_working_directory.is_some()) {
             auto output = staging.join(action.outputs[*action.output_working_directory].as_path());
             process_working_directory = PathBuf::from(output.as_path().parent().unwrap());

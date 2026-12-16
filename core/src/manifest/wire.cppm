@@ -29,7 +29,8 @@ struct BuildTool {
     Option<String>                                                condition;
 };
 
-using BuildTools = rstd::collections::BTreeMap<String, BuildTool>;
+using BuildTools      = rstd::collections::BTreeMap<String, BuildTool>;
+using NpmDependencies = rstd::collections::BTreeMap<String, String>;
 
 struct TargetSourceCondition {
     String      condition;

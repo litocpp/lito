@@ -20,6 +20,13 @@ struct External {
     Option<String>      checksum;
 };
 
+struct Npm {
+    String name;
+    String version;
+    String url;
+    String integrity;
+};
+
 struct Package {
     String         name;
     Option<String> version;
@@ -28,6 +35,7 @@ struct Package {
     Vec<String>    dependencies;
     Vec<String>    runtime_dependencies;
     Vec<External>  externals;
+    Vec<Npm>       npm;
 };
 
 struct Document {
@@ -94,6 +102,13 @@ auto append_package(String& output, const lito::lock::wire::Package& package) ->
         append_strings_field(output, "runtime-dependencies"_str, package.runtime_dependencies);
     }
     for (const auto& external : package.externals) append_external(output, external);
+    for (const auto& dependency : package.npm) {
+        output.push_str("\n[[packages.npm]]\n"_str);
+        append_string_field(output, "name"_str, dependency.name.as_str());
+        append_string_field(output, "version"_str, dependency.version.as_str());
+        append_string_field(output, "url"_str, dependency.url.as_str());
+        append_string_field(output, "integrity"_str, dependency.integrity.as_str());
+    }
 }
 
 auto lito::lock::wire::encode(const Document& document) -> String {
@@ -130,6 +145,26 @@ struct Impl<serde::Deserialize, lito::lock::wire::External> {
 };
 
 template<>
+struct Impl<serde::Deserialize, lito::lock::wire::Npm> {
+    template<typename Deserializer>
+    static auto deserialize(Deserializer& deserializer)
+        -> Result<lito::lock::wire::Npm, typename Deserializer::error_type> {
+        auto name      = serde::RequiredField<String>("name"_str);
+        auto version   = serde::RequiredField<String>("version"_str);
+        auto url       = serde::RequiredField<String>("url"_str);
+        auto integrity = serde::RequiredField<String>("integrity"_str);
+        rstd_try(serde::deserialize_record(
+            deserializer, serde::UnknownFieldPolicy::Reject, name, version, url, integrity));
+        return Ok(lito::lock::wire::Npm {
+            .name      = rstd_try(name.take(deserializer)),
+            .version   = rstd_try(version.take(deserializer)),
+            .url       = rstd_try(url.take(deserializer)),
+            .integrity = rstd_try(integrity.take(deserializer)),
+        });
+    }
+};
+
+template<>
 struct Impl<serde::Deserialize, lito::lock::wire::Package> {
     template<typename Deserializer>
     static auto deserialize(Deserializer& deserializer)
@@ -137,6 +172,7 @@ struct Impl<serde::Deserialize, lito::lock::wire::Package> {
         auto checksum     = serde::OptionalField<String>("checksum"_str);
         auto dependencies = serde::OptionalField<Vec<String>>("dependencies"_str);
         auto externals    = serde::OptionalField<Vec<lito::lock::wire::External>>("externals"_str);
+        auto npm          = serde::OptionalField<Vec<lito::lock::wire::Npm>>("npm"_str);
         auto name         = serde::RequiredField<String>("name"_str);
         auto runtime_dependencies = serde::OptionalField<Vec<String>>("runtime-dependencies"_str);
         auto source               = serde::OptionalField<String>("source"_str);
@@ -146,12 +182,14 @@ struct Impl<serde::Deserialize, lito::lock::wire::Package> {
                                            checksum,
                                            dependencies,
                                            externals,
+                                           npm,
                                            name,
                                            runtime_dependencies,
                                            source,
                                            version));
         auto dependency_values = dependencies.take();
         auto external_values   = externals.take();
+        auto npm_values        = npm.take();
         auto runtime_values    = runtime_dependencies.take();
         return Ok(lito::lock::wire::Package {
             .name         = rstd_try(name.take(deserializer)),
@@ -164,6 +202,8 @@ struct Impl<serde::Deserialize, lito::lock::wire::Package> {
                                                              : Vec<String>::make(),
             .externals = external_values.is_some() ? rstd::move(external_values).unwrap()
                                                    : Vec<lito::lock::wire::External>::make(),
+            .npm       = npm_values.is_some() ? rstd::move(npm_values).unwrap()
+                                              : Vec<lito::lock::wire::Npm>::make(),
         });
     }
 };

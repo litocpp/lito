@@ -15,6 +15,7 @@ export import :dependency;
 export import :lock;
 export import :lock.flatpak;
 export import :manifest;
+export import :npm;
 export import :package;
 export import :parse;
 export import :registry;

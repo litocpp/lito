@@ -147,6 +147,53 @@ The alias is used by `build.lua`; the script does not discover an arbitrary exec
 download directory. Host tool downloads participate in source acquisition and offline/source-bundle
 policy.
 
+## Bundling JavaScript with esbuild
+
+Declare a host esbuild and the JavaScript packages in the same `lito.toml`. This example uses
+a local esbuild. The downloaded host tool form also works.
+
+```toml
+[build-tools.esbuild]
+path = "esbuild"
+
+[npm-dependencies]
+"highlight.js" = "11.12.0"
+```
+
+For a library named `web`, use the package handle in `build.lua` to bundle the application and
+copy the license alongside it.
+
+```lua
+local target = lito.target({ kind = "lib", name = "web" })
+local packages = lito.npm_dependencies(target)
+local app = lito.run({
+  tool = lito.tool("esbuild"),
+  cwd = "src",
+  npm = packages,
+  inputs = { "app.ts", "highlight.ts" },
+  args = { "app.ts", "--bundle", "--outfile=@OUTPUT@" },
+  outputs = { "static/app.js" },
+})
+local license = lito.copy({
+  input = packages.file("highlight.js", "LICENSE"),
+  output = "static/highlight-LICENSE.txt",
+})
+```
+
+In `src/highlight.ts` use imports such as `import core from "highlight.js/lib/core"`.
+The `npm` field gives this action a private working directory. List all local inputs, including
+imported files and any required configuration, relative to `cwd`. Lito stages them with their
+relative paths and writes an action-local `.pnp.data.json` for esbuild. Explicitly include any
+`tsconfig.json` or `package.json` that supplies local aliases. A working-directory input named
+`.pnp.data.json`, `.pnp.js` or `.pnp.cjs` would shadow the mapping and is rejected. This mode is
+incompatible with `output_cwd`. The package handle belongs to the target's package.
+
+esbuild 0.28.1 can read this mapping directly. It handles package exports, conditions and
+subpaths without a Node.js runtime or a project `node_modules` directory. Only direct packages
+declared by the owner are available through the mapping. Changes to the mapping invalidate
+actions that use it. `packages.file(name, path)` returns an input handle for a regular file
+inside the named package. Pass `app.outputs[1]` and `license.output` to downstream actions.
+
 ## Compiler plugin outputs
 
 A build script can consume files produced while compiling a direct library dependency.

@@ -9,6 +9,7 @@ import rstd;
 import rstd.serde;
 import :manifest.dependency;
 import :manifest.error;
+import :npm;
 import :package.identity;
 import :dependency.consumption;
 import :dependency.cargo;
@@ -343,6 +344,26 @@ auto parse_external_source_requirement(wire::ExternalSourceFields& specification
     }
     return Ok(lito::dependency::ExternalSourceRequirement::ArchitectureArchives(
         rstd::move(archives).unwrap()));
+}
+
+auto parse_npm_dependencies(Option<wire::NpmDependencies> value)
+    -> ManifestSchemaResult<Vec<lito::npm::Requirement>> {
+    auto dependencies = Vec<lito::npm::Requirement>::make();
+    if (value.is_none()) return Ok(rstd::move(dependencies));
+    auto root = DataPath().with_field("npm-dependencies"_str);
+    for (auto name : value->keys()) {
+        const auto version = value->get(name->as_str()).unwrap_unchecked();
+        if (! lito::npm::valid_name(name->as_str())) {
+            return Err(ManifestSchemaError::Data(rstd::serde::Error::invalid_value(
+                root.with_map_key(name->as_str()), "invalid npm package name"_str)));
+        }
+        if (! lito::npm::valid_exact_version(version->as_str())) {
+            return Err(ManifestSchemaError::Data(rstd::serde::Error::invalid_value(
+                root.with_map_key(name->as_str()), "expected an exact npm version"_str)));
+        }
+        dependencies.push(lito::npm::Requirement { name->clone(), version->clone() });
+    }
+    return Ok(rstd::move(dependencies));
 }
 
 auto parse_package_external_sources(

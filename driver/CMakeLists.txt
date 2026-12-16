@@ -159,6 +159,7 @@ target_sources(
          src/build/generated/depfile.cppm
          src/build/generated/mod.cppm
          src/build/generated/declaration.cppm
+         src/build/generated/npm.cppm
          src/build/generated/execution.cppm
          src/build/script/declaration.cppm
          src/pack/elf.cppm
@@ -181,6 +182,7 @@ target_sources(
          src/command/doc_tool.cppm
          src/install/catalog.cppm
          src/install/publication.cppm
+         src/npm/mod.cppm
          src/project/mod.cppm
          src/sdk/mod.cppm)
 target_link_libraries(

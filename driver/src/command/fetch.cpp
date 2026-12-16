@@ -4,6 +4,7 @@ module;
 module lito.driver;
 
 import rstd;
+import licrypto;
 import lito.core;
 import lito.tools;
 import lito.tools.cargo;
@@ -16,6 +17,7 @@ import :build.host_tool;
 import :build.event;
 import :registry.blob;
 import :registry.index;
+import :source.acquisition;
 
 using namespace rstd::prelude;
 using namespace rstd::literals;
@@ -337,11 +339,17 @@ auto staging_directory(ref<rstd::path::Path> destination) -> CommandResult<PathB
     return Err(CommandError::Message("cannot reserve source bundle staging directory"_Str));
 }
 
+struct NpmBundleEntry {
+    licrypto::Sha512Digest checksum;
+    PathBuf                archive;
+};
+
 auto write_source_bundle(ref<rstd::path::Path>                               destination,
                          const lito::package::ResolvedPackageGraph&          graph,
                          const PreparedExternalDependencySources&            externals,
                          const Vec<lito::source::ArchiveSourceFetchRequest>& archive_requests,
                          const Vec<lito::tools::acquisition::VerifiedFile>&  archive_files,
+                         const Vec<NpmBundleEntry>&                          npm_files,
                          const CargoFetchOutcome&                            cargo,
                          bool                                                cargo_offline,
                          const Option<config::LitoBootstrapConfig>&          registries,
@@ -427,6 +435,12 @@ auto write_source_bundle(ref<rstd::path::Path>                               des
             return Err(rstd::move(copied).unwrap_err());
         }
         archived.insert(rstd::move(key), empty {});
+        ++entries;
+    }
+
+    for (const auto& entry : npm_files) {
+        auto destination_path = layout.npm_archive(entry.checksum);
+        rstd_try(copy_bundle_file(entry.archive.as_path(), destination_path.as_path()));
         ++entries;
     }
 
@@ -535,6 +549,7 @@ auto write_source_bundle(ref<rstd::path::Path>                               des
 struct FetchInputs {
     PreparedExternalDependencySources            external;
     Vec<lito::source::ArchiveSourceFetchRequest> archives;
+    Vec<NpmBundleEntry>                          npm_files;
     CargoFetchOutcome                            cargo;
 };
 
@@ -545,7 +560,26 @@ auto collect_fetch_inputs(FetchInputs&               inputs,
                           lito::tools::ToolResolver& resolver) -> CommandResult<empty> {
     auto&       selection   = project.selection;
     const auto& environment = resolver.environment();
-    auto        external    = prepare_external_dependency_sources(
+    for (const auto& package : selection.graph.packages) {
+        if (package.npm.is_empty() ||
+            ! selected_package(selection.selected_package_names, package.manifest.name.as_str()))
+            continue;
+        for (const auto& pin : package.npm) {
+            if (inputs.npm_files.iter().any([&](auto entry) {
+                    return entry->checksum == pin.sha512;
+                }))
+                continue;
+            auto file = source::cache_npm_archive(pin, resolver, environment, request.sources);
+            if (file.is_err())
+                return Err(CommandError::Message(rstd::format("npm '{} -> {}@{}': {}",
+                                                              package.manifest.name.as_str(),
+                                                              pin.name.as_str(),
+                                                              pin.version.as_str(),
+                                                              rstd::move(file).unwrap_err())));
+            inputs.npm_files.push(NpmBundleEntry { pin.sha512.clone(), rstd::move(file->path) });
+        }
+    }
+    auto external = prepare_external_dependency_sources(
         selection.graph,
         selection.selected_package_names,
         rstd::move(project.external_sources),
@@ -649,12 +683,14 @@ auto fetch_dependencies(const FetchRequest& request) -> CommandResult<FetchSumma
     const auto& prepared             = inputs.external;
     auto        entries              = rstd_try(fetch_entry_count(
         resolved.selection.graph, prepared, archive_requests, cargo.entries.len()));
+    entries += inputs.npm_files.len();
     if (request.destination.is_SourceBundle()) {
         entries = rstd_try(write_source_bundle(request.destination.as_SourceBundle().path.as_path(),
                                                resolved.selection.graph,
                                                prepared,
                                                archive_requests,
                                                archive_files,
+                                               inputs.npm_files,
                                                cargo,
                                                request.cargo.offline,
                                                request.registries,

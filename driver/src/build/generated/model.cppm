@@ -95,6 +95,11 @@ struct ResolvedActionInputRoot {
     PathBuf                        path;
 };
 
+struct NpmDependencySet {
+    String                       package;
+    Vec<ResolvedActionInputRoot> roots;
+};
+
 enum class RegisteredActionKind
 {
     Process,
@@ -133,6 +138,7 @@ struct RegisteredAction {
     Option<ResolvedActionTool>       tool;
     Vec<ResolvedActionTool>          tools;
     Vec<ResolvedActionInputRoot>     input_roots;
+    const NpmDependencySet*          npm {};
     Vec<String>                      arguments;
     Vec<ResolvedActionInput>         inputs;
     Vec<PathBuf>                     outputs;
@@ -212,6 +218,7 @@ struct RunScriptRequest {
     Vec<DeclaredActionOutput>    outputs;
     Vec<BuildScriptHandle>       tools;
     Vec<BuildScriptHandle>       input_roots;
+    Option<BuildScriptHandle>    npm;
     Option<i64>                  output_cwd;
     Option<ActionDepfileRequest> depfile;
 };

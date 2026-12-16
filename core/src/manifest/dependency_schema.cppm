@@ -3,6 +3,8 @@ module lito.core:manifest.dependency_schema;
 import rstd;
 import :manifest.dependency;
 import :manifest.error;
+import :manifest.wire;
+import :npm;
 import :manifest.wire.dependency;
 import :manifest.wire.document;
 import :manifest.wire.external;
@@ -47,6 +49,9 @@ auto parse_dependencies(
 auto parse_dependencies(
     Option<rstd::collections::BTreeMap<String, wire::Dependency<wire::DependencyMode::Development>>>
         value) -> ManifestSchemaResult<ParsedDependencies>;
+
+auto parse_npm_dependencies(Option<wire::NpmDependencies> value)
+    -> ManifestSchemaResult<Vec<lito::npm::Requirement>>;
 
 auto parse_package_external_sources(
     Option<rstd::collections::BTreeMap<String, wire::ExternalSource<false>>> value,

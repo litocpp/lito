@@ -153,16 +153,19 @@ TEST_F(Lock, VersionOneUsesPackageNames) {
     auto lock = rstd::fs::read_to_string(
         fixture->root.join(PathBuf::from("lito.lock"_str).as_path()).as_path());
     ASSERT_TRUE(lock.is_ok());
-    EXPECT_TRUE(lock->as_str().contains("version = 1"_str));
-    EXPECT_TRUE(lock->as_str().contains("\"fixture-lock-dependency\""_str));
-    EXPECT_TRUE(lock->as_str().contains(
-        "name = \"fixture-lock\"\nversion = \"1.0.0\"\ndependencies = ["_str));
-    EXPECT_FALSE(lock->as_str().contains("lito-pkg-"_str));
-    EXPECT_FALSE(lock->as_str().contains("id = "_str));
-    EXPECT_FALSE(lock->as_str().contains("source = "_str));
-    EXPECT_FALSE(lock->as_str().contains("manifest = "_str));
-    EXPECT_FALSE(lock->as_str().contains("[[packages.externals]]"_str));
-    EXPECT_FALSE(lock->as_str().contains("runtime-dependencies = "_str));
+    EXPECT_EQ(lock->as_str(), R"toml(version = 1
+
+[[packages]]
+name = "fixture-lock"
+version = "1.0.0"
+dependencies = [
+  "fixture-lock-dependency",
+]
+
+[[packages]]
+name = "fixture-lock-dependency"
+version = "1.0.0"
+)toml"_str);
 
     auto loaded = lito::lock::load_locked_project(fixture->root.as_path());
     ASSERT_TRUE(loaded.is_ok());
@@ -171,8 +174,80 @@ TEST_F(Lock, VersionOneUsesPackageNames) {
         if (package.name.as_str() == "fixture-lock"_str) root = rstd::addressof(package);
     }
     ASSERT_NE(root, nullptr);
+    EXPECT_TRUE(root->npm.is_empty());
     ASSERT_EQ(root->dependencies.len(), usize(1));
     EXPECT_EQ(root->dependencies[usize {}].as_str(), "fixture-lock-dependency"_str);
+}
+
+TEST_F(Lock, NpmPinsAreSortedAndScopedToTheDeclaringPackage) {
+    auto fixture = project_with_dependency("npm-pins"_str);
+    ASSERT_TRUE(fixture.is_ok());
+    auto root    = fixture->root.as_path();
+    auto session = lito::lock::load_lock_session(root, false);
+    ASSERT_TRUE(session.is_ok());
+    auto graph = lito::package::resolve_package_graph(root, session->take_resolution_options());
+    ASSERT_TRUE(graph.is_ok());
+    auto digest = licrypto::sha512_digest("abc"_str).unwrap();
+    for (auto& package : graph->packages) {
+        auto primary = package.manifest.name.as_str() == "fixture-lock"_str;
+        auto version = primary ? "1.2.3"_str : "2.3.4"_str;
+        auto url     = rstd::format("https://registry.npmjs.org/pkg/-/pkg-{}.tgz", version);
+        package.npm.push(lito::npm::Pin { "pkg"_Str,
+                                          String::make(version),
+                                          lito::npm::parse_tarball_url(url.as_str()).unwrap(),
+                                          digest.clone() });
+        if (primary) {
+            package.npm.push(lito::npm::Pin {
+                "@scope/lib"_Str,
+                "1.0.0"_Str,
+                lito::npm::parse_tarball_url(
+                    "https://registry.npmjs.org/@scope/lib/-/lib-1.0.0.tgz"_str)
+                    .unwrap(),
+                digest.clone(),
+            });
+        }
+    }
+    ASSERT_TRUE(lito::lock::sync_lock(*graph, rstd::move(session).unwrap()).is_ok());
+    auto loaded = lito::lock::load_locked_project(root);
+    ASSERT_TRUE(loaded.is_ok());
+    ASSERT_EQ(loaded->packages.len(), usize(2));
+    const auto& first = loaded->packages[usize {}].npm;
+    ASSERT_EQ(first.len(), usize(2));
+    EXPECT_EQ(first[usize {}].name.as_str(), "@scope/lib"_str);
+    EXPECT_EQ(first[usize(1)].version.as_str(), "1.2.3"_str);
+    EXPECT_TRUE(first[usize(1)].sha512 == digest);
+    EXPECT_TRUE(lito::lock::project_flatpak_sources(*loaded).is_err());
+    auto locked = lito::lock::load_lock_session(root, true);
+    ASSERT_TRUE(locked.is_ok());
+    auto options = locked->take_resolution_options().clone();
+    ASSERT_EQ(options.npm_sources.len(), usize(3));
+    EXPECT_EQ(options.npm_sources[usize(2)].owner.as_str(), "fixture-lock-dependency"_str);
+    EXPECT_EQ(options.npm_sources[usize(2)].pin.version.as_str(), "2.3.4"_str);
+    auto result = lito::lock::sync_lock(*graph, rstd::move(locked).unwrap());
+    ASSERT_TRUE(result.is_ok());
+    EXPECT_EQ(*result, lito::lock::LockStatus::Unchanged);
+}
+
+TEST_F(Lock, NpmPinsRejectDuplicatesAndInvalidSources) {
+    auto integrity = lito::npm::format_integrity(licrypto::sha512_digest("abc"_str).unwrap());
+    auto entry     = rstd::format(R"toml([[packages.npm]]
+name = "pkg"
+version = "1.0.0"
+url = "https://registry.npmjs.org/pkg/-/pkg-1.0.0.tgz"
+integrity = "{}"
+)toml",
+                                  integrity.as_str());
+    auto document  = rstd::format(
+        "version = 1\n[[packages]]\nname = \"fixture-lock\"\n{}{}", entry.as_str(), entry.as_str());
+    auto fixture = project("duplicate-npm"_str, document.as_str());
+    ASSERT_TRUE(fixture.is_ok());
+    EXPECT_TRUE(lito::lock::load_locked_project(fixture->root.as_path()).is_err());
+    EXPECT_TRUE(
+        lito::npm::parse_tarball_url("https://registry.npmjs.org.example/a.tgz"_str).is_err());
+    EXPECT_TRUE(lito::npm::parse_tarball_url("http://registry.npmjs.org/a.tgz"_str).is_err());
+    EXPECT_TRUE(lito::npm::parse_tarball_url("file:///pkg.tgz"_str).is_err());
+    EXPECT_TRUE(lito::npm::parse_integrity("sha512-YWJj"_str).is_err());
+    EXPECT_TRUE(lito::npm::parse_integrity("sha1-YWJj"_str).is_err());
 }
 
 TEST_F(Lock, BuiltinPackagesAreNotWritten) {

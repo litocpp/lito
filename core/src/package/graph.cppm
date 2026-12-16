@@ -13,6 +13,7 @@ import :dependency.usage;
 import :manifest.build_script;
 import :manifest.package;
 import :manifest.target;
+import :npm;
 import :package.identity;
 import :source.tree;
 
@@ -215,6 +216,7 @@ struct ResolvedPackage {
     Vec<ResolvedRuntimeDependency>                      runtime_dependencies;
     Vec<ResolvedFeature>                                features;
     Vec<lito::dependency::ResolvedExternalSourceRecord> externals;
+    Vec<lito::npm::Pin>                                 npm;
     PackageInstanceInputs                               target_inputs;
     PackageInstanceInputs                               host_inputs;
     Option<lito::dependency::CppUsageRequirements>      cpp_usage_requirements;

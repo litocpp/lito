@@ -129,6 +129,77 @@ TEST_F(SourceBundle, OfflineArchiveAcquisitionUsesVerifiedBundleWithoutDownloadT
     EXPECT_EQ((*acquired)[usize {}].path.as_path(), payload.as_path());
 }
 
+TEST_F(SourceBundle, NpmArchiveVerifiesOriginalBytesAndSharesReadOnlyTreeOffline) {
+    auto                     directory = cache_root("offline-npm-bundle"_str);
+    auto                     data      = directory.join(PathBuf::from("data"_str).as_path());
+    EnvironmentVariableGuard data_home("XDG_DATA_HOME"_str, data.as_path().to_str().unwrap());
+    auto environment = ResolvedProcessEnvironment::resolve(ProcessEnvironmentSpec {});
+    ASSERT_TRUE(environment.is_ok());
+    auto resolver = lito::tools::ToolResolver(*environment);
+    auto cmake    = resolver.resolve(PathBuf::from("cmake"_str).as_path(), "CMake executable"_str);
+    ASSERT_TRUE(cmake.is_ok());
+    auto package = directory.join(PathBuf::from("package"_str).as_path());
+    ASSERT_TRUE(rstd::fs::create_dir_all(package.as_path()).is_ok());
+    auto file     = package.join(PathBuf::from("package.json"_str).as_path());
+    auto contents = R"({"name":"example","version":"1.0.0"})"_str;
+    ASSERT_TRUE(rstd::fs::write(file.as_path(), contents.as_bytes()).is_ok());
+    auto tar     = directory.join(PathBuf::from("pack.tgz"_str).as_path());
+    auto command = rstd::process::Command::make(cmake->executable.as_path().as_os_str());
+    command.arg("-E"_str)
+        .arg("tar"_str)
+        .arg("czf"_str)
+        .arg(tar.as_path().as_os_str())
+        .arg("package"_str)
+        .current_dir(directory.as_path());
+    auto status = command.status();
+    ASSERT_TRUE(status.is_ok());
+    ASSERT_TRUE(status->success());
+    auto bytes = rstd::fs::read(tar.as_path()).unwrap();
+    auto pin   = lito::npm::Pin {
+        .name    = "example"_Str,
+        .version = "1.0.0"_Str,
+        .url     = lito::parse::FetchUrl::parse(
+                       "https://registry.npmjs.org/example/-/example-1.0.0.tgz"_str)
+                       .unwrap(),
+        .sha512  = licrypto::sha512_digest(bytes.as_slice()).unwrap(),
+    };
+    auto offline =
+        lito::source::PackageSourceConfig { .network = lito::source::NetworkPolicy::Offline };
+    EXPECT_TRUE(lito::source::cache_npm_archive(pin, resolver, *environment, offline).is_err());
+    auto bundle  = directory.join(PathBuf::from("bundle"_str).as_path());
+    auto payload = lito::source::SourceBundleLayout(bundle.clone()).npm_archive(pin.sha512);
+    ASSERT_TRUE(rstd::fs::create_dir_all(payload.as_path().parent().unwrap()).is_ok());
+    auto provided = offline.clone();
+    provided.source_bundles.push(bundle.clone());
+    ASSERT_TRUE(rstd::fs::write(payload.as_path(), "wrong"_str.as_bytes()).is_ok());
+    EXPECT_TRUE(lito::source::cache_npm_archive(pin, resolver, *environment, provided).is_err());
+    ASSERT_TRUE(rstd::fs::write(payload.as_path(), bytes.as_slice()).is_ok());
+    auto cached = lito::source::cache_npm_archive(pin, resolver, *environment, provided);
+    ASSERT_TRUE(cached.is_ok());
+    EXPECT_NE(cached->path.as_path(), payload.as_path());
+    EXPECT_FALSE(
+        rstd::fs::exists(data.join(PathBuf::from("lito/archives/trees"_str).as_path()).as_path())
+            .unwrap());
+    auto source = lito::source::materialize_npm_archive(pin, resolver, *environment, offline);
+    ASSERT_TRUE(source.is_ok());
+    auto actual = source->root.join(PathBuf::from("package.json"_str).as_path());
+    EXPECT_EQ(rstd::fs::read_to_string(actual.as_path()).unwrap().as_str(), contents);
+    EXPECT_TRUE(rstd::fs::metadata(actual.as_path()).unwrap().permissions().readonly());
+    auto mirror = pin.clone();
+    mirror.url =
+        lito::parse::FetchUrl::parse("https://registry.npmjs.org/mirror/example.tgz"_str).unwrap();
+    auto second = lito::source::materialize_npm_archive(mirror, resolver, *environment, offline);
+    ASSERT_TRUE(second.is_ok());
+    EXPECT_EQ(source->root.as_path(), second->root.as_path());
+    EXPECT_EQ(source->identity.as_str(), second->identity.as_str());
+    ASSERT_TRUE(rstd::fs::write(cached->path.as_path(), "corrupt"_str.as_bytes()).is_ok());
+    EXPECT_TRUE(lito::source::cache_npm_archive(pin, resolver, *environment, offline).is_err());
+    EXPECT_TRUE(lito::source::cache_npm_archive(pin, resolver, *environment, provided).is_ok());
+    EXPECT_EQ(
+        licrypto::sha512_digest(rstd::fs::read(payload.as_path()).unwrap().as_slice()).unwrap(),
+        pin.sha512);
+}
+
 TEST_F(SourceBundle, OfflineGitResolutionUsesLockedAndExactCommitBundleWithoutFetch) {
     auto directory = cache_root("offline-git-bundle"_str);
     auto work      = directory.join(PathBuf::from("work"_str).as_path());

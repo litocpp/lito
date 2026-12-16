@@ -49,6 +49,30 @@ HTTPS `url` and a full hexadecimal `sha256` digest.
 Build tools are available to `build.lua`; they are host tools and do not become target package
 dependencies.
 
+## `[npm-dependencies]`
+
+Declare standalone JavaScript packages from the public npm registry in the package that uses
+them. Quote names containing dots or a scope such as `"@scope/widgets"`.
+
+```toml
+[npm-dependencies]
+"highlight.js" = "11.12.0"
+```
+
+Each value is an exact semantic version. Tags, ranges, aliases and other registries are
+unsupported. Lito rejects runtime, optional, peer and bundled dependencies and the
+`preinstall`, `install` and `postinstall` hooks. It never runs npm package scripts.
+
+Each declaring package has its own `[[packages.npm]]` entries in `lito.lock`. Each entry pins
+the package name, version, HTTPS tarball URL and SHA-512 integrity. Different workspace members
+can pin different versions of the same package. `lito tree` marks these entries with `[npm]`.
+Change the manifest version and run `lito update` to select a new version.
+
+Use [an esbuild action](../../guide/generated-sources-and-build-tools.md#bundling-javascript-with-esbuild)
+to bundle modules or read a file such as a license from a direct dependency.
+Publishing a package with npm dependencies to the Lito Registry and exporting such a lock as
+`flatpak-sources` are currently unsupported.
+
 ## `[external-sources.NAME]`
 
 A package external source is one of:

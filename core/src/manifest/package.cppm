@@ -10,6 +10,7 @@ import :manifest.dependency;
 import :manifest.build_tool;
 import :manifest.build_script;
 import :manifest.conditional;
+import :npm;
 import :dependency.usage;
 import :dependency.cargo;
 import :dependency.cmake;
@@ -110,6 +111,7 @@ struct PackageManifest {
     Option<PathBuf>                                    build_script;
     Option<ProjectProfile>                             profile;
     Vec<BuildToolRequirement>                          build_tools;
+    Vec<lito::npm::Requirement>                        npm_dependencies;
     Option<ScriptPackageManifest>                      script;
     Vec<PackageExternalSourceDeclaration>              external_sources;
     Vec<WorkspaceExternalSourceReference>              workspace_external_sources;

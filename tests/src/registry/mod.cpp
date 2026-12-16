@@ -2290,6 +2290,31 @@ archive = "sample"
     EXPECT_EQ((*failure)["code"_str].as_str().unwrap(), "external_inputs_not_allowed"_str);
 }
 
+TEST(RegistryArchive, RejectsNpmDependencies) {
+    auto temporary = rstd::test::TempDir::make();
+    ASSERT_TRUE(temporary.is_ok());
+    auto tree = lito::source::SourceTree::make();
+    ASSERT_TRUE(tree.add_text("lito.toml"_str, R"toml([package]
+name = "sample"
+version = "1.2.3"
+[lib]
+name = "sample"
+module = "sample"
+archive = "sample"
+[npm-dependencies]
+"highlight.js" = "11.12.0"
+)toml"_str)
+                    .is_ok());
+    ASSERT_TRUE(tree.add_text("src/lib.cppm"_str, "export module sample;\n"_str).is_ok());
+    auto archive =
+        PathBuf::from(temporary->path()).join(PathBuf::from("npm.tar.zst"_str).as_path());
+    auto built = lito::registry::PackageArchiveBuilder::build(
+        tree, registry_package("sample"_str), registry_version("1.2.3"_str), rstd::move(archive));
+    ASSERT_TRUE(built.is_err());
+    EXPECT_EQ(built.unwrap_err().code,
+              lito::registry::RegistryArtifactFailureCode::ExternalInputsNotAllowed);
+}
+
 TEST(RegistryMetadata, RuntimeFeaturesSurviveSourceInspection) {
     auto tree = lito::source::SourceTree::make();
     ASSERT_TRUE(tree.add_text("lito.toml"_str, R"toml([package]

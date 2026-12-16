@@ -29,6 +29,67 @@ protected:
     }
 };
 
+TEST_F(Manifest, NpmDependenciesAcceptExactVersionsAndScopedNames) {
+    auto project = manifest("npm-dependencies"_str, R"toml([package]
+name = "app"
+version = "0.1.0"
+[[bin]]
+name = "app"
+sources = ["main.cpp"]
+link-stdlib = false
+[npm-dependencies]
+"highlight.js" = "11.12.0"
+"@scope/ui-kit" = "2.0.0-rc.1"
+)toml"_str);
+    ASSERT_TRUE(project.is_ok());
+    auto loaded = lito::manifest::load_package_manifest(project->root.as_path());
+    ASSERT_TRUE(loaded.is_ok());
+    EXPECT_TRUE(loaded->dependencies.is_empty());
+    ASSERT_EQ(loaded->npm_dependencies.len(), usize(2));
+    EXPECT_EQ(loaded->npm_dependencies[usize {}].name.as_str(), "@scope/ui-kit"_str);
+    EXPECT_EQ(loaded->npm_dependencies[usize {}].version.as_str(), "2.0.0-rc.1"_str);
+    EXPECT_EQ(loaded->npm_dependencies[usize(1)].name.as_str(), "highlight.js"_str);
+    EXPECT_EQ(loaded->npm_dependencies[usize(1)].version.as_str(), "11.12.0"_str);
+}
+
+TEST_F(Manifest, NpmDependenciesRejectInvalidNamesAndVersionRanges) {
+    constexpr ref<str> invalid[] = {
+        R"("@scope" = "1.0.0")"_str,
+        R"("@scope/name/other" = "1.0.0")"_str,
+        R"("@scope/.." = "1.0.0")"_str,
+        R"("foo/bar" = "1.0.0")"_str,
+        R"("foo%2fbar" = "1.0.0")"_str,
+        R"("node_modules" = "1.0.0")"_str,
+        R"("favicon.ico" = "1.0.0")"_str,
+        R"(pkg = "^1.0.0")"_str,
+        R"(pkg = "1.0.0-alpha.01")"_str,
+        R"(pkg = "latest")"_str,
+        R"(pkg = "1.0")"_str,
+        R"(pkg = { version = "1.0.0" })"_str,
+    };
+    usize index {};
+    for (auto entry : invalid) {
+        auto contents = rstd::format(R"toml([package]
+name = "app"
+version = "0.1.0"
+[[bin]]
+name = "app"
+sources = ["main.cpp"]
+link-stdlib = false
+[npm-dependencies]
+{}
+)toml",
+                                     entry);
+        auto name     = rstd::format("invalid-npm-{}", index++);
+        auto project  = manifest(name.as_str(), contents.as_str());
+        ASSERT_TRUE(project.is_ok());
+        auto loaded = lito::manifest::load_package_manifest(project->root.as_path());
+        ASSERT_TRUE(loaded.is_err());
+        EXPECT_TRUE(
+            error_chain_text(loaded.unwrap_err()).as_str().contains("npm-dependencies"_str));
+    }
+}
+
 TEST_F(Manifest, LinkStdlibRequiresLinkOnlyDependency) {
     auto project = manifest("link-stdlib-usage"_str, R"toml([package]
 name = "app"
@@ -217,6 +278,9 @@ TEST_F(Manifest, TypedWorkspaceSchemasKeepDefinitionRestrictions) {
         R"toml(external-dependencies.pkg-config.dep = {module="dep", usage="link"})toml"_str,
         R"toml(external-dependencies.cmake.dep = {package="dep", targets=[]})toml"_str,
         R"toml(external-dependencies.cargo.dep = {package="dep", source="dep", features=[]})toml"_str,
+        R"toml(npm-dependencies.dep = "1.0.0")toml"_str,
+        R"toml([npm-dependencies]
+dep = "1.0.0")toml"_str,
         R"toml(package = {version={workspace=true}})toml"_str,
         R"toml(default-members = [])toml"_str,
     };
