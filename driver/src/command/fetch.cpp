@@ -554,7 +554,10 @@ auto fetch_dependencies(const FetchRequest& request) -> CommandResult<FetchSumma
         return Err(rstd::into<CommandError>(rstd::move(acquisition_platform).unwrap_err()));
     }
     auto platform = rstd::move(acquisition_platform).unwrap();
-    auto project  = resolve_project(
+    auto provider =
+        AcquisitionConditionProvider { platform.platform, request.configuration, *environment };
+    auto conditions = provider.conditions();
+    auto project    = resolve_project(
         request.selection,
         lito::package::PackageSelectionPurpose::All,
         request.sources,
@@ -569,7 +572,11 @@ auto fetch_dependencies(const FetchRequest& request) -> CommandResult<FetchSumma
         request.observer.is_some() ? *request.observer : BuildEventSink {},
         None(),
         lito::lock::InvalidLockPolicy::Reject,
-        request.registries.is_some() ? rstd::addressof(*request.registries) : nullptr);
+        request.registries.is_some() ? rstd::addressof(*request.registries) : nullptr,
+        {},
+        None(),
+        {},
+        rstd::addressof(conditions));
     if (project.is_err()) {
         return Err(rstd::into<CommandError>(rstd::move(project).unwrap_err()));
     }

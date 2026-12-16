@@ -694,6 +694,31 @@ auto host_configuration_request(const config::BuildConfigurationRequest& configu
     return request;
 }
 
+auto AcquisitionConditionProvider::host_platform() const -> ProjectResult<BuildPlatform> {
+    if (configuration.target.is_Default()) {
+        auto host =
+            rstd_try(resolve_build_platform(platform.host, platform.compiler_default, None()));
+        return Ok(rstd::move(host));
+    }
+    auto request = host_configuration_request(configuration);
+    auto host    = rstd_try(resolve_acquisition_platform(request, environment));
+    return Ok(rstd::move(host.platform));
+}
+
+auto AcquisitionConditionProvider::conditions() & -> lito::package::PackageConditionEnvironment {
+    return {
+        .target       = lito::package::make_target_condition_environment(platform),
+        .host_state   = this,
+        .resolve_host = [](void* raw) -> lito::package::PackageResult<lito::condition::Context> {
+            auto host = static_cast<AcquisitionConditionProvider*>(raw)->host_platform();
+            if (host.is_err())
+                return Err(lito::package::PackageError::Configuration(
+                    erase_error(rstd::move(host).unwrap_err())));
+            return Ok(lito::package::make_target_condition_environment(*host));
+        },
+    };
+}
+
 struct HostConditionBuild {
     cpp::BuildConfiguration configuration;
     ClangToolchain          toolchain;

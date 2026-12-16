@@ -150,6 +150,17 @@ auto resolve_acquisition_platform(const config::BuildConfigurationRequest& confi
                                   const ResolvedProcessEnvironment&        environment)
     -> ProjectResult<AcquisitionPlatform>;
 
+struct AcquisitionConditionProvider {
+    const BuildPlatform&                     platform;
+    const config::BuildConfigurationRequest& configuration;
+    const ResolvedProcessEnvironment&        environment;
+
+    auto conditions() & -> lito::package::PackageConditionEnvironment;
+
+private:
+    auto host_platform() const -> ProjectResult<BuildPlatform>;
+};
+
 auto host_configuration_request(const config::BuildConfigurationRequest& configuration)
     -> config::BuildConfigurationRequest;
 
