@@ -601,13 +601,6 @@ auto scanned_repository_for(Vec<ScannedRepository>&        repositories,
         rstd::addressof(repositories[repositories.len() - usize(1)])));
 }
 
-auto selector_equal(const Option<cargo::GitSelector>& left,
-                    const Option<cargo::GitSelector>& right) noexcept -> bool {
-    if (left.is_some() != right.is_some()) return false;
-    if (left.is_none()) return true;
-    return left->kind == right->kind && left->value == right->value;
-}
-
 auto source_config(const rstd::collections::BTreeMap<String, cargo::GitSource>& git_sources,
                    bool                                                         crates_io,
                    ref<rstd::path::Path> path) -> cargo::FlatpakExportResult<String> {
@@ -710,8 +703,8 @@ auto cargo::project_flatpak_sources(const LockedDocument&   document,
 
         const auto& git      = package.source->as_Git().source;
         auto        existing = git_sources.get(git.url.as_str());
-        if (existing.is_some() && ((**existing).commit != git.commit ||
-                                   ! selector_equal((**existing).selector, git.selector))) {
+        if (existing.is_some() &&
+            ((**existing).commit != git.commit || (**existing).selector != git.selector)) {
             return Err(cargo::FlatpakExportError::Message(
                 rstd::format("Cargo.lock '{}' uses Git source '{}' with incompatible selectors",
                              document.path.as_path(),

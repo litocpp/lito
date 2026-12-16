@@ -47,3 +47,13 @@ public:
 };
 
 } // namespace lito::registry
+
+export namespace rstd
+{
+template<>
+struct Impl<cmp::PartialEq<lito::registry::PackageChecksum>, lito::registry::PackageChecksum>
+    : cmp::PartialEqFromOperator<lito::registry::PackageChecksum> {};
+
+template<>
+struct Impl<cmp::Eq, lito::registry::PackageChecksum> {};
+} // namespace rstd

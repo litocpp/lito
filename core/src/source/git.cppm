@@ -21,6 +21,8 @@ struct GitReference {
     GitReferenceKind kind { GitReferenceKind::DefaultBranch };
     String           value;
 
+    auto operator==(const GitReference&) const noexcept -> bool = default;
+
     auto clone() const -> GitReference {
         return GitReference { .kind = kind, .value = value.clone() };
     }
@@ -38,7 +40,7 @@ auto git_reference_kind_name(GitReferenceKind kind) noexcept -> ref<str> {
 }
 
 auto git_references_equal(const GitReference& left, const GitReference& right) noexcept -> bool {
-    return left.kind == right.kind && left.value == right.value;
+    return left == right;
 }
 
 auto git_commit_is_valid(ref<str> value) noexcept -> bool {
@@ -65,3 +67,13 @@ struct GitSourcePin {
 };
 
 } // namespace lito::source
+
+export namespace rstd
+{
+template<>
+struct Impl<cmp::PartialEq<lito::source::GitReference>, lito::source::GitReference>
+    : cmp::PartialEqFromOperator<lito::source::GitReference> {};
+
+template<>
+struct Impl<cmp::Eq, lito::source::GitReference> {};
+} // namespace rstd

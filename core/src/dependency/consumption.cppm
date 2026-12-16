@@ -114,3 +114,12 @@ struct DependencyConsumption {
 };
 
 } // namespace lito::dependency
+
+export namespace rstd
+{
+template<mtp::any<lito::dependency::DependencyUsage, lito::dependency::DependencyConsumption> T>
+struct Impl<cmp::PartialEq<T>, T> : cmp::PartialEqFromOperator<T> {};
+
+template<mtp::any<lito::dependency::DependencyUsage, lito::dependency::DependencyConsumption> T>
+struct Impl<cmp::Eq, T> {};
+} // namespace rstd

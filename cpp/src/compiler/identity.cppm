@@ -443,13 +443,7 @@ auto cpp_bmi_compatibility_diagnostic(const CppCompileOptions& current,
     };
     auto result = String::make();
     auto append = [&](ref<str> name, const CppIdentityField* left, const CppIdentityField* right) {
-        if (left != nullptr && right != nullptr && left->values.len() == right->values.len()) {
-            auto equal = true;
-            for (auto index = usize {}; index < left->values.len(); ++index) {
-                if (left->values[index].as_str() != right->values[index].as_str()) equal = false;
-            }
-            if (equal) return;
-        }
+        if (left != nullptr && right != nullptr && left->values == right->values) return;
         result.push_str(rstd::format("\n  {}: current={}, incoming={}",
                                      name,
                                      identity_field_value(left).as_str(),

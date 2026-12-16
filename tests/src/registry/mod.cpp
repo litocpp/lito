@@ -318,6 +318,10 @@ auto publish_request(ref<rstd::path::Path> archive, const lito::config::Registry
 }
 
 TEST(RegistryIdentity, AcceptsOnlyCanonicalCoordinates) {
+    static_assert(rstd::Impled<lito::registry::RegistryId, Eq, Ord>);
+    static_assert(rstd::Impled<lito::registry::RegistryPackageName, Eq, Ord>);
+    static_assert(rstd::Impled<Option<lito::registry::RegistryReleasePin>, Eq>);
+    static_assert(rstd::Impled<Vec<lito::registry::RegistryDependencyProjection>, Eq>);
     auto registry = lito::registry::RegistryId::parse("https://registry.litocpp.org/"_str);
     ASSERT_TRUE(registry.is_ok());
     EXPECT_EQ(registry->as_str(), "https://registry.litocpp.org/"_str);
@@ -328,6 +332,9 @@ TEST(RegistryIdentity, AcceptsOnlyCanonicalCoordinates) {
     auto name = lito::registry::RegistryPackageName::parse("lito_core-2"_str);
     ASSERT_TRUE(name.is_ok());
     EXPECT_EQ(name->collision_key().as_str(), "lito-core-2"_str);
+    auto other = lito::registry::RegistryPackageName::parse("lito-core-2"_str).unwrap();
+    EXPECT_FALSE(rstd::cmp::eq(*name, other));
+    EXPECT_TRUE(rstd::cmp::compare(*name, other) > 0);
     EXPECT_TRUE(lito::registry::RegistryPackageName::parse("Lito"_str).is_err());
     EXPECT_TRUE(lito::registry::RegistryPackageName::parse("-lito"_str).is_err());
     EXPECT_TRUE(lito::registry::RegistryPackageName::parse("lito/codec"_str).is_err());
@@ -532,11 +539,17 @@ TEST(RegistryPublish, ReportsTerminalCheckInfrastructureFailure) {
 }
 
 TEST(RegistryVersion, ParsesOrdersAndMatchesRequirements) {
+    static_assert(rstd::Impled<lito::registry::SemanticVersion, Eq, Ord>);
     auto stable = lito::registry::SemanticVersion::parse("1.2.3"_str);
     ASSERT_TRUE(stable.is_ok());
     EXPECT_TRUE(lito::registry::SemanticVersion::parse("v1.2.3"_str).is_err());
     EXPECT_TRUE(lito::registry::SemanticVersion::parse("1.2"_str).is_err());
     EXPECT_TRUE(registry_version("1.0.0-alpha"_str) < registry_version("1.0.0"_str));
+    auto earlier = registry_version("1.2.3-rc.2"_str);
+    auto later   = registry_version("1.2.3-rc.10"_str);
+    EXPECT_TRUE(rstd::cmp::compare(earlier, later) < 0);
+    EXPECT_TRUE(rstd::cmp::compare(later, *stable) < 0);
+    EXPECT_TRUE(rstd::cmp::eq(later, later.clone()));
 
     auto requirement = lito::registry::VersionRequirement::parse(">=1.2, <2"_str);
     ASSERT_TRUE(requirement.is_ok());

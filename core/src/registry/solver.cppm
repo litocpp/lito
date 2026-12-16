@@ -201,10 +201,6 @@ auto package_key(const RegistryPackageId& package) -> String {
     return registry_package_id_text(package);
 }
 
-auto same_package(const RegistryPackageId& left, const RegistryPackageId& right) -> bool {
-    return left == right;
-}
-
 auto clone_states(const Vec<PackageState>& states) -> Vec<PackageState> {
     auto result = states.iter()
                       .map([](auto state) {
@@ -246,7 +242,7 @@ class Solver {
             return Err(RegistrySolverError::Provider(rstd::move(loaded).unwrap_err()));
         }
         auto index = rstd::move(loaded).unwrap();
-        if (! same_package(index.package(), package)) {
+        if (index.package() != package) {
             return Err(RegistrySolverError::Provider(RegistryIndexError {
                 .kind    = RegistryIndexErrorKind::ContextMismatch,
                 .package = package.clone(),
@@ -271,7 +267,7 @@ class Solver {
     auto locked_constraint(const RegistryPackageId& package) const
         -> Option<ref<RegistryLockedConstraint>> {
         for (const auto& locked : input_.locked) {
-            if (same_package(locked.package, package)) {
+            if (locked.package == package) {
                 return Some(ref<RegistryLockedConstraint>::from_raw_parts(rstd::addressof(locked)));
             }
         }
@@ -280,7 +276,7 @@ class Solver {
 
     auto development_enabled(const RegistryPackageId& package) const -> bool {
         return input_.development_packages.iter().any([&](auto candidate) {
-            return same_package((*candidate), package);
+            return *candidate == package;
         });
     }
 
@@ -363,7 +359,7 @@ class Solver {
             });
             return Ok(empty {});
         }
-        if (! same_package(states[*position].package, package)) {
+        if (states[*position].package != package) {
             return Err(RegistrySolverError::SourceConflict(
                 states[*position].package.clone(),
                 states[*position].constraints[usize {}].source.clone(),
@@ -509,10 +505,10 @@ class Solver {
                 const auto& dependencies = indices_[selected_index_position]
                                                .index.releases()[release_position]
                                                .dependencies;
-                auto        affected     = same_package(conflict, package) ||
-                                           dependencies.iter().any([&](auto dependency) {
-                                    return same_package(dependency->package, conflict);
-                                           });
+                auto        affected =
+                    conflict == package || dependencies.iter().any([&](auto dependency) {
+                        return dependency->package == conflict;
+                    });
                 if (affected) {
                     // New constraints can invalidate a lock or one of its dependency edges.
                     auto alternatives = rstd_try(

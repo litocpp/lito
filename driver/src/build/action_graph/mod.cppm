@@ -13,6 +13,7 @@ export namespace lito
 struct ExecutionDomainId {
     String value;
 
+    auto operator==(const ExecutionDomainId&) const noexcept -> bool = default;
     auto clone() const -> ExecutionDomainId { return ExecutionDomainId { .value = value.clone() }; }
 };
 
@@ -135,6 +136,15 @@ private:
 
 } // namespace lito
 
+export namespace rstd
+{
+template<mtp::any<lito::ExecutionDomainId, lito::BuildArtifactId, lito::BuildActionId> T>
+struct Impl<cmp::PartialEq<T>, T> : cmp::PartialEqFromOperator<T> {};
+
+template<mtp::any<lito::ExecutionDomainId, lito::BuildArtifactId, lito::BuildActionId> T>
+struct Impl<cmp::Eq, T> {};
+} // namespace rstd
+
 namespace lito
 {
 
@@ -173,9 +183,9 @@ auto same_path(const Option<PathBuf>& left, const Option<PathBuf>& right) noexce
 }
 
 auto contains_action(const Vec<BuildActionId>& values, BuildActionId value) noexcept -> bool {
-    for (auto candidate : values)
-        if (candidate == value) return true;
-    return false;
+    return values.iter().any([&](auto candidate) {
+        return *candidate == value;
+    });
 }
 
 auto action_inputs_ready(const Vec<BuildArtifactNode>& artifacts,
@@ -192,14 +202,6 @@ auto action_prerequisites_succeeded(const Vec<BuildActionNode>& actions,
     return true;
 }
 
-auto same_artifacts(const Vec<BuildArtifactId>& left, const Vec<BuildArtifactId>& right) noexcept
-    -> bool {
-    if (left.len() != right.len()) return false;
-    for (usize index {}; index < left.len(); ++index)
-        if (left[index] != right[index]) return false;
-    return true;
-}
-
 auto BuildActionGraph::add_artifact(BuildArtifactSpec spec) -> BuildResult<BuildArtifactId> {
     if (spec.identity.is_empty() || spec.domain.value.is_empty()) {
         return Err(BuildError::Message(
@@ -207,8 +209,7 @@ auto BuildActionGraph::add_artifact(BuildArtifactSpec spec) -> BuildResult<Build
     }
     for (usize index {}; index < artifacts_.len(); ++index) {
         const auto& existing = artifacts_[index];
-        if (existing.identity != spec.identity.as_str() ||
-            existing.domain.value != spec.domain.value.as_str()) {
+        if (existing.identity != spec.identity || existing.domain != spec.domain) {
             continue;
         }
         if (existing.kind != spec.kind || ! same_path(existing.path, spec.path)) {
@@ -246,7 +247,7 @@ auto BuildActionGraph::add_action(BuildActionSpec spec) -> BuildResult<BuildActi
         }
         if ((spec.kind == BuildActionKind::Compile || spec.kind == BuildActionKind::Archive ||
              spec.kind == BuildActionKind::Link) &&
-            artifacts_[input.value].domain.value != spec.domain.value.as_str()) {
+            artifacts_[input.value].domain != spec.domain) {
             return Err(BuildError::Message(rstd::format(
                 "{} action '{}' cannot consume artifact '{}' from execution domain '{}'",
                 action_kind_name(spec.kind),
@@ -262,7 +263,7 @@ auto BuildActionGraph::add_action(BuildActionSpec spec) -> BuildResult<BuildActi
                              action_kind_name(spec.kind),
                              spec.identity.as_str())));
         }
-        if (artifacts_[output.value].domain.value != spec.domain.value.as_str()) {
+        if (artifacts_[output.value].domain != spec.domain) {
             return Err(BuildError::Message(rstd::format(
                 "{} action '{}' and output artifact '{}' use different execution domains",
                 action_kind_name(spec.kind),
@@ -272,12 +273,11 @@ auto BuildActionGraph::add_action(BuildActionSpec spec) -> BuildResult<BuildActi
     }
     for (usize index {}; index < actions_.len(); ++index) {
         const auto& existing = actions_[index];
-        if (existing.identity != spec.identity.as_str() ||
-            existing.domain.value != spec.domain.value.as_str()) {
+        if (existing.identity != spec.identity || existing.domain != spec.domain) {
             continue;
         }
-        if (existing.kind != spec.kind || ! same_artifacts(existing.inputs, spec.inputs) ||
-            ! same_artifacts(existing.outputs, spec.outputs)) {
+        if (existing.kind != spec.kind || existing.inputs != spec.inputs ||
+            existing.outputs != spec.outputs) {
             return Err(BuildError::Message(
                 rstd::format("action '{}' in execution domain '{}' has conflicting declarations",
                              spec.identity.as_str(),

@@ -93,3 +93,12 @@ auto language_symbol_info(const LanguageType& language, SymbolId symbol) noexcep
 }
 
 } // namespace lito::frontend::lexical
+
+export namespace rstd
+{
+template<mtp::any<lito::frontend::lexical::LanguageId, lito::frontend::lexical::SymbolId> T>
+struct Impl<cmp::PartialEq<T>, T> : cmp::PartialEqFromOperator<T> {};
+
+template<mtp::any<lito::frontend::lexical::LanguageId, lito::frontend::lexical::SymbolId> T>
+struct Impl<cmp::Eq, T> {};
+} // namespace rstd

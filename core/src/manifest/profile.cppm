@@ -51,9 +51,7 @@ struct BuildProfileName {
 
     auto clone() const -> BuildProfileName { return BuildProfileName { .value = value.clone() }; }
 
-    auto operator==(const BuildProfileName& other) const noexcept -> bool {
-        return value == other.value;
-    }
+    auto operator==(const BuildProfileName&) const noexcept -> bool = default;
 };
 
 class BuildProfileError {
@@ -201,6 +199,13 @@ struct ProjectProfile {
 
 export namespace rstd
 {
+
+template<>
+struct Impl<cmp::PartialEq<lito::manifest::BuildProfileName>, lito::manifest::BuildProfileName>
+    : cmp::PartialEqFromOperator<lito::manifest::BuildProfileName> {};
+
+template<>
+struct Impl<cmp::Eq, lito::manifest::BuildProfileName> {};
 
 template<>
 struct Impl<fmt::Display, lito::manifest::BuildProfileError>

@@ -300,26 +300,20 @@ template<>
 struct Impl<error::Error, lito::parse::DecimalError>
     : DefaultInImpl<error::Error, lito::parse::DecimalError> {};
 
-template<>
-struct Impl<hash::Hash, lito::parse::Url> : ImplBase<lito::parse::Url> {
-    template<typename H>
-        requires Impled<H, hash::Hasher>
-    void hash(H& state) const noexcept {
-        hash::hash_into(this->self().as_str(), state);
-    }
-};
+template<mtp::any<lito::parse::Url, lito::parse::FetchUrl, lito::parse::HttpsUrl> T>
+struct Impl<cmp::PartialEq<T>, T> : cmp::PartialEqFromOperator<T> {};
 
-template<>
-struct Impl<hash::Hash, lito::parse::FetchUrl> : ImplBase<lito::parse::FetchUrl> {
-    template<typename H>
-        requires Impled<H, hash::Hasher>
-    void hash(H& state) const noexcept {
-        hash::hash_into(this->self().as_str(), state);
-    }
-};
+template<mtp::any<lito::parse::Url, lito::parse::FetchUrl, lito::parse::HttpsUrl> T>
+struct Impl<cmp::Eq, T> {};
 
-template<>
-struct Impl<hash::Hash, lito::parse::HttpsUrl> : ImplBase<lito::parse::HttpsUrl> {
+template<mtp::any<lito::parse::Url, lito::parse::FetchUrl, lito::parse::HttpsUrl> T>
+struct Impl<cmp::PartialOrd<T>, T> : cmp::PartialOrdFromOperator<T> {};
+
+template<mtp::any<lito::parse::Url, lito::parse::FetchUrl, lito::parse::HttpsUrl> T>
+struct Impl<cmp::Ord, T> : cmp::OrdFromOperator<T> {};
+
+template<mtp::any<lito::parse::Url, lito::parse::FetchUrl, lito::parse::HttpsUrl> T>
+struct Impl<hash::Hash, T> : ImplBase<T> {
     template<typename H>
         requires Impled<H, hash::Hasher>
     void hash(H& state) const noexcept {

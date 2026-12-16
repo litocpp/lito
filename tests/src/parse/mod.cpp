@@ -99,6 +99,23 @@ TEST(Parse, SeparatesUrlSyntaxFetchAndHttpsPolicies) {
     EXPECT_TRUE(lito::parse::Url::parse("https://example.com/%zz"_str).is_err());
 }
 
+TEST(Parse, UrlKeysShareEqualityOrderingAndHashing) {
+    static_assert(rstd::Impled<lito::parse::Url, Eq, Ord, rstd::hash::Hash>);
+    static_assert(rstd::Impled<lito::parse::FetchUrl, Eq, Ord, rstd::hash::Hash>);
+    static_assert(rstd::Impled<lito::parse::HttpsUrl, Eq, Ord, rstd::hash::Hash>);
+    auto first = lito::parse::HttpsUrl::parse("HTTPS://example.com/a"_str).unwrap();
+    auto same  = lito::parse::HttpsUrl::parse("https://example.com/a"_str).unwrap();
+    auto next  = lito::parse::HttpsUrl::parse("https://example.com/b"_str).unwrap();
+    EXPECT_TRUE(rstd::cmp::eq(first, same));
+    EXPECT_TRUE(rstd::cmp::compare(first, same) == 0);
+    EXPECT_TRUE(rstd::cmp::compare(first, next) < 0);
+    auto urls = rstd::collections::HashMap<lito::parse::HttpsUrl, usize>::make();
+    urls.insert(rstd::move(first), usize(7));
+    ASSERT_TRUE(urls.contains_key(same));
+    EXPECT_EQ(**urls.get(same), usize(7));
+    EXPECT_FALSE(urls.contains_key(next));
+}
+
 TEST(Parse, ParsesPathAndDecimalValues) {
     auto relative = lito::parse::NormalRelativePath::parse("lib/cmake/file.json"_str);
     ASSERT_TRUE(relative.is_ok());

@@ -202,3 +202,17 @@ auto is_identifier_continue(u8 value) noexcept -> bool {
 }
 
 } // namespace lito::frontend::lexical
+
+export namespace rstd
+{
+template<>
+struct Impl<cmp::PartialEq<lito::frontend::lexical::TokenText>, lito::frontend::lexical::TokenText>
+    : cmp::PartialEqFromOperator<lito::frontend::lexical::TokenText> {};
+
+template<>
+struct Impl<cmp::Eq, lito::frontend::lexical::TokenText> {};
+
+template<>
+struct Impl<cmp::PartialEq<ref<str>>, lito::frontend::lexical::TokenText>
+    : cmp::PartialEqFromOperator<lito::frontend::lexical::TokenText, ref<str>> {};
+} // namespace rstd

@@ -46,6 +46,13 @@ struct RegistryDependencyProjection {
     bool                                    default_features { true };
 
     auto clone() const -> RegistryDependencyProjection;
+
+    auto operator==(const RegistryDependencyProjection& other) const noexcept -> bool {
+        return alias == other.alias && package == other.package &&
+               requirement.text() == other.requirement.text() && kind == other.kind &&
+               consumption == other.consumption && default_features == other.default_features &&
+               features == other.features;
+    }
 };
 
 struct RegistryReleaseProjection {
@@ -90,6 +97,17 @@ auto parse_package_index(slice<u8> input, const RegistryPackageId& expected)
     -> RegistryValueResult<RegistryPackageIndex>;
 
 } // namespace lito::registry
+
+export namespace rstd
+{
+template<>
+struct Impl<cmp::PartialEq<lito::registry::RegistryDependencyProjection>,
+            lito::registry::RegistryDependencyProjection>
+    : cmp::PartialEqFromOperator<lito::registry::RegistryDependencyProjection> {};
+
+template<>
+struct Impl<cmp::Eq, lito::registry::RegistryDependencyProjection> {};
+} // namespace rstd
 
 namespace
 {

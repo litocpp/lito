@@ -153,3 +153,14 @@ auto elf_runpath_identity(const ElfRunpath& runpath) -> String {
 }
 
 } // namespace lito::artifact
+
+export namespace rstd
+{
+template<>
+struct Impl<cmp::PartialEq<lito::artifact::OriginRelativeRuntimePath>,
+            lito::artifact::OriginRelativeRuntimePath>
+    : cmp::PartialEqFromOperator<lito::artifact::OriginRelativeRuntimePath> {};
+
+template<>
+struct Impl<cmp::Eq, lito::artifact::OriginRelativeRuntimePath> {};
+} // namespace rstd

@@ -343,9 +343,7 @@ enum class DependencyType
 struct PackageInstance {
     usize package {};
     bool  host { false };
-    auto  operator==(const PackageInstance& other) const noexcept -> bool {
-        return package == other.package && host == other.host;
-    }
+    auto  operator==(const PackageInstance&) const noexcept -> bool = default;
 };
 
 struct SelectedPackageRoot {
@@ -387,6 +385,13 @@ struct ResolvedPackageGraph {
 
 export namespace rstd
 {
+
+template<>
+struct Impl<cmp::PartialEq<lito::package::PackageInstance>, lito::package::PackageInstance>
+    : cmp::PartialEqFromOperator<lito::package::PackageInstance> {};
+
+template<>
+struct Impl<cmp::Eq, lito::package::PackageInstance> {};
 
 template<>
 struct Impl<fmt::Display, lito::package::ProjectRootRole>

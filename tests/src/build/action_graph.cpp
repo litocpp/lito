@@ -7,6 +7,9 @@ import lito.driver;
 using namespace rstd::prelude;
 using namespace rstd::literals;
 
+static_assert(rstd::Impled<Vec<lito::BuildArtifactId>, Eq>);
+static_assert(rstd::Impled<Vec<lito::BuildActionId>, Eq>);
+
 namespace
 {
 

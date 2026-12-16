@@ -51,9 +51,7 @@ struct PackageTargetId {
         };
     }
 
-    auto operator==(const PackageTargetId& other) const noexcept -> bool {
-        return package == other.package && kind == other.kind && name == other.name;
-    }
+    auto operator==(const PackageTargetId&) const noexcept -> bool = default;
 };
 
 auto package_target_id_text(const PackageTargetId& id) -> String {
@@ -62,3 +60,13 @@ auto package_target_id_text(const PackageTargetId& id) -> String {
 }
 
 } // namespace lito::package
+
+export namespace rstd
+{
+template<>
+struct Impl<cmp::PartialEq<lito::package::PackageTargetId>, lito::package::PackageTargetId>
+    : cmp::PartialEqFromOperator<lito::package::PackageTargetId> {};
+
+template<>
+struct Impl<cmp::Eq, lito::package::PackageTargetId> {};
+} // namespace rstd

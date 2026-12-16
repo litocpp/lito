@@ -17,6 +17,7 @@ struct GitSelector {
     lito::source::GitReferenceKind kind { lito::source::GitReferenceKind::DefaultBranch };
     String                         value;
 
+    auto operator==(const GitSelector&) const noexcept -> bool = default;
     auto clone() const -> GitSelector { return GitSelector { kind, value.clone() }; }
 };
 
@@ -84,6 +85,12 @@ auto project_flatpak_sources(const LockedDocument& document, const Vec<GitChecko
 
 export namespace rstd
 {
+template<>
+struct Impl<cmp::PartialEq<lito::tools::cargo::GitSelector>, lito::tools::cargo::GitSelector>
+    : cmp::PartialEqFromOperator<lito::tools::cargo::GitSelector> {};
+
+template<>
+struct Impl<cmp::Eq, lito::tools::cargo::GitSelector> {};
 
 template<>
 struct Impl<fmt::Display, lito::tools::cargo::FlatpakExportError>

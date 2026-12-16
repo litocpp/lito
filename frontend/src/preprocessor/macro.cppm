@@ -130,6 +130,18 @@ namespace rstd
 {
 
 template<>
+struct Impl<cmp::PartialEq<lito::frontend::preprocessor::MacroName>,
+            lito::frontend::preprocessor::MacroName>
+    : cmp::PartialEqFromOperator<lito::frontend::preprocessor::MacroName> {};
+
+template<>
+struct Impl<cmp::Eq, lito::frontend::preprocessor::MacroName> {};
+
+template<>
+struct Impl<cmp::PartialEq<ref<str>>, lito::frontend::preprocessor::MacroName>
+    : cmp::PartialEqFromOperator<lito::frontend::preprocessor::MacroName, ref<str>> {};
+
+template<>
 struct Impl<hash::Hash, lito::frontend::preprocessor::MacroName>
     : ImplBase<lito::frontend::preprocessor::MacroName> {
     template<typename H>

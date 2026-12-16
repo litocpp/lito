@@ -63,19 +63,11 @@ auto append_unique(Vec<PathBuf>& output, const Vec<PathBuf>& input) -> void {
     }
 }
 
-auto same_tokens(const Vec<String>& left, const Vec<String>& right) -> bool {
-    if (left.len() != right.len()) return false;
-    for (auto index = usize {}; index < left.len(); ++index) {
-        if (left[index] != right[index].as_str()) return false;
-    }
-    return true;
-}
-
 auto append_unique(CppArgumentLayer& output, const CppArgumentLayer& input) -> void {
     for (const auto& occurrence : input.occurrences) {
         auto present = false;
         for (const auto& existing : output.occurrences) {
-            if (same_tokens(existing.raw_tokens, occurrence.raw_tokens)) {
+            if (existing.raw_tokens == occurrence.raw_tokens) {
                 present = true;
                 break;
             }
@@ -90,7 +82,7 @@ auto append_unique(lito::c::CArgumentLayer& output, const lito::c::CArgumentLaye
     for (const auto& occurrence : input.occurrences) {
         auto present = false;
         for (const auto& existing : output.occurrences) {
-            if (same_tokens(existing.raw_tokens, occurrence.raw_tokens)) {
+            if (existing.raw_tokens == occurrence.raw_tokens) {
                 present = true;
                 break;
             }

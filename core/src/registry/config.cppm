@@ -85,6 +85,19 @@ struct RegistryDataEndpoints {
 
 } // namespace lito::registry
 
+export namespace rstd
+{
+template<mtp::any<lito::registry::RegistryIndexEndpointTemplate,
+                  lito::registry::RegistryDownloadEndpointTemplate,
+                  lito::registry::RegistryFixedEndpoint> T>
+struct Impl<cmp::PartialEq<T>, T> : cmp::PartialEqFromOperator<T> {};
+
+template<mtp::any<lito::registry::RegistryIndexEndpointTemplate,
+                  lito::registry::RegistryDownloadEndpointTemplate,
+                  lito::registry::RegistryFixedEndpoint> T>
+struct Impl<cmp::Eq, T> {};
+} // namespace rstd
+
 auto replace_registry_endpoint_placeholder(ref<str> input,
                                            ref<str> placeholder,
                                            ref<str> replacement) -> String {

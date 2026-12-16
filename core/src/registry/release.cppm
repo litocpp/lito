@@ -1,5 +1,6 @@
 export module lito.core:registry.release;
 
+import rstd;
 import :registry.digest;
 import :registry.identity;
 import :registry.version;
@@ -18,9 +19,7 @@ struct RegistryReleaseId {
         };
     }
 
-    auto operator==(const RegistryReleaseId& other) const noexcept -> bool {
-        return package == other.package && version == other.version;
-    }
+    auto operator==(const RegistryReleaseId&) const noexcept -> bool = default;
 };
 
 struct RegistryReleasePin {
@@ -34,9 +33,16 @@ struct RegistryReleasePin {
         };
     }
 
-    auto operator==(const RegistryReleasePin& other) const noexcept -> bool {
-        return release == other.release && checksum == other.checksum;
-    }
+    auto operator==(const RegistryReleasePin&) const noexcept -> bool = default;
 };
 
 } // namespace lito::registry
+
+export namespace rstd
+{
+template<mtp::any<lito::registry::RegistryReleaseId, lito::registry::RegistryReleasePin> T>
+struct Impl<cmp::PartialEq<T>, T> : cmp::PartialEqFromOperator<T> {};
+
+template<mtp::any<lito::registry::RegistryReleaseId, lito::registry::RegistryReleasePin> T>
+struct Impl<cmp::Eq, T> {};
+} // namespace rstd

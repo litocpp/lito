@@ -1131,6 +1131,20 @@ TEST(FrontendModules, MapsHeaderUnitErrorsToExpansionLocations) {
     EXPECT_EQ(error.path->as_path().to_str().unwrap(), "virtual.cppm"_str);
 }
 
+TEST(PreprocessorMacro, MacroNameMatchesOwnedAndBorrowedKeys) {
+    static_assert(rstd::Impled<MacroName, Eq, PartialEq<ref<str>>, rstd::hash::Hash>);
+    auto scratch = lito::frontend::FrontendScratchDomain::make();
+    auto name    = MacroName::make("FEATURE"_str, scratch.allocator());
+    auto other   = MacroName::make("FEATURE"_str, scratch.allocator());
+    EXPECT_TRUE(rstd::cmp::eq(name, other));
+    EXPECT_TRUE(rstd::cmp::eq(name, "FEATURE"_str));
+    auto values = rstd::collections::HashMap<MacroName, usize>::make();
+    values.insert(rstd::move(name), usize(1));
+    EXPECT_TRUE(values.contains_key(other));
+    EXPECT_TRUE(values.contains_key("FEATURE"_str));
+    EXPECT_FALSE(values.contains_key("feature"_str));
+}
+
 TEST(PreprocessorMacro, OwnsParsedSourceAndCompilesCommandLineReplacement) {
     auto retained = []() -> Option<SharedMacroDefinition> {
         auto parsed = parse_macro_source(SourceBuffer {

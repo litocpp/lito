@@ -108,6 +108,24 @@ auto matches(const VersionRequirement& requirement, const SemanticVersion& versi
 
 } // namespace lito::registry
 
+export namespace rstd
+{
+template<>
+struct Impl<cmp::PartialEq<lito::registry::SemanticVersion>, lito::registry::SemanticVersion>
+    : cmp::PartialEqFromOperator<lito::registry::SemanticVersion> {};
+
+template<>
+struct Impl<cmp::Eq, lito::registry::SemanticVersion> {};
+
+template<>
+struct Impl<cmp::PartialOrd<lito::registry::SemanticVersion>, lito::registry::SemanticVersion>
+    : cmp::PartialOrdFromOperator<lito::registry::SemanticVersion> {};
+
+template<>
+struct Impl<cmp::Ord, lito::registry::SemanticVersion>
+    : cmp::OrdFromOperator<lito::registry::SemanticVersion> {};
+} // namespace rstd
+
 namespace lito::registry
 {
 
@@ -171,14 +189,7 @@ auto compare_prerelease_identifier(ref<str> left, ref<str> right) noexcept -> st
     if (left_numeric && right_numeric && left.len() != right.len()) {
         return left.len() < right.len() ? strong_ordering::less : strong_ordering::greater;
     }
-    const auto common = left.len() < right.len() ? left.len() : right.len();
-    for (usize index {}; index < common; ++index) {
-        if (left[index] < right[index]) return strong_ordering::less;
-        if (right[index] < left[index]) return strong_ordering::greater;
-    }
-    if (left.len() < right.len()) return strong_ordering::less;
-    if (right.len() < left.len()) return strong_ordering::greater;
-    return strong_ordering::equal;
+    return rstd::cmp::compare(left, right);
 }
 
 struct PartialVersion {

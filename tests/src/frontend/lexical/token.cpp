@@ -56,6 +56,14 @@ TEST(CppReservedIdentifier, IdentifierToken) {
     EXPECT_EQ(keyword.text.comparable_hash(), cpp::CppRequiresKeyword::hash);
 }
 
+TEST(TokenMatcher, EqualityChecksBytesAcrossStorageAndHashCollisions) {
+    static_assert(rstd::Impled<TokenText, Eq, PartialEq<ref<str>>>);
+    auto text = TokenText::borrowed("concept"_str);
+    EXPECT_TRUE(rstd::cmp::eq(text, text.clone()));
+    EXPECT_TRUE(rstd::cmp::eq(text, "concept"_str));
+    EXPECT_FALSE(rstd::cmp::eq(text, TokenText::borrowed("another"_str, text.comparable_hash())));
+}
+
 TEST(TokenMatcher, GenericKindAndTypedText) {
     auto token = Token {
         .kind = TokenKind::Identifier,

@@ -69,14 +69,31 @@ struct RegistryPackageId {
         return RegistryPackageId { .registry = registry.clone(), .name = name.clone() };
     }
 
-    auto operator==(const RegistryPackageId& other) const noexcept -> bool {
-        return registry == other.registry && name == other.name;
-    }
+    auto operator==(const RegistryPackageId&) const noexcept -> bool = default;
 };
 
 auto registry_package_id_text(const RegistryPackageId& id) -> String;
 
 } // namespace lito::registry
+
+export namespace rstd
+{
+template<mtp::any<lito::registry::RegistryId,
+                  lito::registry::RegistryPackageName,
+                  lito::registry::RegistryPackageId> T>
+struct Impl<cmp::PartialEq<T>, T> : cmp::PartialEqFromOperator<T> {};
+
+template<mtp::any<lito::registry::RegistryId,
+                  lito::registry::RegistryPackageName,
+                  lito::registry::RegistryPackageId> T>
+struct Impl<cmp::Eq, T> {};
+
+template<mtp::any<lito::registry::RegistryId, lito::registry::RegistryPackageName> T>
+struct Impl<cmp::PartialOrd<T>, T> : cmp::PartialOrdFromOperator<T> {};
+
+template<mtp::any<lito::registry::RegistryId, lito::registry::RegistryPackageName> T>
+struct Impl<cmp::Ord, T> : cmp::OrdFromOperator<T> {};
+} // namespace rstd
 
 auto lito::registry::RegistryId::parse(ref<str> value) -> RegistryValueResult<RegistryId> {
     auto parsed = lito::parse::HttpsUrl::parse(value);

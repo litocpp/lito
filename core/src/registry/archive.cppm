@@ -73,3 +73,12 @@ struct RegistryPackageArchive {
 };
 
 } // namespace lito::registry
+
+export namespace rstd
+{
+template<mtp::any<lito::registry::RegistryBlobSize, lito::registry::RegistryArchiveFormat> T>
+struct Impl<cmp::PartialEq<T>, T> : cmp::PartialEqFromOperator<T> {};
+
+template<mtp::any<lito::registry::RegistryBlobSize, lito::registry::RegistryArchiveFormat> T>
+struct Impl<cmp::Eq, T> {};
+} // namespace rstd

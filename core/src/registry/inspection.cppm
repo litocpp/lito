@@ -192,21 +192,6 @@ auto dependency_less(const RegistryDependencyProjection& left,
     return registry_package_id_text(left.package) < registry_package_id_text(right.package);
 }
 
-auto projection_equal(const RegistryDependencyProjection& left,
-                      const RegistryDependencyProjection& right) noexcept -> bool {
-    if (left.alias != right.alias || ! (left.package == right.package) ||
-        left.requirement.text() != right.requirement.text() || left.kind != right.kind ||
-        ! (left.consumption == right.consumption) ||
-        left.default_features != right.default_features ||
-        left.features.len() != right.features.len()) {
-        return false;
-    }
-    for (usize index {}; index < left.features.len(); ++index) {
-        if (left.features[index] != right.features[index]) return false;
-    }
-    return true;
-}
-
 auto project_attribute_prefix(const lito::manifest::PackageManifest& manifest,
                               const RegistryPackageId&               package)
     -> RegistryArtifactResult<RegistryAttributePrefix> {
@@ -513,10 +498,7 @@ auto lito::registry::registry_dependencies_match(slice<RegistryDependencyProject
     for (const auto& dependency : right) right_sorted.push(dependency.clone());
     rstd::slice_::sort_unstable_by(left_sorted.as_mut_slice().as_mut_ref(), dependency_less);
     rstd::slice_::sort_unstable_by(right_sorted.as_mut_slice().as_mut_ref(), dependency_less);
-    for (usize index {}; index < left_sorted.len(); ++index) {
-        if (! projection_equal(left_sorted[index], right_sorted[index])) return false;
-    }
-    return true;
+    return left_sorted == right_sorted;
 }
 
 auto lito::registry::registry_candidate_has_disallowed_external_inputs(
