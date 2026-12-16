@@ -31,6 +31,9 @@ struct AcquiredSource {
     PathBuf root;
     String  identity;
     bool    cacheable { false };
+    auto    clone() const -> AcquiredSource {
+        return { .root = root.clone(), .identity = identity.clone(), .cacheable = cacheable };
+    }
 };
 
 auto acquired_git_fetch_identity(const AcquiredSource& source, ref<str> url)

@@ -273,15 +273,6 @@ struct ActiveExternalSourceTask {
     Option<lito::source::AcquiredSource> acquired;
 };
 
-auto clone_acquired_source(const lito::source::AcquiredSource& source)
-    -> lito::source::AcquiredSource {
-    return lito::source::AcquiredSource {
-        .root      = source.root.clone(),
-        .identity  = source.identity.clone(),
-        .cacheable = source.cacheable,
-    };
-}
-
 auto package_selected(const Vec<String>& selected, ref<str> package) -> bool {
     return selected.iter().any([&](auto name) {
         return (*name) == package;
@@ -292,13 +283,9 @@ auto validate_cmake_build_overrides(const lito::package::ResolvedPackageGraph&  
                                     const lito::dependency::CMakeBuildOverrideSet& overrides)
     -> lito::dependency::DependencyResult<empty> {
     for (const auto& entry : overrides.entries) {
-        auto matched = false;
-        for (const auto& package : graph.packages) {
-            for (const auto& declaration : package.effective_cmake_dependencies()) {
-                if (declaration.package != entry.package) continue;
-                matched = true;
-            }
-        }
+        const auto matched = graph.packages.iter().any([&](auto package) {
+            return package->has_cmake_dependency(entry.package.as_str());
+        });
         if (! matched) {
             return Err(lito::dependency::DependencyError::Message(rstd::format(
                 "tools.cmake.overrides.{}.source = 'installed' does not match any CMake package "
@@ -368,7 +355,7 @@ auto acquire_external_dependency_sources(lito::package::ResolvedPackageGraph& gr
         if (external.source.is_Git() || external.source.is_Path()) {
             if (external.source.is_Path()) {
                 auto owned = package_owned.get(key.as_str());
-                if (owned.is_some()) acquired = Some(clone_acquired_source(**owned));
+                if (owned.is_some()) acquired = Some((*owned)->clone());
             }
             if (acquired.is_none()) {
                 auto existing = fetch_indices.get(key.as_str());
@@ -479,7 +466,7 @@ auto acquire_external_dependency_sources(lito::package::ResolvedPackageGraph& gr
     auto fetched = rstd::move(fetched_result).unwrap();
     for (auto& source : active_sources) {
         if (source.source_fetch.is_none()) continue;
-        source.acquired = Some(clone_acquired_source(fetched[*source.source_fetch].acquired));
+        source.acquired = Some(fetched[*source.source_fetch].acquired.clone());
     }
     for (auto& outcome : fetched) {
         for (auto& source : outcome.sources) {
@@ -505,7 +492,7 @@ auto acquire_external_dependency_sources(lito::package::ResolvedPackageGraph& gr
         auto acquired = Option<lito::source::AcquiredSource> {};
         if (task.active_source.is_some() &&
             active_sources[*task.active_source].acquired.is_some()) {
-            acquired = Some(clone_acquired_source(*active_sources[*task.active_source].acquired));
+            acquired = Some(active_sources[*task.active_source].acquired->clone());
         }
         result.cmake_dependencies.push(AcquiredExternalDependencySource {
             .package            = task.package,

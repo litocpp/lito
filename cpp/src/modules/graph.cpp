@@ -130,70 +130,35 @@ auto SemanticScanGraphBuilder::make(const PackageMetadata&          package,
                                     const ResolvedNativeTargetPlan& plan,
                                     const HeaderOwnershipIndex&     ownership)
     -> SemanticScanGraphBuilder {
-    auto selected = Vec<bool>::with_capacity(package.targets.len());
-    auto targets  = Vec<TargetState>::with_capacity(package.targets.len());
-    auto reverse  = Vec<Vec<TargetId>>::with_capacity(package.targets.len());
-    for (auto target = TargetId {}; target < package.targets.len(); ++target) {
-        selected.emplace_back(false);
-        reverse.emplace_back();
-    }
-    for (auto target : plan.target_order) selected[target] = true;
-    for (auto target = TargetId {}; target < package.targets.len(); ++target) {
-        targets.push(TargetState {
-            .identity = package.targets[target].id.clone(),
-            .selected = selected[target],
-            .sealed   = ! selected[target],
-        });
-    }
-    for (auto importer : plan.target_order) {
-        for (auto provider : plan.visible_targets[importer]) {
-            if (provider == importer || ! selected[provider]) continue;
-            auto repeated = false;
-            for (auto existing : reverse[provider]) {
-                if (existing == importer) repeated = true;
-            }
-            if (! repeated) reverse[provider].emplace_back(importer);
-        }
-    }
-    auto domains = Vec<String>::make();
-    for (const auto& root : ownership.roots()) {
-        auto domain = header_retention_domain(HeaderClassification {
-            .owner  = as<Clone>(root.owner).clone(),
-            .access = as<Clone>(root.access).clone(),
-        });
-        if (domain.is_none()) continue;
-        auto repeated = false;
-        for (const auto& existing : domains) {
-            if (existing == domain->as_str()) repeated = true;
-        }
-        if (! repeated) domains.push(rstd::move(domain).unwrap());
-    }
-    return SemanticScanGraphBuilder(
-        ownership, rstd::move(targets), rstd::move(reverse), rstd::move(domains));
+    return from_targets(package.targets, plan.target_order, plan.visible_targets, ownership);
 }
 
 auto SemanticScanGraphBuilder::make(const PackageSpec&          package,
                                     const PackagePlan&          plan,
                                     const HeaderOwnershipIndex& ownership)
     -> SemanticScanGraphBuilder {
-    auto selected = Vec<bool>::with_capacity(package.targets.len());
-    auto targets  = Vec<TargetState>::with_capacity(package.targets.len());
-    auto reverse  = Vec<Vec<TargetId>>::with_capacity(package.targets.len());
-    for (auto target = TargetId {}; target < package.targets.len(); ++target) {
-        selected.emplace_back(false);
+    return from_targets(package.targets, plan.target_order, plan.visible_targets, ownership);
+}
+
+template<typename Target>
+auto SemanticScanGraphBuilder::from_targets(const Vec<Target>&          declarations,
+                                            const Vec<TargetId>&        order,
+                                            const Vec<Vec<TargetId>>&   visible,
+                                            const HeaderOwnershipIndex& ownership)
+    -> SemanticScanGraphBuilder {
+    auto targets = Vec<TargetState>::with_capacity(declarations.len());
+    auto reverse = Vec<Vec<TargetId>>::with_capacity(declarations.len());
+    for (const auto& declaration : declarations) {
+        targets.push(TargetState { .identity = declaration.id.clone(), .sealed = true });
         reverse.emplace_back();
     }
-    for (auto target : plan.target_order) selected[target] = true;
-    for (auto target = TargetId {}; target < package.targets.len(); ++target) {
-        targets.push(TargetState {
-            .identity = package.targets[target].id.clone(),
-            .selected = selected[target],
-            .sealed   = ! selected[target],
-        });
+    for (auto target : order) {
+        targets[target].selected = true;
+        targets[target].sealed   = false;
     }
-    for (auto importer : plan.target_order) {
-        for (auto provider : plan.visible_targets[importer]) {
-            if (provider == importer || ! selected[provider]) continue;
+    for (auto importer : order) {
+        for (auto provider : visible[importer]) {
+            if (provider == importer || ! targets[provider].selected) continue;
             auto repeated = false;
             for (auto existing : reverse[provider]) {
                 if (existing == importer) repeated = true;

@@ -285,9 +285,8 @@ auto merge_codegen_setting(const lito::manifest::ResolvedBuildProfile&   profile
                            lito::compiler::CodegenOptions&               effective,
                            CodegenSettingSources&                        sources,
                            const lito::compiler::CodegenCompilerSetting& setting,
-                           const CppCompilerArgumentOccurrence&          occurrence)
-    -> lito::manifest::BuildProfileResult<empty> {
-    auto option = occurrence_option(occurrence.raw_tokens);
+                           ref<str>                                      option,
+                           ref<str> source) -> lito::manifest::BuildProfileResult<empty> {
     RSTD_MATCH(setting) {
         RSTD_CASE(Optimization, value) {
             return merge_codegen_setting(profile.optimization,
@@ -297,7 +296,7 @@ auto merge_codegen_setting(const lito::manifest::ResolvedBuildProfile&   profile
                                          "optimization"_str,
                                          profile.name.as_str(),
                                          option,
-                                         occurrence.source.as_str());
+                                         source);
         }
         RSTD_CASE(DebugInfo, value) {
             return merge_codegen_setting(profile.debug_info,
@@ -307,7 +306,7 @@ auto merge_codegen_setting(const lito::manifest::ResolvedBuildProfile&   profile
                                          "debug information"_str,
                                          profile.name.as_str(),
                                          option,
-                                         occurrence.source.as_str());
+                                         source);
         }
         RSTD_CASE(Lto, value) {
             return merge_codegen_setting(profile.lto,
@@ -317,49 +316,7 @@ auto merge_codegen_setting(const lito::manifest::ResolvedBuildProfile&   profile
                                          "LTO"_str,
                                          profile.name.as_str(),
                                          option,
-                                         occurrence.source.as_str());
-        }
-    }
-    rstd::unreachable();
-}
-
-auto merge_codegen_setting(const lito::manifest::ResolvedBuildProfile&   profile,
-                           lito::compiler::CodegenOptions&               effective,
-                           CodegenSettingSources&                        sources,
-                           const lito::compiler::CodegenCompilerSetting& setting,
-                           const lito::c::CCompilerArgumentOccurrence&   occurrence)
-    -> lito::manifest::BuildProfileResult<empty> {
-    auto option = occurrence_option(occurrence.raw_tokens);
-    RSTD_MATCH(setting) {
-        RSTD_CASE(Optimization, value) {
-            return merge_codegen_setting(profile.optimization,
-                                         effective.optimization,
-                                         sources.optimization,
-                                         value,
-                                         "optimization"_str,
-                                         profile.name.as_str(),
-                                         option,
-                                         occurrence.source.as_str());
-        }
-        RSTD_CASE(DebugInfo, value) {
-            return merge_codegen_setting(profile.debug_info,
-                                         effective.debug_info,
-                                         sources.debug_info,
-                                         value,
-                                         "debug information"_str,
-                                         profile.name.as_str(),
-                                         option,
-                                         occurrence.source.as_str());
-        }
-        RSTD_CASE(Lto, value) {
-            return merge_codegen_setting(profile.lto,
-                                         effective.lto,
-                                         sources.lto,
-                                         value,
-                                         "LTO"_str,
-                                         profile.name.as_str(),
-                                         option,
-                                         occurrence.source.as_str());
+                                         source);
         }
     }
     rstd::unreachable();
@@ -661,8 +618,12 @@ auto make_profile_spec(const BuildConfiguration&               configuration,
                 }
             }
             RSTD_CASE(CodegenSetting, setting) {
-                rstd_try(
-                    merge_codegen_setting(selected, cpp_codegen, cpp_sources, setting, occurrence));
+                rstd_try(merge_codegen_setting(selected,
+                                               cpp_codegen,
+                                               cpp_sources,
+                                               setting,
+                                               occurrence_option(occurrence.raw_tokens),
+                                               occurrence.source.as_str()));
                 consume = true;
             }
             RSTD_CASE(OwnedSetting, setting, enabled) {
@@ -748,7 +709,8 @@ auto make_profile_spec(const BuildConfiguration&               configuration,
                                            c_codegen,
                                            c_sources,
                                            occurrence.argument.as_CodegenSetting().setting,
-                                           occurrence));
+                                           occurrence_option(occurrence.raw_tokens),
+                                           occurrence.source.as_str()));
             consume = true;
         } else if (occurrence.argument.is_Macro()) {
             const auto& directive = occurrence.argument.as_Macro().directive;

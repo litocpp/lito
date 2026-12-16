@@ -52,15 +52,29 @@ class SourceManager {
     Option<PathBuf>                   git_;
     Option<SourceCacheSession>        cache_session_;
 
-    struct FetchedPackageSource {
-        usize              request {};
-        ManagedSourceEntry entry;
+    enum class FrontierKind
+    {
+        Package,
+        External
     };
 
-    struct FetchedExternalSource {
-        usize                      request {};
-        ExternalSourceFetchOutcome outcome;
+    struct RequestBinding {
+        bool  existing { false };
+        usize index {};
     };
+
+    template<FrontierKind Kind>
+    struct FetchedFrontier {
+        using Entry = rstd::mtp::
+            cond<Kind == FrontierKind::Package, ManagedSourceEntry, ExternalSourceFetchOutcome>;
+        Vec<RequestBinding> bindings;
+        Vec<String>         keys;
+        Vec<Option<Entry>>  entries;
+    };
+
+    template<FrontierKind Kind>
+    auto fetch_frontier(Vec<PackageSourceFetchRequest> requests, usize jobs)
+        -> SourceResult<FetchedFrontier<Kind>>;
 
     struct ResolvedGitInput {
         enum class Kind
@@ -75,9 +89,9 @@ class SourceManager {
     };
 
     struct SourceWork {
-        usize                       request {};
-        EffectiveSourceFetchRequest source;
-        Option<ResolvedGitInput>    input;
+        usize                    request {};
+        EffectivePackageSource   source;
+        Option<ResolvedGitInput> input;
     };
 
     auto source_request_key(const EffectivePackageSource& source) -> String;
@@ -197,10 +211,7 @@ class SourceManager {
     auto acquire_prepared_git(const EffectivePackageSource& source, ResolvedGitInput input)
         -> SourceResult<usize>;
 
-    auto acquire_external_prepared(const EffectivePackageSource& source, ResolvedGitInput input)
-        -> SourceResult<AcquiredSource>;
-
-    auto acquire_external_effective(EffectivePackageSource source) -> SourceResult<AcquiredSource>;
+    auto external_source(usize index) const -> AcquiredSource;
 
     auto resolve_git(ref<str> url, const GitReference& reference)
         -> SourceResult<ResolvedPackageSource>;

@@ -3,6 +3,7 @@
 import argparse
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 
 
@@ -55,6 +56,60 @@ runtime = { path = "../runtime", condition = 'target.triple == "wasm32-unknown-u
     fetch("app")
     fetch("app", *wasm)
     fetch("support", *wasm, error="unknown condition key 'wasm.probe'")
+
+    package("cargoapp", library("cargoapp") + """
+[features.rust]
+default = false
+[external-sources.rust]
+path = "rust"
+[external-dependencies.cargo.ffi]
+source = "rust"
+package = "native-ffi"
+condition = "feature.rust"
+""")
+    (root / "cargoapp/rust").mkdir()
+    fetch("cargoapp")
+
+    # A deliberately unavailable archive makes host selection observable offline.
+    other_host = "linux-x86_64" if sys.platform == "win32" else "windows-x86_64"
+    package("archiver", binary("archiver") + f"""
+host-tool = true
+[build-tools.codegen]
+version = "1.0"
+executable = "bin/codegen"
+condition = "!build.cross"
+[build-tools.codegen.archives.{other_host}]
+url = "https://example.invalid/codegen.tar.gz"
+sha256 = "{'a' * 64}"
+""")
+    package("toolapp", library("toolapp"), 'archiver = { path = "../archiver", usage = "tool" }')
+    fetch("toolapp", *wasm, error="build-tool 'codegen' has no archive for host")
+
+    package("hybrid", library("hybrid") + "\n" + binary("generate") + f"""
+host-tool = true
+[external-sources.native.archives.wasm32]
+archive = "https://example.invalid/native.tar.gz"
+sha256 = "{'b' * 64}"
+[external-dependencies.cmake.native]
+package = "Native"
+source = "native"
+targets = [{{ name = "Native::Native" }}]
+condition = "!build.cross"
+""")
+    package("targetapp", library("targetapp"), 'hybrid = { path = "../hybrid", usage = "link" }')
+    package("dualapp", library("dualapp"),
+            'hybrid = { path = "../hybrid", usage = ["compile", "link", "tool"] }')
+    fetch("targetapp", *wasm)
+    fetch("dualapp", *wasm, error="external source 'hybrid:native' has no archive for architecture")
+    fetch("dualapp", *wasm, "-c", 'tools.cmake.overrides.Native.source="installed"')
+
+    package("overrides", library("overrides") + """
+[external-dependencies.cmake.target]
+package = "TargetOnly"
+targets = [{ name = "TargetOnly::TargetOnly" }]
+condition = "build.cross"
+""", 'generator = { path = "../generator", usage = "tool" }')
+    fetch("overrides", *wasm, "-c", 'tools.cmake.overrides.TargetOnly.source="installed"')
 
 
 if __name__ == "__main__":

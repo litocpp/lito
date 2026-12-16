@@ -113,25 +113,7 @@ struct InstallOptions {
     lito::package::FeatureSelection          features;
 };
 
-struct TestOptions {
-    Vec<String>                              packages;
-    Option<lito::manifest::BuildProfileName> profile;
-    Vec<String>                              targets;
-    Option<PathBuf>                          build_directory;
-    Vec<String>                              arguments;
-    bool                                     locked {};
-    bool                                     offline {};
-    bool                                     frozen {};
-    Vec<PathBuf>                             source_bundles;
-    bool                                     no_run {};
-    bool                                     verbose {};
-    Option<PathBuf>                          timing_file;
-    bool                                     no_timing {};
-    Option<usize>                            jobs;
-    lito::package::FeatureSelection          features;
-};
-
-struct BenchOptions {
+struct ArtifactOptions {
     Vec<String>                              packages;
     Option<lito::manifest::BuildProfileName> profile;
     Vec<String>                              targets;
@@ -311,8 +293,8 @@ class CliCommand {
               (Clean, (CleanOptions options;)),
               (CachePrune, (CachePruneOptions options;)),
               (Install, (InstallOptions options;)),
-              (Test, (TestOptions options;)),
-              (Bench, (BenchOptions options;)),
+              (Test, (ArtifactOptions options;)),
+              (Bench, (ArtifactOptions options;)),
               (Doc, (DocOptions options;)),
               (Lint, (LintOptions options;)),
               (Scan, (ScanOptions options;)),
@@ -329,14 +311,29 @@ class CliCommand {
               (Config, (ConfigCommand command;)),
               (Sdk, (SdkCommand command;)),
               (Registry, (RegistryCommand command;)))
+
+    auto consumes_build_options() const noexcept -> bool {
+        return is_Build() || is_Run() || is_Install() || is_Test() || is_Bench() || is_Doc() ||
+               is_Lint() || is_Scan() || is_Fetch() || is_Tree() || is_PackRecipe();
+    }
+
+    auto reuses_build() const noexcept -> bool {
+        return (is_Install() && as_Install().options.no_build) ||
+               (is_PackRecipe() && as_PackRecipe().options.no_build);
+    }
+};
+
+struct CliInvocation {
+    PathBuf     working_directory;
+    bool        no_config {};
+    bool        use_env_flags {};
+    Vec<String> config_overrides;
+    CliCommand  command;
 };
 
 class CliOutcome {
     RSTD_ENUM(CliOutcome,
-              (Parsed,
-               (PathBuf working_directory; bool no_config; bool use_env_flags;
-                Vec<String>                                     config_overrides;
-                CliCommand                                      command;)),
+              (Parsed, (CliInvocation invocation;)),
               (Exit, (String output; bool standard_error; i32 exit_code;)))
 };
 

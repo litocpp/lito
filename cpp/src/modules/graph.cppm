@@ -117,6 +117,12 @@ private:
         bool                           sealed { false };
     };
 
+    template<typename Target>
+    static auto from_targets(const Vec<Target>&          targets,
+                             const Vec<TargetId>&        order,
+                             const Vec<Vec<TargetId>>&   visible,
+                             const HeaderOwnershipIndex& ownership) -> SemanticScanGraphBuilder;
+
     SemanticScanGraphBuilder(const HeaderOwnershipIndex& ownership,
                              Vec<TargetState>            targets,
                              Vec<Vec<TargetId>>          reverse_importers,

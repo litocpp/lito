@@ -286,7 +286,7 @@ auto apply_package_configuration(lito::package::ResolvedPackage& package,
     if (package.cpp_usage_requirements.is_some()) return Ok(empty {});
     auto context = make_package_condition_context(package, configuration, profile, platform);
 
-    rstd_try(lito::package::resolve_external_dependency_conditions(package, context));
+    rstd_try(lito::package::resolve_instance_conditions(package, context, package.host_view));
 
     auto       matched_threads        = Option<bool> {};
     auto       matched_threads_source = Option<String> {};
@@ -1172,10 +1172,12 @@ auto adapt_package_graph_metadata(lito::package::ResolvedPackageGraph        gra
     for (usize package_index {}; package_index < graph.packages.len(); ++package_index) {
         auto& package = graph.packages[package_index];
         if (! selected.contains_key(package.manifest.name.as_str())) continue;
-        auto tool_context =
-            make_package_condition_context(package, configuration, profile, platform);
-        rstd_try(
-            lito::package::resolve_build_tool_conditions(package, tool_context, package.host_view));
+        if (! package.inputs(package.host_view).resolved()) {
+            auto context =
+                make_package_condition_context(package, configuration, profile, platform);
+            rstd_try(
+                lito::package::resolve_instance_conditions(package, context, package.host_view));
+        }
         for (usize index {}; index < package.manifest.build_tools.len(); ++index) {
             auto& requirement = package.manifest.build_tools[index];
             build_tools.push(PackageBuildToolRequirement {

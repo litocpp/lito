@@ -179,7 +179,7 @@ struct InstallSchema {
     auto decode(const Matches& matches) const -> Result<InstallOptions, CliDecodeError>;
 };
 
-struct TestSchema {
+struct ArtifactSchema {
     CommandKey            command;
     PackageProfileArgs    package;
     ArgKey<String>        target;
@@ -189,20 +189,7 @@ struct TestSchema {
     BuildExecutionArgs    execution;
     ArgKey<String>        arguments;
 
-    auto decode(const Matches& matches) const -> Result<TestOptions, CliDecodeError>;
-};
-
-struct BenchSchema {
-    CommandKey            command;
-    PackageProfileArgs    package;
-    ArgKey<String>        target;
-    ArgKey<String>        build_directory;
-    SourceAcquisitionArgs source_acquisition;
-    ArgKey<bool>          no_run;
-    BuildExecutionArgs    execution;
-    ArgKey<String>        arguments;
-
-    auto decode(const Matches& matches) const -> Result<BenchOptions, CliDecodeError>;
+    auto decode(const Matches& matches) const -> Result<ArtifactOptions, CliDecodeError>;
 };
 
 struct ScanSchema {
@@ -468,8 +455,8 @@ struct CliSchema {
     CleanSchema    clean;
     CacheSchema    cache;
     InstallSchema  install;
-    TestSchema     test;
-    BenchSchema    bench;
+    ArtifactSchema test;
+    ArtifactSchema bench;
     DocSchema      doc;
     LintSchema     lint;
     ScanSchema     scan;
@@ -845,55 +832,24 @@ auto make_install_definition() -> CommandDefinition<InstallSchema> {
     };
 }
 
-auto make_test_definition() -> CommandDefinition<TestSchema> {
-    auto command = Command::make("test"_str);
-    command.about("Build and run test packages"_str);
+auto make_artifact_definition(ref<str> name, ref<str> about, ref<str> no_run_help)
+    -> CommandDefinition<ArtifactSchema> {
+    auto command = Command::make(name);
+    command.about(about);
     auto key                = command.key();
     auto package            = add_package_profile_args(command);
     auto target             = command.add_arg(target_arg());
     auto build_directory    = command.add_arg(build_directory_arg());
     auto source_acquisition = add_source_acquisition_args(command);
-    auto no_run             = command.add_arg(Arg<bool>::flag("no-run"_str)
-                                                  .long_name("no-run"_str)
-                                                  .help("Build tests without running"_str));
-    auto execution          = add_build_execution_args(command);
-    auto arguments          = command.add_arg(Arg<String>::value("arguments"_str, string_parser())
-                                                  .value_name("ARGS"_str)
-                                                  .num_args(NumArgs::any())
-                                                  .allow_hyphen_values());
+    auto no_run =
+        command.add_arg(Arg<bool>::flag("no-run"_str).long_name("no-run"_str).help(no_run_help));
+    auto execution = add_build_execution_args(command);
+    auto arguments = command.add_arg(Arg<String>::value("arguments"_str, string_parser())
+                                         .value_name("ARGS"_str)
+                                         .num_args(NumArgs::any())
+                                         .allow_hyphen_values());
     return {
-        TestSchema {
-            .command            = key,
-            .package            = rstd::move(package),
-            .target             = target,
-            .build_directory    = build_directory,
-            .source_acquisition = rstd::move(source_acquisition),
-            .no_run             = no_run,
-            .execution          = rstd::move(execution),
-            .arguments          = arguments,
-        },
-        rstd::move(command),
-    };
-}
-
-auto make_bench_definition() -> CommandDefinition<BenchSchema> {
-    auto command = Command::make("bench"_str);
-    command.about("Build and run benchmarks"_str);
-    auto key                = command.key();
-    auto package            = add_package_profile_args(command);
-    auto target             = command.add_arg(target_arg());
-    auto build_directory    = command.add_arg(build_directory_arg());
-    auto source_acquisition = add_source_acquisition_args(command);
-    auto no_run             = command.add_arg(Arg<bool>::flag("no-run"_str)
-                                                  .long_name("no-run"_str)
-                                                  .help("Build benchmarks without running"_str));
-    auto execution          = add_build_execution_args(command);
-    auto arguments          = command.add_arg(Arg<String>::value("arguments"_str, string_parser())
-                                                  .value_name("ARGS"_str)
-                                                  .num_args(NumArgs::any())
-                                                  .allow_hyphen_values());
-    return {
-        BenchSchema {
+        ArtifactSchema {
             .command            = key,
             .package            = rstd::move(package),
             .target             = target,
@@ -1513,13 +1469,15 @@ auto make_registry_definition() -> CommandDefinition<RegistrySchema> {
 }
 
 auto make_schema() -> Result<CliSchema, DefinitionError> {
-    auto build    = make_build_definition();
-    auto run      = make_build_definition(true);
-    auto clean    = make_clean_definition();
-    auto cache    = make_cache_definition();
-    auto install  = make_install_definition();
-    auto test     = make_test_definition();
-    auto bench    = make_bench_definition();
+    auto build   = make_build_definition();
+    auto run     = make_build_definition(true);
+    auto clean   = make_clean_definition();
+    auto cache   = make_cache_definition();
+    auto install = make_install_definition();
+    auto test    = make_artifact_definition(
+        "test"_str, "Build and run test packages"_str, "Build tests without running"_str);
+    auto bench = make_artifact_definition(
+        "bench"_str, "Build and run benchmarks"_str, "Build benchmarks without running"_str);
     auto doc      = make_doc_definition();
     auto lint     = make_lint_definition();
     auto scan     = make_scan_definition();
@@ -1842,34 +1800,12 @@ auto InstallSchema::decode(const Matches& matches) const -> Result<InstallOption
     });
 }
 
-auto TestSchema::decode(const Matches& matches) const -> Result<TestOptions, CliDecodeError> {
+auto ArtifactSchema::decode(const Matches& matches) const
+    -> Result<ArtifactOptions, CliDecodeError> {
     auto package   = rstd_try(decode_package_profile(matches, this->package));
     auto source    = rstd_try(decode_source_acquisition(matches, source_acquisition));
     auto execution = rstd_try(decode_build_execution(matches, this->execution));
-    return Ok(TestOptions {
-        .packages        = rstd::move(package.packages),
-        .profile         = rstd::move(package.profile),
-        .targets         = rstd_try(string_values(matches, target)),
-        .build_directory = rstd_try(optional_path(matches, build_directory)),
-        .arguments       = rstd_try(string_values(matches, arguments)),
-        .locked          = source.locked,
-        .offline         = source.offline,
-        .frozen          = source.frozen,
-        .source_bundles  = rstd::move(source.source_bundles),
-        .no_run          = rstd_try(flag_value(matches, no_run)),
-        .verbose         = execution.verbose,
-        .timing_file     = rstd::move(execution.timing_file),
-        .no_timing       = execution.no_timing,
-        .jobs            = rstd::move(execution.jobs),
-        .features        = rstd::move(package.features),
-    });
-}
-
-auto BenchSchema::decode(const Matches& matches) const -> Result<BenchOptions, CliDecodeError> {
-    auto package   = rstd_try(decode_package_profile(matches, this->package));
-    auto source    = rstd_try(decode_source_acquisition(matches, source_acquisition));
-    auto execution = rstd_try(decode_build_execution(matches, this->execution));
-    return Ok(BenchOptions {
+    return Ok(ArtifactOptions {
         .packages        = rstd::move(package.packages),
         .profile         = rstd::move(package.profile),
         .targets         = rstd_try(string_values(matches, target)),
@@ -2349,14 +2285,6 @@ auto decode_command(const CliSchema& schema, const Matches& matches)
     return Err(CliDecodeError::CommandMismatch("lito"_Str));
 }
 
-struct CliInvocation {
-    PathBuf     working_directory;
-    bool        no_config {};
-    bool        use_env_flags {};
-    Vec<String> config_overrides;
-    CliCommand  command;
-};
-
 auto decode_invocation(const CliSchema& schema, const Matches& matches)
     -> Result<CliInvocation, CliDecodeError> {
     auto directory     = rstd_try(required_string(matches, schema.root.directory, "directory"_str));
@@ -2364,11 +2292,7 @@ auto decode_invocation(const CliSchema& schema, const Matches& matches)
     auto use_env_flags = rstd_try(flag_value(matches, schema.root.use_env_flags));
     auto overrides     = rstd_try(string_values(matches, schema.root.config));
     auto command       = rstd_try(decode_command(schema, matches));
-    const auto consumes_build_options =
-        command.is_Build() || command.is_Run() || command.is_Install() || command.is_Test() ||
-        command.is_Bench() || command.is_Doc() || command.is_Lint() || command.is_Scan() ||
-        command.is_Fetch() || command.is_Tree() || command.is_PackRecipe();
-    if (use_env_flags && ! consumes_build_options) {
+    if (use_env_flags && ! command.consumes_build_options()) {
         return Err(CliDecodeError::InvalidUsage(
             "--use-env-flags is only valid for build, run, install, test, bench, doc, lint, scan, fetch, tree, and pack --recipe"_Str));
     }
@@ -2463,12 +2387,7 @@ auto parse() -> CliOutcome {
             true,
             i32(1));
     }
-    auto value = rstd::move(invocation).unwrap();
-    return CliOutcome::Parsed(rstd::move(value.working_directory),
-                              value.no_config,
-                              value.use_env_flags,
-                              rstd::move(value.config_overrides),
-                              rstd::move(value.command));
+    return CliOutcome::Parsed(rstd::move(invocation).unwrap());
 }
 
 } // namespace lito::cli

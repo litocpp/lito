@@ -10,6 +10,7 @@ target_sources(
           src/manifest/mod.cpp
           src/manifest/target_schema.cpp
           src/manifest/wire/document.cpp
+          src/package/graph.cpp
           src/parse/mod.cpp
           src/template/mod.cpp)
 target_sources(

@@ -31,6 +31,8 @@ struct ProjectResolution {
     lito::lock::LockStatus                  lock;
     DeclaredExternalDependencySources       external_sources;
     lito::dependency::CMakeBuildOverrideSet cmake_build_overrides;
+
+    auto for_host(const TargetInfo& host) const -> ProjectResult<ProjectResolution>;
 };
 
 struct ProjectRegistryResolutionPolicy {
@@ -59,27 +61,33 @@ struct RecipeSelector {
         -> ProjectResult<empty>;
 };
 
-auto resolve_project(
-    const lito::package::PackageSelection&         selection,
-    lito::package::PackageSelectionPurpose         purpose,
-    const lito::source::PackageSourceConfig&       sources,
-    const lito::lock::LockConfig&                  lock_config,
-    bool                                           locked,
-    lito::source::GitResolutionMode                git,
-    const TargetInfo*                              target,
-    lito::tools::ToolResolver&                     tool_resolver,
-    const ResolvedProcessEnvironment&              environment,
-    const lito::dependency::CMakeBuildOverrideSet& cmake_build_overrides,
-    usize                                          jobs     = usize(1),
-    BuildEventSink                                 observer = {},
-    Option<lito::workspace::WorkspaceCatalog>      catalog  = None(),
-    lito::lock::InvalidLockPolicy            invalid_lock   = lito::lock::InvalidLockPolicy::Reject,
-    const lito::config::LitoBootstrapConfig* registries     = nullptr,
-    lito::registry::RegistryGraphProvider    registry       = {},
-    Option<ref<str>>                         artifact_processor  = None(),
-    ProjectRegistryResolutionPolicy          registry_policy     = {},
-    const lito::package::PackageConditionEnvironment* conditions = nullptr,
-    RecipeSelector* recipe = nullptr) -> ProjectResult<ProjectResolution>;
+struct ProjectPlatformSelection {
+    const TargetInfo&                                 target;
+    const lito::package::PackageConditionEnvironment& conditions;
+    Option<ref<str>>                                  processor;
+};
+
+struct ProjectResolutionRequest {
+    const lito::package::PackageSelection&    selection;
+    lito::package::PackageSelectionPurpose    purpose;
+    const lito::source::PackageSourceConfig&  sources;
+    const lito::lock::LockConfig&             lock;
+    bool                                      locked {};
+    Option<ProjectPlatformSelection>          platform;
+    usize                                     jobs { usize(1) };
+    BuildEventSink                            observer;
+    Option<lito::workspace::WorkspaceCatalog> workspace;
+    const lito::config::LitoBootstrapConfig*  registries {};
+    lito::registry::RegistryGraphProvider     registry;
+    lito::source::GitResolutionMode           git { lito::source::GitResolutionMode::ReuseLocked };
+    lito::lock::InvalidLockPolicy   invalid_lock { lito::lock::InvalidLockPolicy::Reject };
+    ProjectRegistryResolutionPolicy registry_policy;
+};
+
+auto resolve_project(ProjectResolutionRequest                       request,
+                     lito::tools::ToolResolver&                     tool_resolver,
+                     const lito::dependency::CMakeBuildOverrideSet& overrides = {},
+                     RecipeSelector* recipe = nullptr) -> ProjectResult<ProjectResolution>;
 
 auto resolve_existing_project_selection(
     const lito::package::PackageSelection&            selection,
@@ -90,10 +98,10 @@ auto resolve_existing_project_selection(
     const ResolvedProcessEnvironment&                 environment,
     usize                                             jobs,
     const Option<BuildEventSink>&                     observer,
-    Option<lito::workspace::WorkspaceCatalog>         catalog    = None(),
-    const lito::config::LitoBootstrapConfig*          registries = nullptr,
-    lito::registry::RegistryGraphProvider             registry   = {},
-    const lito::package::PackageConditionEnvironment* conditions = nullptr)
+    Option<lito::workspace::WorkspaceCatalog>         workspace,
+    const lito::config::LitoBootstrapConfig*          registries,
+    lito::registry::RegistryGraphProvider             registry,
+    const lito::package::PackageConditionEnvironment& conditions)
     -> ProjectResult<lito::package::ResolvedPackageSelection>;
 
 struct PreparedBuildProject {
@@ -124,20 +132,15 @@ struct ResolvedProjectSession {
     Vec<lito::package::HostBuildPlacement> host_placements;
 };
 
-struct ResolvedPluginBuildProject {
-    cpp::BuildConfiguration configuration;
-    ClangToolchain          toolchain;
-    ResolvedProjectSession  session;
-};
-
 struct ResolvedBuildProject {
-    cpp::BuildConfiguration                 configuration;
-    ClangToolchain                          toolchain;
-    ResolvedProjectSession                  session;
-    Vec<BuiltTargetRuntime>                 target_runtimes;
-    Option<PathBuf>                         target_stripper;
-    Option<AndroidNdkLease>                 android_sdk;
-    Option<Box<ResolvedPluginBuildProject>> plugin_host;
+    cpp::BuildConfiguration                    configuration;
+    ClangToolchain                             toolchain;
+    ResolvedProjectSession                     session;
+    lito::package::PackageConditionEnvironment conditions;
+    Vec<BuiltTargetRuntime>                    target_runtimes;
+    Option<PathBuf>                            target_stripper;
+    Option<AndroidNdkLease>                    android_sdk;
+    Option<Box<ResolvedBuildProject>>          plugin_host;
 };
 
 struct AcquisitionPlatform {
@@ -155,32 +158,60 @@ struct AcquisitionConditionProvider {
     const config::BuildConfigurationRequest& configuration;
     const ResolvedProcessEnvironment&        environment;
 
-    auto conditions() & -> lito::package::PackageConditionEnvironment;
-
-private:
-    auto host_platform() const -> ProjectResult<BuildPlatform>;
+    Option<BuildPlatform> native;
+    auto                  conditions() & -> lito::package::PackageConditionEnvironment;
+    auto                  ensure_host() -> ProjectResult<empty>;
 };
 
 auto host_configuration_request(const config::BuildConfigurationRequest& configuration)
     -> config::BuildConfigurationRequest;
 
-auto prepare_resolved_build_project(ResolvedProjectSession                   session,
-                                    const cpp::BuildConfiguration&           configuration,
-                                    const lito::manifest::BuildProfileName&  profile,
-                                    ref<rstd::path::Path>                    requested_output,
-                                    const lito::source::PackageSourceConfig& sources,
-                                    const lito::tools::cargo::Configuration& cargo,
-                                    const lito::dependency::PkgConfigProviderConfig& pkg_config,
-                                    const lito::dependency::CMakeProviderConfig&     cmake,
-                                    ClangToolchain                                   toolchain,
-                                    Option<Box<ResolvedPluginBuildProject>>          plugin_host,
-                                    lito::tools::ToolResolver&                       tool_resolver,
-                                    const ResolvedProcessEnvironment&                environment,
-                                    usize                                            jobs,
-                                    const Option<BuildEventSink>&       observer       = None(),
-                                    const Option<BuildSetupReportSink>& setup_reporter = None(),
-                                    const Option<PathBuf>& cmake_find_install_prefix   = None(),
-                                    const BuildOutputLock* inherited_output_lock       = nullptr)
+struct ProjectBuildInputs {
+    const lito::package::PackageSelection&           selection;
+    const config::BuildConfigurationRequest&         configuration;
+    const lito::manifest::BuildProfileName&          profile;
+    const lito::source::PackageSourceConfig&         sources;
+    const lito::lock::LockConfig&                    lock;
+    const lito::tools::cargo::Configuration&         cargo;
+    const lito::dependency::PkgConfigProviderConfig& pkg_config;
+    const lito::dependency::CMakeProviderConfig&     cmake;
+    const lito::dependency::CMakeBuildOverrideSet&   overrides;
+    lito::tools::ToolResolver&                       resolver;
+    bool                                             locked;
+    usize                                            jobs;
+    Option<BuildEventSink>                           observer;
+    Option<BuildSetupReportSink>                     setup_reporter;
+    const lito::config::LitoBootstrapConfig*         registries;
+};
+
+auto project_build_inputs(const auto&                             request,
+                          const lito::manifest::BuildProfileName& profile,
+                          lito::tools::ToolResolver&              resolver,
+                          usize                                   jobs) -> ProjectBuildInputs {
+    return {
+        .selection      = request.selection,
+        .configuration  = request.configuration,
+        .profile        = profile,
+        .sources        = request.sources,
+        .lock           = request.lock,
+        .cargo          = request.cargo,
+        .pkg_config     = request.pkg_config,
+        .cmake          = request.cmake,
+        .overrides      = request.cmake_build_overrides,
+        .resolver       = resolver,
+        .locked         = request.locked,
+        .jobs           = jobs,
+        .observer       = request.observer,
+        .setup_reporter = request.setup_reporter,
+        .registries = request.registries.is_some() ? rstd::addressof(*request.registries) : nullptr,
+    };
+}
+
+auto prepare_resolved_build_project(ResolvedBuildProject      project,
+                                    const ProjectBuildInputs& inputs,
+                                    ref<rstd::path::Path>     requested_output,
+                                    const Option<PathBuf>&    cmake_find_install_prefix = None(),
+                                    const BuildOutputLock*    inherited_output_lock     = nullptr)
     -> ProjectResult<PreparedBuildProject>;
 
 auto resolve_inspection_project(const lito::package::PackageSelection&   selection,
@@ -196,45 +227,19 @@ auto resolve_inspection_project(const lito::package::PackageSelection&   selecti
                                 const lito::config::LitoBootstrapConfig* registries)
     -> ProjectResult<ProjectResolution>;
 
-auto resolve_build_project(const lito::package::PackageSelection&         selection,
-                           const lito::manifest::BuildProfileName&        profile,
-                           const config::BuildConfigurationRequest&       configuration,
-                           const lito::source::PackageSourceConfig&       sources,
-                           const lito::lock::LockConfig&                  lock,
-                           const lito::dependency::CMakeBuildOverrideSet& cmake_build_overrides,
-                           lito::tools::ToolResolver&                     tool_resolver,
-                           const ResolvedProcessEnvironment&              environment,
-                           bool                                           locked,
-                           lito::package::PackageSelectionPurpose         purpose,
-                           usize                                          jobs,
-                           const Option<BuildEventSink>&                  observer   = None(),
-                           Option<lito::workspace::WorkspaceCatalog>      catalog    = None(),
-                           const lito::config::LitoBootstrapConfig*       registries = nullptr,
-                           lito::registry::RegistryGraphProvider          registry   = {},
+auto resolve_build_project(const ProjectBuildInputs&                 inputs,
+                           lito::package::PackageSelectionPurpose    purpose,
+                           Option<lito::workspace::WorkspaceCatalog> workspace = None(),
+                           lito::registry::RegistryGraphProvider     registry  = {},
                            RecipeSelector* recipe = nullptr) -> ProjectResult<ResolvedBuildProject>;
 
-auto prepare_build_project(
-    const lito::package::PackageSelection&           selection,
-    const config::BuildConfigurationRequest&         configuration,
-    const lito::manifest::BuildProfileName&          profile,
-    ref<rstd::path::Path>                            requested_output,
-    const lito::source::PackageSourceConfig&         sources,
-    const lito::lock::LockConfig&                    lock,
-    const lito::tools::cargo::Configuration&         cargo,
-    const lito::dependency::PkgConfigProviderConfig& pkg_config,
-    const lito::dependency::CMakeProviderConfig&     cmake,
-    const lito::dependency::CMakeBuildOverrideSet&   cmake_build_overrides,
-    lito::tools::ToolResolver&                       tool_resolver,
-    const ResolvedProcessEnvironment&                environment,
-    bool                                             locked,
-    lito::package::PackageSelectionPurpose    purpose = lito::package::PackageSelectionPurpose::All,
-    usize                                     jobs    = usize(1),
-    const Option<BuildEventSink>&             observer       = None(),
-    Option<lito::workspace::WorkspaceCatalog> catalog        = None(),
-    const Option<BuildSetupReportSink>&       setup_reporter = None(),
-    const lito::config::LitoBootstrapConfig*  registries     = nullptr,
-    Option<ResolvedBuildProject>              resolved       = None(),
-    const BuildOutputLock* inherited_output_lock = nullptr) -> ProjectResult<PreparedBuildProject>;
+auto prepare_build_project(const ProjectBuildInputs&                 inputs,
+                           lito::package::PackageSelectionPurpose    purpose,
+                           ref<rstd::path::Path>                     requested_output,
+                           Option<lito::workspace::WorkspaceCatalog> workspace = None(),
+                           Option<ResolvedBuildProject>              resolved  = None(),
+                           const BuildOutputLock* inherited_output_lock        = nullptr)
+    -> ProjectResult<PreparedBuildProject>;
 
 auto update_project_dependencies(
     ref<rstd::path::Path>                              root,

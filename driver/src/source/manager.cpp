@@ -796,25 +796,13 @@ auto SourceManager::acquire_prepared_git(const EffectivePackageSource& source,
     return Ok(registered);
 }
 
-auto SourceManager::acquire_external_prepared(const EffectivePackageSource& source,
-                                              ResolvedGitInput              input)
-    -> SourceResult<AcquiredSource> {
-    auto index = rstd_try(acquire_prepared_git(source, rstd::move(input)));
-    return Ok(AcquiredSource {
-        .root      = entries_[index].source.root_directory.clone(),
-        .identity  = entries_[index].source.identity.clone(),
-        .cacheable = true,
-    });
-}
-
-auto SourceManager::acquire_external_effective(EffectivePackageSource source)
-    -> SourceResult<AcquiredSource> {
-    auto index = rstd_try(acquire_effective(rstd::move(source)));
-    return Ok(AcquiredSource {
-        .root      = entries_[index].source.root_directory.clone(),
-        .identity  = entries_[index].source.identity.clone(),
-        .cacheable = entries_[index].source.kind == PackageSourceKind::Git,
-    });
+auto SourceManager::external_source(usize index) const -> AcquiredSource {
+    const auto& source = entries_[index].source;
+    return AcquiredSource {
+        .root      = source.root_directory.clone(),
+        .identity  = source.identity.clone(),
+        .cacheable = source.kind == PackageSourceKind::Git,
+    };
 }
 
 auto SourceManager::resolve_git(ref<str> url, const GitReference& reference)
@@ -926,62 +914,54 @@ auto SourceManager::replace_resolved(usize source_index, ResolvedPackageSource s
     return Ok(empty {});
 }
 
-auto SourceManager::acquire_frontier(Vec<PackageSourceFetchRequest> requests, usize jobs)
-    -> SourceResult<Vec<usize>> {
+template<SourceManager::FrontierKind Kind>
+auto SourceManager::fetch_frontier(Vec<PackageSourceFetchRequest> requests, usize jobs)
+    -> SourceResult<FetchedFrontier<Kind>> {
     if (jobs == usize {}) {
         return Err(SourceError::Message("source fetch jobs must be greater than zero"_Str));
     }
-    auto result = Vec<usize>::with_capacity(requests.len());
-    if (requests.is_empty()) return Ok(rstd::move(result));
-
-    auto effective = Vec<EffectiveSourceFetchRequest>::with_capacity(requests.len());
-    for (auto& request : requests) {
-        effective.push(rstd_try(select_effective_request(rstd::move(request))));
-    }
-
+    auto frontier     = FetchedFrontier<Kind> {};
     auto unique       = Vec<EffectiveSourceFetchRequest>::make();
-    auto unique_keys  = Vec<String>::make();
-    auto request_keys = rstd::collections::BTreeMap<String, usize>::make();
-    struct RequestBinding {
-        bool  existing { false };
-        usize index {};
-    };
-    auto bindings = Vec<RequestBinding>::with_capacity(requests.len());
-    for (auto& request : effective) {
-        auto key      = source_request_key(request.source);
-        auto resolved = source_requests_.get(key.as_str());
-        if (resolved.is_some()) {
-            bindings.push(RequestBinding { .existing = true, .index = **resolved });
-            continue;
+    auto request_keys = IndexMap::make();
+    frontier.bindings.reserve(requests.len());
+    for (auto& raw : requests) {
+        auto request = rstd_try(select_effective_request(rstd::move(raw)));
+        auto key     = source_request_key(request.source);
+        if constexpr (Kind == FrontierKind::Package) {
+            auto resolved = source_requests_.get(key.as_str());
+            if (resolved.is_some()) {
+                frontier.bindings.push(RequestBinding { .existing = true, .index = **resolved });
+                continue;
+            }
         }
         auto existing = request_keys.get(key.as_str());
         if (existing.is_some()) {
-            bindings.push(RequestBinding { .index = **existing });
+            frontier.bindings.push(RequestBinding { .index = **existing });
             continue;
         }
         auto index = unique.len();
-        unique_keys.push(key.clone());
+        if constexpr (Kind == FrontierKind::Package) frontier.keys.push(key.clone());
         request_keys.insert(rstd::move(key), index);
-        bindings.push(RequestBinding { .index = index });
+        frontier.bindings.push(RequestBinding { .index = index });
         unique.push(rstd::move(request));
     }
-    if (unique.is_empty()) {
-        for (const auto binding : bindings) result.push(usize(binding.index));
-        return Ok(rstd::move(result));
-    }
+    if (unique.is_empty()) return Ok(rstd::move(frontier));
 
-    auto inputs = rstd_try(prepare_frontier_inputs(unique));
-
-    auto work_groups  = source_work_groups(unique);
-    auto worker_count = jobs < work_groups.len() ? jobs : work_groups.len();
-    auto created = rstd::thread::BlockingTaskGroup<SourceResult<Vec<FetchedPackageSource>>>::make(
+    struct FetchedSource {
+        usize                                 request;
+        typename FetchedFrontier<Kind>::Entry entry;
+    };
+    const auto label        = Kind == FrontierKind::Package ? "package"_str : "external"_str;
+    auto       inputs       = rstd_try(prepare_frontier_inputs(unique));
+    auto       work_groups  = source_work_groups(unique);
+    auto       worker_count = jobs < work_groups.len() ? jobs : work_groups.len();
+    auto       created = rstd::thread::BlockingTaskGroup<SourceResult<Vec<FetchedSource>>>::make(
         worker_count, work_groups.len());
     if (created.is_err()) {
-        return Err(
-            SourceError::System("create package source fetch executor"_Str,
-                                SystemError::Io("create package source fetch executor"_Str,
-                                                PathBuf::make(),
-                                                rstd::move(created).unwrap_err_unchecked())));
+        auto action = rstd::format("create {} source fetch executor", label);
+        auto error  = SystemError::Io(
+            action.clone(), PathBuf::make(), rstd::move(created).unwrap_err_unchecked());
+        return Err(SourceError::System(rstd::move(action), rstd::move(error)));
     }
     auto group = rstd::move(created).unwrap_unchecked();
     for (auto& indices : work_groups) {
@@ -989,7 +969,7 @@ auto SourceManager::acquire_frontier(Vec<PackageSourceFetchRequest> requests, us
         for (auto index : indices) {
             work.push(SourceWork {
                 .request = index,
-                .source  = rstd::move(unique[index]),
+                .source  = rstd::move(unique[index].source),
                 .input   = rstd::move(inputs[index]),
             });
         }
@@ -999,15 +979,15 @@ auto SourceManager::acquire_frontier(Vec<PackageSourceFetchRequest> requests, us
         auto observer    = observer_;
         auto cache       = clone_cache_session();
         auto git         = git_.is_some() ? Some(git_->clone()) : None();
-        auto submitted   = group.submit(
-            [work        = rstd::move(work),
-             graph_root  = rstd::move(graph_root),
-             options     = rstd::move(options),
-             environment = rstd::move(environment),
-             observer,
-             cache = rstd::move(cache),
-             git   = rstd::move(git)]() mutable -> SourceResult<Vec<FetchedPackageSource>> {
-                auto results = Vec<FetchedPackageSource>::with_capacity(work.len());
+        auto submitted =
+            group.submit([work        = rstd::move(work),
+                          graph_root  = rstd::move(graph_root),
+                          options     = rstd::move(options),
+                          environment = rstd::move(environment),
+                          observer,
+                          cache = rstd::move(cache),
+                          git   = rstd::move(git)]() mutable -> SourceResult<Vec<FetchedSource>> {
+                auto results = Vec<FetchedSource>::with_capacity(work.len());
                 for (auto& item : work) {
                     auto resolver   = lito::tools::ToolResolver(environment);
                     auto item_cache = cache.is_some() ? Some(cache->clone()) : None();
@@ -1019,29 +999,39 @@ auto SourceManager::acquire_frontier(Vec<PackageSourceFetchRequest> requests, us
                                                     observer,
                                                     rstd::move(item_cache),
                                                     rstd::move(item_git));
-                    auto acquired = item.input.is_some()
-                                        ? manager.acquire_prepared_git(
-                                              item.source.source, rstd::move(item.input).unwrap())
-                                        : manager.acquire_effective(rstd::move(item.source.source));
+                    auto acquired   = item.input.is_some()
+                                          ? manager.acquire_prepared_git(
+                                                item.source, rstd::move(item.input).unwrap())
+                                          : manager.acquire_effective(rstd::move(item.source));
                     if (acquired.is_err()) return Err(rstd::move(acquired).unwrap_err());
-                    results.push(FetchedPackageSource {
-                        .request = item.request,
-                        .entry   = manager.take_entry(*acquired),
-                    });
+                    if constexpr (Kind == FrontierKind::Package) {
+                        results.push(FetchedSource { item.request, manager.take_entry(*acquired) });
+                    } else {
+                        results.push(FetchedSource {
+                            item.request,
+                            ExternalSourceFetchOutcome {
+                                .acquired = manager.external_source(*acquired),
+                                .sources  = manager.finish(),
+                            },
+                        });
+                    }
                 }
                 return Ok(rstd::move(results));
             });
         if (submitted.is_err()) {
-            return Err(SourceError::Message("cannot submit package source fetch task"_Str));
+            return Err(
+                SourceError::Message(rstd::format("cannot submit {} source fetch task", label)));
         }
     }
-    auto outcomes = rstd::move(group).join();
-    auto fetched  = Vec<Option<ManagedSourceEntry>>::with_capacity(unique.len());
+    auto  outcomes = rstd::move(group).join();
+    auto& fetched  = frontier.entries;
+    fetched.reserve(unique.len());
     for (usize index {}; index < unique.len(); ++index) fetched.push(None());
     for (auto& outcome : outcomes) {
         auto value = rstd::move(outcome).into_value();
         if (value.is_none()) {
-            return Err(SourceError::Message("package source fetch task was cancelled"_Str));
+            return Err(
+                SourceError::Message(rstd::format("{} source fetch task was cancelled", label)));
         }
         auto task = rstd::move(value).unwrap_unchecked();
         if (task.is_err()) return Err(rstd::move(task).unwrap_err());
@@ -1050,151 +1040,48 @@ auto SourceManager::acquire_frontier(Vec<PackageSourceFetchRequest> requests, us
             fetched[source.request] = Some(rstd::move(source.entry));
         }
     }
-    auto unique_indices = Vec<usize>::with_capacity(unique.len());
-    for (auto& source : fetched) {
+    for (const auto& source : fetched) {
         if (source.is_none()) {
-            return Err(SourceError::Message("package source fetch result is missing"_Str));
+            return Err(
+                SourceError::Message(rstd::format("{} source fetch result is missing", label)));
         }
-        unique_indices.push(absorb_entry(rstd::move(source).unwrap()));
     }
-    for (usize index {}; index < unique_keys.len(); ++index) {
-        source_requests_.insert(rstd::move(unique_keys[index]), unique_indices[index]);
+    return Ok(rstd::move(frontier));
+}
+
+auto SourceManager::acquire_frontier(Vec<PackageSourceFetchRequest> requests, usize jobs)
+    -> SourceResult<Vec<usize>> {
+    auto frontier = rstd_try(fetch_frontier<FrontierKind::Package>(rstd::move(requests), jobs));
+    auto indices  = Vec<usize>::with_capacity(frontier.entries.len());
+    for (auto& entry : frontier.entries) {
+        indices.push(absorb_entry(rstd::move(entry).unwrap()));
     }
-    for (const auto binding : bindings) {
-        result.push(binding.existing ? usize(binding.index) : usize(unique_indices[binding.index]));
+    for (usize index {}; index < frontier.keys.len(); ++index) {
+        source_requests_.insert(rstd::move(frontier.keys[index]), indices[index]);
+    }
+    auto result = Vec<usize>::with_capacity(frontier.bindings.len());
+    for (const auto binding : frontier.bindings) {
+        result.push(binding.existing ? usize(binding.index) : usize(indices[binding.index]));
     }
     return Ok(rstd::move(result));
 }
 
 auto SourceManager::acquire_external_frontier(Vec<PackageSourceFetchRequest> requests, usize jobs)
     -> SourceResult<Vec<ExternalSourceFetchOutcome>> {
-    if (jobs == usize {}) {
-        return Err(SourceError::Message("source fetch jobs must be greater than zero"_Str));
+    auto frontier = rstd_try(fetch_frontier<FrontierKind::External>(rstd::move(requests), jobs));
+    auto result   = Vec<ExternalSourceFetchOutcome>::with_capacity(frontier.bindings.len());
+    for (const auto binding : frontier.bindings) {
+        result.push(clone_external_outcome(*frontier.entries[binding.index]));
     }
-    auto result = Vec<ExternalSourceFetchOutcome>::with_capacity(requests.len());
-    if (requests.is_empty()) return Ok(rstd::move(result));
-
-    auto effective = Vec<EffectiveSourceFetchRequest>::with_capacity(requests.len());
-    for (auto& request : requests) {
-        effective.push(rstd_try(select_effective_request(rstd::move(request))));
-    }
-
-    auto unique       = Vec<EffectiveSourceFetchRequest>::make();
-    auto request_keys = rstd::collections::BTreeMap<String, usize>::make();
-    auto bindings     = Vec<usize>::with_capacity(requests.len());
-    for (auto& request : effective) {
-        auto key      = source_request_key(request.source);
-        auto existing = request_keys.get(key.as_str());
-        if (existing.is_some()) {
-            bindings.push(usize(**existing));
-            continue;
-        }
-        auto index = unique.len();
-        request_keys.insert(rstd::move(key), index);
-        bindings.push(usize(index));
-        unique.push(rstd::move(request));
-    }
-
-    auto inputs = rstd_try(prepare_frontier_inputs(unique));
-
-    auto work_groups  = source_work_groups(unique);
-    auto worker_count = jobs < work_groups.len() ? jobs : work_groups.len();
-    auto created = rstd::thread::BlockingTaskGroup<SourceResult<Vec<FetchedExternalSource>>>::make(
-        worker_count, work_groups.len());
-    if (created.is_err()) {
-        return Err(
-            SourceError::System("create external source fetch executor"_Str,
-                                SystemError::Io("create external source fetch executor"_Str,
-                                                PathBuf::make(),
-                                                rstd::move(created).unwrap_err_unchecked())));
-    }
-    auto group = rstd::move(created).unwrap_unchecked();
-    for (auto& indices : work_groups) {
-        auto work = Vec<SourceWork>::with_capacity(indices.len());
-        for (auto index : indices) {
-            work.push(SourceWork {
-                .request = index,
-                .source  = rstd::move(unique[index]),
-                .input   = rstd::move(inputs[index]),
-            });
-        }
-        auto graph_root  = graph_root_.clone();
-        auto options     = options_.clone();
-        auto environment = environment_->clone();
-        auto observer    = observer_;
-        auto cache       = clone_cache_session();
-        auto git         = git_.is_some() ? Some(git_->clone()) : None();
-        auto submitted   = group.submit(
-            [work        = rstd::move(work),
-             graph_root  = rstd::move(graph_root),
-             options     = rstd::move(options),
-             environment = rstd::move(environment),
-             observer,
-             cache = rstd::move(cache),
-             git   = rstd::move(git)]() mutable -> SourceResult<Vec<FetchedExternalSource>> {
-                auto results = Vec<FetchedExternalSource>::with_capacity(work.len());
-                for (auto& item : work) {
-                    auto resolver   = lito::tools::ToolResolver(environment);
-                    auto item_cache = cache.is_some() ? Some(cache->clone()) : None();
-                    auto item_git   = git.is_some() ? Some(git->clone()) : None();
-                    auto manager    = SourceManager(graph_root.as_path(),
-                                                    options.clone(),
-                                                    resolver,
-                                                    environment,
-                                                    observer,
-                                                    rstd::move(item_cache),
-                                                    rstd::move(item_git));
-                    auto acquired =
-                        item.input.is_some()
-                            ? manager.acquire_external_prepared(item.source.source,
-                                                                rstd::move(item.input).unwrap())
-                            : manager.acquire_external_effective(rstd::move(item.source.source));
-                    if (acquired.is_err()) return Err(rstd::move(acquired).unwrap_err());
-                    results.push(FetchedExternalSource {
-                        .request = item.request,
-                        .outcome =
-                            ExternalSourceFetchOutcome {
-                                .acquired = rstd::move(acquired).unwrap(),
-                                .sources  = manager.finish(),
-                            },
-                    });
-                }
-                return Ok(rstd::move(results));
-            });
-        if (submitted.is_err()) {
-            return Err(SourceError::Message("cannot submit external source fetch task"_Str));
-        }
-    }
-    auto outcomes = rstd::move(group).join();
-    auto fetched  = Vec<Option<ExternalSourceFetchOutcome>>::with_capacity(unique.len());
-    for (usize index {}; index < unique.len(); ++index) fetched.push(None());
-    for (auto& outcome : outcomes) {
-        auto value = rstd::move(outcome).into_value();
-        if (value.is_none()) {
-            return Err(SourceError::Message("external source fetch task was cancelled"_Str));
-        }
-        auto task = rstd::move(value).unwrap_unchecked();
-        if (task.is_err()) return Err(rstd::move(task).unwrap_err());
-        auto sources = rstd::move(task).unwrap();
-        for (auto& source : sources) {
-            fetched[source.request] = Some(rstd::move(source.outcome));
-        }
-    }
-    for (auto binding : bindings) {
-        if (fetched[binding].is_none()) {
-            return Err(SourceError::Message("external source fetch result is missing"_Str));
-        }
-        result.push(clone_external_outcome(*fetched[binding]));
-    }
-    cache_session_ = None();
+    if (! frontier.bindings.is_empty()) cache_session_ = None();
     return Ok(rstd::move(result));
 }
 
 auto SourceManager::acquire_external(const PackageSourceRequirement& requirement,
                                      ref<rstd::path::Path>           declaring_root)
     -> SourceResult<AcquiredSource> {
-    return acquire_external_effective(
-        rstd_try(select_effective_source(requirement, declaring_root)));
+    auto index = rstd_try(acquire(requirement, declaring_root));
+    return Ok(external_source(index));
 }
 
 auto SourceManager::finish() -> Vec<ResolvedPackageSource> {

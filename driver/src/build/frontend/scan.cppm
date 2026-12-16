@@ -164,27 +164,12 @@ class FrontendScanExecution {
     FrontendScanExecution(usize jobs, usize max_in_flight)
         : requested_jobs_(jobs), requested_max_in_flight_(max_in_flight) {}
 
-    auto merge(ScanExecutionStatistics statistics) noexcept -> void {
-        if (statistics.jobs > statistics_.jobs) statistics_.jobs = statistics.jobs;
-        if (statistics.max_in_flight > statistics_.max_in_flight) {
-            statistics_.max_in_flight = statistics.max_in_flight;
-        }
-        statistics_.tasks += statistics.tasks;
-        if (statistics.max_active > statistics_.max_active) {
-            statistics_.max_active = statistics.max_active;
-        }
-        statistics_.ready_wait = statistics_.ready_wait.saturating_add(statistics.ready_wait);
-        statistics_.completion_wait =
-            statistics_.completion_wait.saturating_add(statistics.completion_wait);
-        statistics_.task_work = statistics_.task_work.saturating_add(statistics.task_work);
-    }
-
     auto finish_executor() -> void {
         if (executor_.is_none()) return;
         auto executor = rstd::move(executor_).unwrap_unchecked();
         auto current  = executor->statistics();
         executor->finish();
-        merge(current);
+        statistics_.merge(current);
     }
 
 public:

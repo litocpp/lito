@@ -533,6 +533,16 @@ struct ScanExecutionStatistics {
     rstd::time::Duration ready_wait;
     rstd::time::Duration completion_wait;
     rstd::time::Duration task_work;
+
+    void merge(const ScanExecutionStatistics& other) noexcept {
+        if (other.jobs > jobs) jobs = other.jobs;
+        if (other.max_in_flight > max_in_flight) max_in_flight = other.max_in_flight;
+        if (other.max_active > max_active) max_active = other.max_active;
+        tasks += other.tasks;
+        ready_wait      = ready_wait.saturating_add(other.ready_wait);
+        completion_wait = completion_wait.saturating_add(other.completion_wait);
+        task_work       = task_work.saturating_add(other.task_work);
+    }
 };
 
 struct ScanTaskProfile {
@@ -842,8 +852,8 @@ public:
         return Ok(empty {});
     }
 
-    auto record_execution(ScanExecutionStatistics statistics) noexcept -> void {
-        execution_ = statistics;
+    auto record_execution(const ScanExecutionStatistics& statistics) noexcept -> void {
+        execution_.merge(statistics);
     }
 
     auto span(ScanProbe value) noexcept -> ScanSpanGuard {

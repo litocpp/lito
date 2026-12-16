@@ -27,15 +27,6 @@ auto dependency(ref<str> name, Vec<String> features = {}, bool default_features 
     });
 }
 
-auto dev_dependency(ref<str> name, Vec<String> features = {}, bool default_features = true)
-    -> lito::package::ResolvedRequiredDependency {
-    return lito::package::ResolvedRequiredDependency::Cpp(lito::package::ResolvedCppDependency {
-        .name             = String::make(name),
-        .features         = rstd::move(features),
-        .default_features = default_features,
-    });
-}
-
 auto package(ref<str>                                       name,
              Vec<lito::manifest::FeatureDeclaration>        features         = {},
              Vec<lito::package::ResolvedRequiredDependency> dependencies     = {},
@@ -184,10 +175,6 @@ TEST(PackageFeatures, FeatureEnablesFollowEveryActivationSource) {
         for (const auto& reason : graph.packages[usize(1)].features[usize {}].activation_sources)
             if (reason.as_str().contains("app/bridge"_str)) forwarded = true;
         EXPECT_TRUE(forwarded);
-        ASSERT_TRUE(
-            lito::package::resolve_features(graph, roots, selected->target, targets, selection)
-                .is_ok());
-        EXPECT_TRUE(feature_enabled(graph.packages[usize(1)], "bridge"_str));
     }
 }
 
@@ -219,10 +206,6 @@ TEST(PackageFeatures, FeatureEnablesDoNotLeakThroughInactiveEdges) {
         ASSERT_TRUE(selected.is_ok());
         EXPECT_TRUE(selected_name(selected->target, "provider"_str));
         EXPECT_EQ(feature_enabled(graph.packages[usize(2)], "bridge"_str), enabled);
-        ASSERT_TRUE(
-            lito::package::resolve_features(graph, roots, selected->target, targets, selection)
-                .is_ok());
-        EXPECT_EQ(feature_enabled(graph.packages[usize(2)], "bridge"_str), enabled);
     }
 }
 
@@ -245,10 +228,16 @@ TEST(PackageFeatures, FeatureEnablesRespectDevelopmentTargets) {
         ASSERT_TRUE(selected.is_ok());
         auto enabled = kind == lito::package::PackageTargetKind::Test;
         EXPECT_EQ(feature_enabled(graph.packages[usize(1)], "bridge"_str), enabled);
+        if (! enabled) continue;
         ASSERT_TRUE(
             lito::package::resolve_features(graph, roots, selected->target, targets, selection)
                 .is_ok());
-        EXPECT_EQ(feature_enabled(graph.packages[usize(1)], "bridge"_str), enabled);
+        EXPECT_TRUE(feature_enabled(graph.packages[usize(1)], "bridge"_str));
+        targets[usize {}].kind = lito::package::PackageTargetKind::Library;
+        ASSERT_TRUE(
+            lito::package::resolve_features(graph, roots, selected->target, targets, selection)
+                .is_ok());
+        EXPECT_FALSE(feature_enabled(graph.packages[usize(1)], "bridge"_str));
     }
 }
 
@@ -275,10 +264,6 @@ TEST(PackageFeatures, FeatureEnablesSupportCppPluginPmacroAndToolDependencies) {
         auto selected  = lito::package::select_conditioned_packages(
             graph, roots, targets, nullptr, None(), selection, {}, false);
         ASSERT_TRUE(selected.is_ok());
-        EXPECT_TRUE(feature_enabled(graph.packages[usize(1)], "bridge"_str));
-        ASSERT_TRUE(lito::package::resolve_features(
-                        graph, roots, selected->target, targets, selection, &selected->host)
-                        .is_ok());
         EXPECT_TRUE(feature_enabled(graph.packages[usize(1)], "bridge"_str));
     }
 }
@@ -321,6 +306,10 @@ TEST(PackageFeatures, FeatureEnablesFollowActiveHostEdges) {
     ASSERT_TRUE(selected.is_ok());
     EXPECT_TRUE(selected_name(selected->host, "provider"_str));
     EXPECT_FALSE(selected_name(selected->target, "provider"_str));
+    EXPECT_TRUE(feature_enabled(graph.packages[usize {}], "bridge"_str));
+    ASSERT_TRUE(lito::package::resolve_features(graph, roots, selected->target, targets, selection)
+                    .is_ok());
+    EXPECT_FALSE(feature_enabled(graph.packages[usize {}], "bridge"_str));
     ASSERT_TRUE(lito::package::resolve_features(
                     graph, roots, selected->target, targets, selection, &selected->host)
                     .is_ok());
@@ -395,7 +384,8 @@ TEST(PackageFeatures, ResolvesRootDefaultsAndCommandLineRequests) {
         .default_features = true,
     };
 
-    auto resolved = lito::package::resolve_features(graph, roots, roots, targets, selection);
+    auto resolved = lito::package::select_conditioned_packages(
+        graph, roots, targets, nullptr, None(), selection, {}, false);
     ASSERT_TRUE(resolved.is_ok());
     EXPECT_TRUE(feature_enabled(graph.packages[usize {}], "default-on"_str));
     EXPECT_TRUE(feature_enabled(graph.packages[usize {}], "explicit"_str));
@@ -403,13 +393,15 @@ TEST(PackageFeatures, ResolvesRootDefaultsAndCommandLineRequests) {
 
     selection.enabled.clear();
     selection.default_features = false;
-    resolved = lito::package::resolve_features(graph, roots, roots, targets, selection);
+    resolved                   = lito::package::select_conditioned_packages(
+        graph, roots, targets, nullptr, None(), selection, {}, false);
     ASSERT_TRUE(resolved.is_ok());
     EXPECT_FALSE(feature_enabled(graph.packages[usize {}], "default-on"_str));
     EXPECT_FALSE(feature_enabled(graph.packages[usize {}], "explicit"_str));
 
     selection.all_features = true;
-    resolved = lito::package::resolve_features(graph, roots, roots, targets, selection);
+    resolved               = lito::package::select_conditioned_packages(
+        graph, roots, targets, nullptr, None(), selection, {}, false);
     ASSERT_TRUE(resolved.is_ok());
     EXPECT_TRUE(feature_enabled(graph.packages[usize {}], "default-on"_str));
     EXPECT_TRUE(feature_enabled(graph.packages[usize {}], "explicit"_str));
@@ -423,7 +415,7 @@ TEST(PackageFeatures, UnifiesDependencyRequestsAndIgnoresInactiveDevEdges) {
     auto first_dependencies = Vec<lito::package::ResolvedRequiredDependency>::make();
     first_dependencies.push(dependency("provider"_str, names("first"_str), false));
     auto first_dev_dependencies = Vec<lito::package::ResolvedRequiredDependency>::make();
-    first_dev_dependencies.push(dev_dependency("provider"_str, names("second"_str), false));
+    first_dev_dependencies.push(dependency("provider"_str, names("second"_str), false));
     auto second_dependencies = Vec<lito::package::ResolvedRequiredDependency>::make();
     second_dependencies.push(dependency("provider"_str, names("second"_str), false));
 
@@ -434,22 +426,20 @@ TEST(PackageFeatures, UnifiesDependencyRequestsAndIgnoresInactiveDevEdges) {
                           rstd::move(first_dev_dependencies)));
     packages.push(package("provider"_str, rstd::move(declarations)));
     packages.push(package("second-consumer"_str, {}, rstd::move(second_dependencies)));
-    auto graph    = lito::package::ResolvedPackageGraph { .packages = rstd::move(packages) };
-    auto roots    = names("first-consumer"_str);
-    auto selected = names("first-consumer"_str, "provider"_str);
-    auto targets  = library_targets("first-consumer"_str);
+    auto graph   = lito::package::ResolvedPackageGraph { .packages = rstd::move(packages) };
+    auto roots   = names("first-consumer"_str);
+    auto targets = library_targets("first-consumer"_str);
 
-    auto resolved = lito::package::resolve_features(
-        graph, roots, selected, targets, lito::package::FeatureSelection {});
+    auto resolved = lito::package::select_conditioned_packages(
+        graph, roots, targets, nullptr, None(), {}, {}, false);
     ASSERT_TRUE(resolved.is_ok());
     EXPECT_TRUE(feature_enabled(graph.packages[usize(1)], "first"_str));
     EXPECT_FALSE(feature_enabled(graph.packages[usize(1)], "second"_str));
 
     roots    = names("first-consumer"_str, "second-consumer"_str);
-    selected = names("first-consumer"_str, "provider"_str, "second-consumer"_str);
     targets  = library_targets("first-consumer"_str, "second-consumer"_str);
-    resolved = lito::package::resolve_features(
-        graph, roots, selected, targets, lito::package::FeatureSelection {});
+    resolved = lito::package::select_conditioned_packages(
+        graph, roots, targets, nullptr, None(), {}, {}, false);
     ASSERT_TRUE(resolved.is_ok());
     EXPECT_TRUE(feature_enabled(graph.packages[usize(1)], "first"_str));
     EXPECT_TRUE(feature_enabled(graph.packages[usize(1)], "second"_str));
@@ -466,7 +456,46 @@ TEST(PackageFeatures, RejectsUnknownFeatureRequests) {
         .enabled = names("missing"_str),
     };
 
-    EXPECT_TRUE(lito::package::resolve_features(graph, roots, roots, targets, selection).is_err());
+    EXPECT_TRUE(lito::package::select_conditioned_packages(
+                    graph, roots, targets, nullptr, None(), selection, {}, false)
+                    .is_err());
+}
+
+TEST(PackageFeatures, ChecksDeclaredEdgesDuringSelectionAndActiveEdgesDuringRecomputation) {
+    auto graph = lito::package::ResolvedPackageGraph {};
+    graph.packages.push(package("app"_str));
+    graph.packages[usize {}].dependencies.push(dependency("provider"_str));
+    auto       roots    = names("app"_str);
+    auto       targets  = library_targets("app"_str);
+    auto       selected = names("app"_str, "provider"_str);
+    const auto select   = [&] {
+        return lito::package::select_conditioned_packages(
+            graph, roots, targets, nullptr, None(), {}, {}, false);
+    };
+    auto missing = select();
+    ASSERT_TRUE(missing.is_err());
+    EXPECT_TRUE(rstd::format("{}", missing.unwrap_err())
+                    .as_str()
+                    .contains("dependency 'provider' is missing from resolved graph"_str));
+
+    graph.packages.push(package("provider"_str));
+    graph.packages[usize(1)].dependencies.push(dependency("app"_str));
+    auto cycle = select();
+    ASSERT_TRUE(cycle.is_err());
+    EXPECT_TRUE(rstd::format("{}", cycle.unwrap_err())
+                    .as_str()
+                    .contains("package dependency cycle in condition selection"_str));
+
+    graph.packages[usize {}].dependencies[usize {}].activation.target = true;
+    auto& reverse  = graph.packages[usize(1)].dependencies[usize {}].activation;
+    reverse.target = false;
+    ASSERT_TRUE(lito::package::resolve_features(graph, roots, selected, targets, {}).is_ok());
+    reverse.target    = true;
+    auto active_cycle = lito::package::resolve_features(graph, roots, selected, targets, {});
+    ASSERT_TRUE(active_cycle.is_err());
+    EXPECT_TRUE(rstd::format("{}", active_cycle.unwrap_err())
+                    .as_str()
+                    .contains("package dependency cycle in feature resolution"_str));
 }
 
 TEST(PackageFeatures, QualifiedRootsStayIsolatedAndResetBetweenSelections) {
@@ -481,18 +510,15 @@ TEST(PackageFeatures, QualifiedRootsStayIsolatedAndResetBetweenSelections) {
         .enabled          = names(" first/vendored,,\t"_str, "first/vendored\n"_str),
         .default_features = false,
     };
-    ASSERT_TRUE(lito::package::resolve_features(graph, roots, roots, targets, selection).is_ok());
+    ASSERT_TRUE(lito::package::select_conditioned_packages(
+                    graph, roots, targets, nullptr, None(), selection, {}, false)
+                    .is_ok());
     EXPECT_TRUE(feature_enabled(graph.packages[usize {}], "vendored"_str));
     EXPECT_FALSE(feature_enabled(graph.packages[usize(1)], "vendored"_str));
     EXPECT_FALSE(feature_enabled(graph.packages[usize(3)], "vendored"_str));
     const auto& sources = graph.packages[usize {}].features[usize {}].activation_sources;
     ASSERT_EQ(sources.len(), usize(1));
     EXPECT_TRUE(sources[usize {}].as_str().contains("first/vendored"_str));
-    ASSERT_TRUE(lito::package::select_conditioned_packages(
-                    graph, roots, targets, nullptr, None(), selection, {}, false)
-                    .is_ok());
-    EXPECT_TRUE(feature_enabled(graph.packages[usize {}], "vendored"_str));
-    EXPECT_FALSE(feature_enabled(graph.packages[usize(1)], "vendored"_str));
     selection.enabled.clear();
     ASSERT_TRUE(lito::package::select_conditioned_packages(
                     graph, roots, targets, nullptr, None(), selection, {}, false)
@@ -510,14 +536,11 @@ TEST(PackageFeatures, BareFeaturesMatchDeclaringRootsWithoutRequiringEveryRoot) 
     auto selection = lito::package::FeatureSelection {
         .enabled = names("vendored second/extra"_str),
     };
-    ASSERT_TRUE(lito::package::resolve_features(graph, roots, roots, targets, selection).is_ok());
-    EXPECT_TRUE(feature_enabled(graph.packages[usize {}], "vendored"_str));
-    EXPECT_TRUE(feature_enabled(graph.packages[usize(1)], "vendored"_str));
-    EXPECT_TRUE(feature_enabled(graph.packages[usize(1)], "extra"_str));
     ASSERT_TRUE(lito::package::select_conditioned_packages(
                     graph, roots, targets, nullptr, None(), selection, {}, false)
                     .is_ok());
     EXPECT_TRUE(feature_enabled(graph.packages[usize {}], "vendored"_str));
+    EXPECT_TRUE(feature_enabled(graph.packages[usize(1)], "vendored"_str));
     EXPECT_TRUE(feature_enabled(graph.packages[usize(1)], "extra"_str));
 }
 
@@ -532,20 +555,15 @@ TEST(PackageFeatures, QualifiedDirectDependenciesUnifyWithManifestRequests) {
     auto selection = lito::package::FeatureSelection {
         .enabled = names("lua/vendored"_str, "lua/vendored"_str),
     };
-    auto roots    = names("app"_str);
-    auto targets  = library_targets("app"_str);
-    auto selected = names("app"_str, "lua"_str, "sqlite"_str);
-    ASSERT_TRUE(
-        lito::package::resolve_features(graph, roots, selected, targets, selection).is_ok());
-    EXPECT_TRUE(feature_enabled(graph.packages[usize(1)], "vendored"_str));
-    EXPECT_TRUE(feature_enabled(graph.packages[usize(1)], "extra"_str));
-    EXPECT_FALSE(feature_enabled(graph.packages[usize(2)], "vendored"_str));
-    ASSERT_EQ(graph.packages[usize(1)].features[usize {}].activation_sources.len(), usize(1));
+    auto roots   = names("app"_str);
+    auto targets = library_targets("app"_str);
     ASSERT_TRUE(lito::package::select_conditioned_packages(
                     graph, roots, targets, nullptr, None(), selection, {}, false)
                     .is_ok());
     EXPECT_TRUE(feature_enabled(graph.packages[usize(1)], "vendored"_str));
+    EXPECT_TRUE(feature_enabled(graph.packages[usize(1)], "extra"_str));
     EXPECT_FALSE(feature_enabled(graph.packages[usize(2)], "vendored"_str));
+    ASSERT_EQ(graph.packages[usize(1)].features[usize {}].activation_sources.len(), usize(1));
     selection.enabled.clear();
     ASSERT_TRUE(lito::package::select_conditioned_packages(
                     graph, roots, targets, nullptr, None(), selection, {}, false)
@@ -611,7 +629,7 @@ TEST(PackageFeatures, QualifiedRequestsUnifyAcrossRootConsumers) {
 
 TEST(PackageFeatures, QualifiedDevelopmentFeaturesRequireDevelopmentTargets) {
     auto development = Vec<lito::package::ResolvedRequiredDependency>::make();
-    development.push(dev_dependency("lua"_str, {}, false));
+    development.push(dependency("lua"_str, {}, false));
     auto graph = lito::package::ResolvedPackageGraph {};
     graph.packages.push(package("app"_str, {}, {}, rstd::move(development)));
     graph.packages.push(package("lua"_str, feature_declarations("vendored"_str)));
@@ -793,8 +811,8 @@ TEST(PackageFeatures, SelectsExternalDependenciesAfterGraphFeatureUnion) {
     auto graph   = lito::package::ResolvedPackageGraph { .packages = rstd::move(packages) };
     auto roots   = names("provider"_str);
     auto targets = library_targets("provider"_str);
-    ASSERT_TRUE(lito::package::resolve_features(
-                    graph, roots, roots, targets, lito::package::FeatureSelection {})
+    ASSERT_TRUE(lito::package::select_conditioned_packages(
+                    graph, roots, targets, nullptr, None(), {}, {}, false)
                     .is_ok());
     ASSERT_TRUE(lito::cpp::apply_package_configuration(
                     graph.packages[usize {}], configuration(), profile, native_platform(), false)
@@ -809,14 +827,10 @@ TEST(PackageFeatures, SelectsExternalDependenciesAfterGraphFeatureUnion) {
     enabled_packages.push(package_with_external_backends());
     auto enabled_graph =
         lito::package::ResolvedPackageGraph { .packages = rstd::move(enabled_packages) };
-    auto enabled_roots    = names("consumer"_str);
-    auto enabled_selected = names("consumer"_str, "provider"_str);
-    auto enabled_targets  = library_targets("consumer"_str);
-    ASSERT_TRUE(lito::package::resolve_features(enabled_graph,
-                                                enabled_roots,
-                                                enabled_selected,
-                                                enabled_targets,
-                                                lito::package::FeatureSelection {})
+    auto enabled_roots   = names("consumer"_str);
+    auto enabled_targets = library_targets("consumer"_str);
+    ASSERT_TRUE(lito::package::select_conditioned_packages(
+                    enabled_graph, enabled_roots, enabled_targets, nullptr, None(), {}, {}, false)
                     .is_ok());
     ASSERT_TRUE(
         lito::cpp::apply_package_configuration(
@@ -1241,11 +1255,6 @@ TEST(PackageFeatures, RuntimeFeaturesPropagateBeforeConditionsAndRecomputation) 
     auto selected = lito::package::select_conditioned_packages(
         graph, roots, targets, nullptr, None(), {}, {}, true);
     ASSERT_TRUE(selected.is_ok());
-    EXPECT_TRUE(feature_enabled(graph.packages[usize {}], "bridge"_str));
-    ASSERT_TRUE(
-        lito::package::resolve_features(
-            graph, roots, selected->target, targets, {}, &selected->host, &selected->install)
-            .is_ok());
     EXPECT_TRUE(feature_enabled(graph.packages[usize {}], "bridge"_str));
 }
 

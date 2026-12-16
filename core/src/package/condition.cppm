@@ -124,80 +124,80 @@ auto resolve_build_tool_conditions(ResolvedPackage&                package,
         }
         activity.push(bool(enabled));
     }
-    if (host_instance)
-        package.selected_host_build_tool_activity = Some(rstd::move(activity));
-    else
-        package.selected_build_tool_activity = Some(rstd::move(activity));
+    package.inputs(host_instance).build_tools = Some(rstd::move(activity));
     return Ok(empty {});
 }
 
-auto resolve_external_dependency_conditions(lito::package::ResolvedPackage& package,
-                                            const lito::condition::Context& context)
-    -> lito::package::PackageResult<empty> {
-    auto pkg_config = Vec<lito::dependency::PkgConfigExternalDependency>::with_capacity(
-        package.manifest.pkg_config_external_dependencies.len());
-    for (const auto& dependency : package.manifest.pkg_config_external_dependencies) {
-        if (dependency.condition.is_some()) {
-            auto matched = lito::condition::evaluate(dependency.condition->expression, context);
+template<class Requirement, class Condition>
+auto select_external_dependencies(const ResolvedPackage&          package,
+                                  const Vec<Requirement>&         declarations,
+                                  const lito::condition::Context& context,
+                                  ref<str>                        provider,
+                                  Condition condition) -> PackageResult<Vec<Requirement>> {
+    auto selected = Vec<Requirement>::with_capacity(declarations.len());
+    for (const auto& dependency : declarations) {
+        const auto& guard = condition(dependency);
+        if (guard.is_some()) {
+            auto matched = lito::condition::evaluate(guard->expression, context);
             if (matched.is_err()) {
-                return Err(lito::package::PackageError::Message(rstd::format(
-                    "package '{}' manifest '{}' pkg-config external dependency '{}' condition "
-                    "'{}' is invalid: {}",
-                    package.manifest.name.as_str(),
-                    package.manifest.manifest_path.as_path(),
-                    dependency.alias.as_str(),
-                    dependency.condition->source.as_str(),
-                    rstd::move(matched).unwrap_err())));
+                return Err(PackageError::Message(
+                    rstd::format("package '{}' manifest '{}' {} external dependency '{}' condition "
+                                 "'{}' is invalid: {}",
+                                 package.manifest.name.as_str(),
+                                 package.manifest.manifest_path.as_path(),
+                                 provider,
+                                 dependency.alias.as_str(),
+                                 guard->source.as_str(),
+                                 rstd::move(matched).unwrap_err())));
             }
             if (! *matched) continue;
         }
-        pkg_config.push(dependency.clone());
+        selected.push(dependency.clone());
     }
-    package.selected_pkg_config_dependencies = Some(rstd::move(pkg_config));
+    return Ok(rstd::move(selected));
+}
 
-    auto cmake = Vec<lito::dependency::CMakeDependencyRequirement>::with_capacity(
-        package.manifest.cmake_external_dependencies.len());
-    for (const auto& dependency : package.manifest.cmake_external_dependencies) {
-        if (dependency.condition.is_some()) {
-            auto matched = lito::condition::evaluate(dependency.condition->expression, context);
-            if (matched.is_err()) {
-                return Err(lito::package::PackageError::Message(rstd::format(
-                    "package '{}' manifest '{}' CMake external dependency '{}' condition '{}' "
-                    "is invalid: {}",
-                    package.manifest.name.as_str(),
-                    package.manifest.manifest_path.as_path(),
-                    dependency.alias.as_str(),
-                    dependency.condition->source.as_str(),
-                    rstd::move(matched).unwrap_err())));
-            }
-            if (! *matched) continue;
-        }
-        cmake.push(dependency.clone());
-    }
-    package.selected_cmake_dependencies = Some(rstd::move(cmake));
-
-    auto cargo = Vec<lito::dependency::CargoDependencyRequirement>::with_capacity(
-        package.manifest.cargo_external_dependencies.len());
-    for (const auto& dependency : package.manifest.cargo_external_dependencies) {
-        if (dependency.consumption.condition.is_some()) {
-            auto matched =
-                lito::condition::evaluate(dependency.consumption.condition->expression, context);
-            if (matched.is_err()) {
-                return Err(lito::package::PackageError::Message(rstd::format(
-                    "package '{}' manifest '{}' Cargo external dependency '{}' condition '{}' "
-                    "is invalid: {}",
-                    package.manifest.name.as_str(),
-                    package.manifest.manifest_path.as_path(),
-                    dependency.alias.as_str(),
-                    dependency.consumption.condition->source.as_str(),
-                    rstd::move(matched).unwrap_err())));
-            }
-            if (! *matched) continue;
-        }
-        cargo.push(dependency.clone());
-    }
-    package.selected_cargo_dependencies = Some(rstd::move(cargo));
+auto resolve_external_dependency_conditions(ResolvedPackage&                package,
+                                            const lito::condition::Context& context,
+                                            bool host) -> PackageResult<empty> {
+    const auto guard = [](const auto& dependency) -> const auto& {
+        return dependency.condition;
+    };
+    auto pkg_config =
+        rstd_try(select_external_dependencies(package,
+                                              package.manifest.pkg_config_external_dependencies,
+                                              context,
+                                              "pkg-config"_str,
+                                              guard));
+    auto cmake = rstd_try(select_external_dependencies(
+        package, package.manifest.cmake_external_dependencies, context, "CMake"_str, guard));
+    auto cargo = rstd_try(select_external_dependencies(package,
+                                                       package.manifest.cargo_external_dependencies,
+                                                       context,
+                                                       "Cargo"_str,
+                                                       [](const auto& dependency) -> const auto& {
+                                                           return dependency.consumption.condition;
+                                                       }));
+    package.inputs(host).external = Some(SelectedExternalDependencies {
+        .pkg_config = rstd::move(pkg_config),
+        .cmake      = rstd::move(cmake),
+        .cargo      = rstd::move(cargo),
+    });
     return Ok(empty {});
+}
+
+auto resolve_external_dependency_conditions(ResolvedPackage&                package,
+                                            const lito::condition::Context& context)
+    -> PackageResult<empty> {
+    return resolve_external_dependency_conditions(package, context, package.host_view);
+}
+
+auto resolve_instance_conditions(ResolvedPackage&                package,
+                                 const lito::condition::Context& context,
+                                 bool                            host) -> PackageResult<empty> {
+    if (package.inputs(host).resolved()) return Ok(empty {});
+    rstd_try(resolve_external_dependency_conditions(package, context, host));
+    return resolve_build_tool_conditions(package, context, host);
 }
 
 } // namespace lito::package

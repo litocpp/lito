@@ -191,67 +191,93 @@ struct UnavailablePackageTarget {
     }
 };
 
+struct SelectedExternalDependencies {
+    Vec<lito::dependency::PkgConfigExternalDependency> pkg_config;
+    Vec<lito::dependency::CMakeDependencyRequirement>  cmake;
+    Vec<lito::dependency::CargoDependencyRequirement>  cargo;
+};
+
+struct PackageInstanceInputs {
+    Option<SelectedExternalDependencies> external;
+    Option<Vec<bool>>                    build_tools;
+
+    auto resolved() const noexcept -> bool { return external.is_some() && build_tools.is_some(); }
+};
+
 struct ResolvedPackage {
-    String                                                     source_identity;
-    lito::source::ResolvedPackageSource                        source;
-    PathBuf                                                    source_manifest;
-    lito::manifest::PackageManifest                            manifest;
-    Option<lito::source::SourceTree>                           embedded_source;
-    Vec<ResolvedRequiredDependency>                            dependencies;
-    Vec<ResolvedRequiredDependency>                            dev_dependencies;
-    Vec<ResolvedRuntimeDependency>                             runtime_dependencies;
-    Vec<ResolvedFeature>                                       features;
-    Vec<lito::dependency::ResolvedExternalSourceRecord>        externals;
-    Option<Vec<lito::dependency::PkgConfigExternalDependency>> selected_pkg_config_dependencies;
-    Option<Vec<lito::dependency::CMakeDependencyRequirement>>  selected_cmake_dependencies;
-    Option<Vec<lito::dependency::CargoDependencyRequirement>>  selected_cargo_dependencies;
-    Option<Vec<bool>>                                          selected_build_tool_activity;
-    Option<Vec<bool>>                                          selected_host_build_tool_activity;
-    Option<lito::dependency::CppUsageRequirements>             cpp_usage_requirements;
-    bool                                                       host_view { false };
+    String                                              source_identity;
+    lito::source::ResolvedPackageSource                 source;
+    PathBuf                                             source_manifest;
+    lito::manifest::PackageManifest                     manifest;
+    Option<lito::source::SourceTree>                    embedded_source;
+    Vec<ResolvedRequiredDependency>                     dependencies;
+    Vec<ResolvedRequiredDependency>                     dev_dependencies;
+    Vec<ResolvedRuntimeDependency>                      runtime_dependencies;
+    Vec<ResolvedFeature>                                features;
+    Vec<lito::dependency::ResolvedExternalSourceRecord> externals;
+    PackageInstanceInputs                               target_inputs;
+    PackageInstanceInputs                               host_inputs;
+    Option<lito::dependency::CppUsageRequirements>      cpp_usage_requirements;
+    bool                                                host_view { false };
+
+    auto inputs(bool host) noexcept -> PackageInstanceInputs& {
+        return host ? host_inputs : target_inputs;
+    }
+    auto inputs(bool host) const noexcept -> const PackageInstanceInputs& {
+        return host ? host_inputs : target_inputs;
+    }
     auto build_tool_is_active(usize index) const noexcept -> bool {
-        const auto& selected =
-            host_view ? selected_host_build_tool_activity : selected_build_tool_activity;
+        const auto& selected = inputs(host_view).build_tools;
         return selected.is_none() || (*selected)[index];
     }
     auto build_tool_is_required(usize index) const noexcept -> bool {
-        if (selected_build_tool_activity.is_none() && selected_host_build_tool_activity.is_none())
-            return true;
-        return (selected_build_tool_activity.is_some() && (*selected_build_tool_activity)[index]) ||
-               (selected_host_build_tool_activity.is_some() &&
-                (*selected_host_build_tool_activity)[index]);
+        const auto& target = target_inputs.build_tools;
+        const auto& host   = host_inputs.build_tools;
+        return (target.is_none() && host.is_none()) || (target.is_some() && (*target)[index]) ||
+               (host.is_some() && (*host)[index]);
+    }
+    auto has_cmake_dependency(ref<str> name) const noexcept -> bool {
+        const auto contains = [&](const auto& requirements) {
+            return requirements.iter().any([&](auto item) {
+                return item->package.as_str() == name;
+            });
+        };
+        const auto& target = target_inputs.external;
+        const auto& host   = host_inputs.external;
+        if (target.is_none() && host.is_none())
+            return contains(manifest.cmake_external_dependencies);
+        return (target.is_some() && contains(target->cmake)) ||
+               (host.is_some() && contains(host->cmake));
     }
     auto effective_pkg_config_dependencies() const
         -> const Vec<lito::dependency::PkgConfigExternalDependency>& {
-        return selected_pkg_config_dependencies.is_some()
-                   ? *selected_pkg_config_dependencies
-                   : manifest.pkg_config_external_dependencies;
+        const auto& selected = inputs(host_view).external;
+        return selected.is_some() ? selected->pkg_config
+                                  : manifest.pkg_config_external_dependencies;
     }
     auto effective_pkg_config_dependencies()
         -> Vec<lito::dependency::PkgConfigExternalDependency>& {
-        return selected_pkg_config_dependencies.is_some()
-                   ? *selected_pkg_config_dependencies
-                   : manifest.pkg_config_external_dependencies;
+        auto& selected = inputs(host_view).external;
+        return selected.is_some() ? selected->pkg_config
+                                  : manifest.pkg_config_external_dependencies;
     }
-
     auto effective_cmake_dependencies() const
         -> const Vec<lito::dependency::CMakeDependencyRequirement>& {
-        return selected_cmake_dependencies.is_some() ? *selected_cmake_dependencies
-                                                     : manifest.cmake_external_dependencies;
+        const auto& selected = inputs(host_view).external;
+        return selected.is_some() ? selected->cmake : manifest.cmake_external_dependencies;
     }
     auto effective_cmake_dependencies() -> Vec<lito::dependency::CMakeDependencyRequirement>& {
-        return selected_cmake_dependencies.is_some() ? *selected_cmake_dependencies
-                                                     : manifest.cmake_external_dependencies;
+        auto& selected = inputs(host_view).external;
+        return selected.is_some() ? selected->cmake : manifest.cmake_external_dependencies;
     }
-
     auto effective_cargo_dependencies() const
         -> const Vec<lito::dependency::CargoDependencyRequirement>& {
-        return selected_cargo_dependencies.is_some() ? *selected_cargo_dependencies
-                                                     : manifest.cargo_external_dependencies;
+        const auto& selected = inputs(host_view).external;
+        return selected.is_some() ? selected->cargo : manifest.cargo_external_dependencies;
     }
     auto effective_cargo_dependencies() -> Vec<lito::dependency::CargoDependencyRequirement>& {
-        return selected_cargo_dependencies.is_some() ? *selected_cargo_dependencies
-                                                     : manifest.cargo_external_dependencies;
+        auto& selected = inputs(host_view).external;
+        return selected.is_some() ? selected->cargo : manifest.cargo_external_dependencies;
     }
 
     auto active_dependencies() const -> ActiveDependencies<ResolvedRequiredDependency> {
@@ -351,6 +377,8 @@ struct ResolvedPackageGraph {
     Vec<lito::source::ResolvedPackageSource> sources;
     Vec<String>                              builtin_packages;
     Vec<ResolvedPackage>                     packages;
+
+    auto project_host(const SelectedPackageGraph& active) const -> ResolvedPackageGraph;
 };
 
 } // namespace lito::package

@@ -1199,10 +1199,83 @@ void observe_sdk_acquisition(void*                                             r
         });
 }
 
-auto remove_staging(ref<rstd::path::Path> path) -> void {
-    auto exists = rstd::fs::exists(path);
-    if (exists.is_ok() && *exists) (void)rstd::fs::remove_dir_all(path);
-}
+class SdkStagingDirectory {
+    PathBuf path_;
+    bool    cleanup_ { false };
+
+public:
+    explicit SdkStagingDirectory(PathBuf path): path_(rstd::move(path)) {}
+    SdkStagingDirectory(const SdkStagingDirectory&)                    = delete;
+    auto operator=(const SdkStagingDirectory&) -> SdkStagingDirectory& = delete;
+    ~SdkStagingDirectory() {
+        if (cleanup_) (void)rstd::fs::remove_dir_all(path_.as_path());
+    }
+
+    auto path() const -> const PathBuf& { return path_; }
+
+    template<typename Archive>
+    auto extract(const Archive&             archive,
+                 SdkAcquisitionObserver     observer,
+                 lito::tools::ToolResolver& resolver) -> lito::SdkResult<PathBuf> {
+        const auto android = observer.sdk == lito::config::SdkKind::AndroidNdk;
+        const auto command = android ? "sdk android-ndk install"_str : "sdk install"_str;
+        const auto label   = android ? "android-ndk"_str : "llvm-sdk"_str;
+        const auto sink    = lito::tools::acquisition::AcquisitionEventSink {
+            .context = rstd::addressof(observer),
+            .notify  = observe_sdk_acquisition,
+        };
+        auto extraction = lito::tools::command_tool_requirement(
+            lito::tools::HostToolCapability::ArchiveExtraction, command);
+        auto requests = Vec<lito::tools::acquisition::VerifiedArchiveRequest>::make();
+        requests.push(lito::tools::acquisition::VerifiedArchiveRequest {
+            .label                = rstd::format("{}@{}", label, observer.version),
+            .url                  = archive.url.fetch_url()->clone(),
+            .sha256               = archive.sha256.clone(),
+            .expected_size        = Some(u64(archive.size.to_primitive())),
+            .download_requirement = lito::tools::command_tool_requirement(
+                lito::tools::HostToolCapability::HttpDownload, command),
+            .extraction_requirement = extraction.clone(),
+        });
+        auto files = lito::tools::acquisition::acquire_verified_files(
+            rstd::move(requests), usize(1), resolver, resolver.environment(), false, sink);
+        if (files.is_err()) return Err(lito::SdkError::Acquisition(rstd::move(files).unwrap_err()));
+        auto extractor = lito::tools::acquisition::select_archive_extractor(resolver, extraction);
+        if (extractor.is_err())
+            return Err(lito::SdkError::Acquisition(rstd::move(extractor).unwrap_err()));
+
+        cleanup_ = true;
+        auto extracted =
+            lito::tools::acquisition::extract_verified_archive(rstd::move((*files)[usize {}]),
+                                                               path_.as_path(),
+                                                               Some(archive.root.as_str().unwrap()),
+                                                               *extractor,
+                                                               resolver.environment(),
+                                                               sink);
+        if (extracted.is_err())
+            return Err(lito::SdkError::Acquisition(rstd::move(extracted).unwrap_err()));
+        return Ok(rstd::move(extracted->root));
+    }
+
+    auto
+    publish(const PathBuf& directory, const PathBuf& prefix, ref<str> descriptor, ref<str> name)
+        -> lito::SdkResult<empty> {
+        auto path    = directory.join(PathBuf::from("sdk.json"_str).as_path());
+        auto written = rstd::fs::write_atomic(path.as_path(), descriptor.as_bytes());
+        if (written.is_err()) {
+            return Err(lito::SdkError::Io(rstd::format("write {} descriptor", name),
+                                          rstd::move(path),
+                                          rstd::move(written).unwrap_err()));
+        }
+        auto published = rstd::fs::rename(directory.as_path(), prefix.as_path());
+        if (published.is_err()) {
+            return Err(lito::SdkError::Io(rstd::format("publish {}", name),
+                                          prefix.clone(),
+                                          rstd::move(published).unwrap_err()));
+        }
+        cleanup_ = directory.as_path() != path_.as_path();
+        return Ok(empty {});
+    }
+};
 
 auto emit_sdk_event(const Option<lito::SdkEventSink>& observer,
                     lito::SdkEventKind                kind,
@@ -2052,60 +2125,17 @@ auto install_llvm_sdk(SdkInstallRequest request) -> SdkResult<SdkInstallSummary>
                                       rstd::move(prefix_error)));
     }
 
-    auto observer = SdkAcquisitionObserver {
-        .version = request.version.as_str(),
-        .sink    = request.observer,
-    };
-    auto download_requirement = lito::tools::command_tool_requirement(
-        lito::tools::HostToolCapability::HttpDownload, "sdk install"_str);
-    auto extraction_requirement = lito::tools::command_tool_requirement(
-        lito::tools::HostToolCapability::ArchiveExtraction, "sdk install"_str);
-    auto acquisitions = Vec<lito::tools::acquisition::VerifiedArchiveRequest>::make();
-    acquisitions.push(lito::tools::acquisition::VerifiedArchiveRequest {
-        .label                  = rstd::format("llvm-sdk@{}", request.version.as_str()),
-        .url                    = (**artifact).archive.url.fetch_url()->clone(),
-        .sha256                 = (**artifact).archive.sha256.clone(),
-        .expected_size          = Some(u64((**artifact).archive.size.to_primitive())),
-        .download_requirement   = download_requirement.clone(),
-        .extraction_requirement = extraction_requirement.clone(),
-    });
-    auto files = lito::tools::acquisition::acquire_verified_files(
-        rstd::move(acquisitions),
-        usize(1),
-        resolver,
-        *environment,
-        false,
-        lito::tools::acquisition::AcquisitionEventSink {
-            .context = rstd::addressof(observer),
-            .notify  = observe_sdk_acquisition,
-        });
-    if (files.is_err()) return Err(SdkError::Acquisition(rstd::move(files).unwrap_err()));
-    auto verified_files = rstd::move(files).unwrap();
-    auto extractor =
-        lito::tools::acquisition::select_archive_extractor(resolver, extraction_requirement);
-    if (extractor.is_err()) {
-        return Err(SdkError::Acquisition(rstd::move(extractor).unwrap_err()));
-    }
-    auto staging   = layout.staging_area(request.version.as_str(), *host);
-    auto extracted = lito::tools::acquisition::extract_verified_archive(
-        rstd::move(verified_files[usize {}]),
-        staging.as_path(),
-        Some((**artifact).archive.root.as_str().unwrap()),
-        *extractor,
-        *environment,
-        lito::tools::acquisition::AcquisitionEventSink {
-            .context = rstd::addressof(observer),
-            .notify  = observe_sdk_acquisition,
-        });
-    if (extracted.is_err()) {
-        remove_staging(staging.as_path());
-        return Err(SdkError::Acquisition(rstd::move(extracted).unwrap_err()));
-    }
+    auto staging = SdkStagingDirectory(layout.staging_area(request.version.as_str(), *host));
+    auto root    = rstd_try(staging.extract((**artifact).archive,
+                                            SdkAcquisitionObserver {
+                                                .version = request.version.as_str(),
+                                                .sink    = request.observer,
+                                            },
+                                            resolver));
     auto installed_components = Vec<InstalledRuntimeComponent>::make();
     if (! (**artifact).runtime_components.is_empty()) {
         auto recipe = libxml2_recipe();
         if (recipe.is_err()) {
-            remove_staging(staging.as_path());
             return Err(rstd::move(recipe).unwrap_err());
         }
         auto bootstrap_toolchain =
@@ -2116,43 +2146,38 @@ auto install_llvm_sdk(SdkInstallRequest request) -> SdkResult<SdkInstallSummary>
         for (const auto& reference : (**artifact).runtime_components) {
             auto component = lito::find_llvm_sdk_runtime_component(*catalog, reference.as_str());
             if (component.is_none()) {
-                remove_staging(staging.as_path());
                 return Err(lito::SdkError::Message(rstd::format(
                     "LLVM SDK artifact references unknown runtime component '{}'", reference)));
             }
             auto installed = install_runtime_component(**component,
                                                        *recipe,
                                                        request.version.as_str(),
-                                                       extracted->root.as_path(),
+                                                       root.as_path(),
                                                        request,
                                                        bootstrap_toolchain,
                                                        resolver,
                                                        *environment);
             if (installed.is_err()) {
-                remove_staging(staging.as_path());
                 return Err(rstd::move(installed).unwrap_err());
             }
             installed_components.push(rstd::move(installed).unwrap());
         }
-        auto components_root = extracted->root.join(PathBuf::from(".components"_str).as_path());
+        auto components_root = root.join(PathBuf::from(".components"_str).as_path());
         auto removed         = rstd::fs::remove_dir_all(components_root.as_path());
         if (removed.is_err()) {
-            auto error = Err(lito::SdkError::Io("remove SDK component workspace"_Str,
-                                                PathBuf::from(components_root.as_path()),
-                                                rstd::move(removed).unwrap_err()));
-            remove_staging(staging.as_path());
-            return error;
+            return Err(lito::SdkError::Io("remove SDK component workspace"_Str,
+                                          PathBuf::from(components_root.as_path()),
+                                          rstd::move(removed).unwrap_err()));
         }
     }
     emit_sdk_event(request.observer,
                    SdkEventKind::Certify,
                    request.version.as_str(),
                    "toolchain"_str,
-                   extracted->root.as_path());
+                   root.as_path());
     auto certification = certify_llvm_sdk(
-        extracted->root.as_path(), request.version.as_str(), (**artifact).paths, *environment);
+        root.as_path(), request.version.as_str(), (**artifact).paths, *environment);
     if (certification.is_err()) {
-        remove_staging(staging.as_path());
         return Err(SdkError::Toolchain(rstd::move(certification).unwrap_err()));
     }
     auto descriptor = InstalledSdkDescriptor {
@@ -2165,25 +2190,8 @@ auto install_llvm_sdk(SdkInstallRequest request) -> SdkResult<SdkInstallSummary>
         .certification = rstd::move(certification).unwrap(),
         .components    = rstd::move(installed_components),
     };
-    auto descriptor_path = extracted->root.join(PathBuf::from("sdk.json"_str).as_path());
-    auto text            = serialize_descriptor(descriptor);
-    auto written = rstd::fs::write_atomic(descriptor_path.as_path(), text.as_str().as_bytes());
-    if (written.is_err()) {
-        auto error = Err(lito::SdkError::Io("write LLVM SDK descriptor"_Str,
-                                            PathBuf::from(descriptor_path.as_path()),
-                                            rstd::move(written).unwrap_err()));
-        remove_staging(staging.as_path());
-        return error;
-    }
-    auto published = rstd::fs::rename(extracted->root.as_path(), prefix.as_path());
-    if (published.is_err()) {
-        auto error = Err(lito::SdkError::Io("publish LLVM SDK"_Str,
-                                            PathBuf::from(prefix.as_path()),
-                                            rstd::move(published).unwrap_err()));
-        remove_staging(staging.as_path());
-        return error;
-    }
-    remove_staging(staging.as_path());
+    auto text = serialize_descriptor(descriptor);
+    rstd_try(staging.publish(root, prefix, text.as_str(), "LLVM SDK"_str));
     return Ok(SdkInstallSummary {
         .version = rstd::move(request.version),
         .host    = host_text(*host),
@@ -2980,63 +2988,19 @@ auto install_android_ndk(AndroidNdkInstallRequest request) -> SdkResult<SdkInsta
                                       rstd::move(error)));
     }
 
-    auto observer = SdkAcquisitionObserver {
-        .sdk     = lito::config::SdkKind::AndroidNdk,
-        .version = request.version.as_str(),
-        .sink    = request.observer,
-    };
-    auto download_requirement = lito::tools::command_tool_requirement(
-        lito::tools::HostToolCapability::HttpDownload, "sdk android-ndk install"_str);
-    auto extraction_requirement = lito::tools::command_tool_requirement(
-        lito::tools::HostToolCapability::ArchiveExtraction, "sdk android-ndk install"_str);
-    auto acquisitions = Vec<lito::tools::acquisition::VerifiedArchiveRequest>::make();
-    acquisitions.push(lito::tools::acquisition::VerifiedArchiveRequest {
-        .label                  = rstd::format("android-ndk@{}", request.version),
-        .url                    = (**artifact).archive.url.fetch_url()->clone(),
-        .sha256                 = (**artifact).archive.sha256.clone(),
-        .expected_size          = Some(u64((**artifact).archive.size.to_primitive())),
-        .download_requirement   = download_requirement.clone(),
-        .extraction_requirement = extraction_requirement.clone(),
-    });
-    auto files = lito::tools::acquisition::acquire_verified_files(
-        rstd::move(acquisitions),
-        usize(1),
-        resolver,
-        *environment,
-        false,
-        lito::tools::acquisition::AcquisitionEventSink {
-            .context = rstd::addressof(observer),
-            .notify  = observe_sdk_acquisition,
-        });
-    if (files.is_err()) return Err(SdkError::Acquisition(rstd::move(files).unwrap_err()));
-    auto verified_files = rstd::move(files).unwrap();
-    auto extractor =
-        lito::tools::acquisition::select_archive_extractor(resolver, extraction_requirement);
-    if (extractor.is_err()) {
-        return Err(SdkError::Acquisition(rstd::move(extractor).unwrap_err()));
-    }
-    auto staging   = layout.staging_area(request.version.as_str(), *host);
-    auto extracted = lito::tools::acquisition::extract_verified_archive(
-        rstd::move(verified_files[usize {}]),
-        staging.as_path(),
-        Some((**artifact).archive.root.as_str().unwrap()),
-        *extractor,
-        *environment,
-        lito::tools::acquisition::AcquisitionEventSink {
-            .context = rstd::addressof(observer),
-            .notify  = observe_sdk_acquisition,
-        });
-    if (extracted.is_err()) {
-        remove_staging(staging.as_path());
-        return Err(SdkError::Acquisition(rstd::move(extracted).unwrap_err()));
-    }
-    auto distribution = open_android_ndk(extracted->root.as_path(), *host);
+    auto staging      = SdkStagingDirectory(layout.staging_area(request.version.as_str(), *host));
+    auto root         = rstd_try(staging.extract((**artifact).archive,
+                                                 SdkAcquisitionObserver {
+                                                     .sdk     = lito::config::SdkKind::AndroidNdk,
+                                                     .version = request.version.as_str(),
+                                                     .sink    = request.observer,
+                                                 },
+                                                 resolver));
+    auto distribution = open_android_ndk(root.as_path(), *host);
     if (distribution.is_err()) {
-        remove_staging(staging.as_path());
         return Err(SdkError::AndroidNdk(rstd::move(distribution).unwrap_err()));
     }
     if (distribution->revision().text != request.version.as_str()) {
-        remove_staging(staging.as_path());
         return Err(lito::SdkError::Message(
             rstd::format("downloaded Android NDK revision '{}' differs from requested '{}'",
                          distribution->revision().text,
@@ -3046,11 +3010,10 @@ auto install_android_ndk(AndroidNdkInstallRequest request) -> SdkResult<SdkInsta
                    SdkEventKind::Certify,
                    request.version.as_str(),
                    "android-toolchain"_str,
-                   extracted->root.as_path(),
+                   root.as_path(),
                    lito::config::SdkKind::AndroidNdk);
     auto certification = certify_android_ndk(*distribution, *environment);
     if (certification.is_err()) {
-        remove_staging(staging.as_path());
         return Err(SdkError::Toolchain(rstd::move(certification).unwrap_err()));
     }
     auto descriptor = AndroidInstalledDescriptor {
@@ -3067,25 +3030,8 @@ auto install_android_ndk(AndroidNdkInstallRequest request) -> SdkResult<SdkInsta
     };
     descriptor.identity =
         rstd_try(licrypto::sha256_hex(android_descriptor_payload(descriptor).as_str()));
-    auto descriptor_path = staging.join(PathBuf::from("sdk.json"_str).as_path());
-    auto descriptor_text = serialize_android_descriptor(descriptor);
-    auto written =
-        rstd::fs::write_atomic(descriptor_path.as_path(), descriptor_text.as_str().as_bytes());
-    if (written.is_err()) {
-        auto result = Err(lito::SdkError::Io("write Android NDK descriptor"_Str,
-                                             PathBuf::from(descriptor_path.as_path()),
-                                             rstd::move(written).unwrap_err()));
-        remove_staging(staging.as_path());
-        return result;
-    }
-    auto published = rstd::fs::rename(staging.as_path(), prefix.as_path());
-    if (published.is_err()) {
-        auto result = Err(lito::SdkError::Io("publish Android NDK"_Str,
-                                             PathBuf::from(prefix.as_path()),
-                                             rstd::move(published).unwrap_err()));
-        remove_staging(staging.as_path());
-        return result;
-    }
+    auto text = serialize_android_descriptor(descriptor);
+    rstd_try(staging.publish(staging.path(), prefix, text.as_str(), "Android NDK"_str));
     return Ok(SdkInstallSummary {
         .version = rstd::move(request.version),
         .host    = host_text(*host),

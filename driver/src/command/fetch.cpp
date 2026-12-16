@@ -61,11 +61,13 @@ struct CargoBundleEntry {
 };
 
 struct CargoFetchOutcome {
-    Option<lito::tools::cargo::Provider> provider;
-    Vec<CargoBundleEntry>                entries;
+    Option<lito::tools::cargo::Provider>       provider;
+    Vec<CargoBundleEntry>                      entries;
+    rstd::collections::BTreeMap<String, empty> requests;
 };
 
-auto fetch_cargo_provider_dependencies(const lito::package::ResolvedPackageGraph& graph,
+auto fetch_cargo_provider_dependencies(CargoFetchOutcome&                         outcome,
+                                       const lito::package::ResolvedPackageGraph& graph,
                                        const Vec<String>&                         selected,
                                        const PreparedExternalDependencySources&   sources,
                                        const BuildPlatform&                       platform,
@@ -73,15 +75,13 @@ auto fetch_cargo_provider_dependencies(const lito::package::ResolvedPackageGraph
                                        lito::tools::ToolResolver&                 resolver,
                                        const ResolvedProcessEnvironment&          environment,
                                        const Option<BuildEventSink>&              observer)
-    -> CommandResult<CargoFetchOutcome> {
-    auto provider = Option<lito::tools::cargo::Provider> {};
-    auto target   = Option<String> {};
-    auto requests = rstd::collections::BTreeMap<String, empty>::make();
-    auto entries  = Vec<CargoBundleEntry>::make();
+    -> CommandResult<empty> {
+    auto& provider = outcome.provider;
+    auto  target   = Option<String> {};
     for (usize package_index {}; package_index < graph.packages.len(); ++package_index) {
         const auto& package = graph.packages[package_index];
         if (! selected_package(selected, package.manifest.name.as_str())) continue;
-        for (const auto& dependency : package.manifest.cargo_external_dependencies) {
+        for (const auto& dependency : package.effective_cargo_dependencies()) {
             auto source = source_for(sources, package_index, dependency.recipe.source.as_str());
             if (source.is_none() || (*source)->acquired.is_none()) {
                 return Err(CommandError::Message(
@@ -103,7 +103,9 @@ auto fetch_cargo_provider_dependencies(const lito::package::ResolvedPackageGraph
                 if (identified.is_err()) {
                     return Err(rstd::into<CommandError>(rstd::move(identified).unwrap_err()));
                 }
-                provider             = Some(rstd::move(identified).unwrap());
+                provider = Some(rstd::move(identified).unwrap());
+            }
+            if (target.is_none()) {
                 auto selected_target = lito::cargo_target(*provider, platform);
                 if (selected_target.is_err()) {
                     return Err(CommandError::Message(
@@ -116,7 +118,7 @@ auto fetch_cargo_provider_dependencies(const lito::package::ResolvedPackageGraph
             auto        manifest = acquired.root.join(dependency.recipe.manifest_path.as_path());
             auto        key      = rstd::format(
                 "{}\n{}\n{}", acquired.identity.as_str(), manifest.as_path(), target->as_str());
-            if (requests.contains_key(key.as_str())) continue;
+            if (outcome.requests.contains_key(key.as_str())) continue;
             auto fetched =
                 lito::tools::cargo::fetch_dependencies(*provider,
                                                        lito::tools::cargo::FetchRequest {
@@ -132,7 +134,7 @@ auto fetch_cargo_provider_dependencies(const lito::package::ResolvedPackageGraph
             if (fetched.is_err()) {
                 return Err(rstd::into<CommandError>(rstd::move(fetched).unwrap_err()));
             }
-            entries.push(CargoBundleEntry {
+            outcome.entries.push(CargoBundleEntry {
                 .alias           = dependency.alias.clone(),
                 .source_identity = acquired.identity.clone(),
                 .source_root     = acquired.root.clone(),
@@ -140,13 +142,10 @@ auto fetch_cargo_provider_dependencies(const lito::package::ResolvedPackageGraph
                 .manifest_path   = dependency.recipe.manifest_path.clone(),
                 .target          = target->clone(),
             });
-            requests.insert(rstd::move(key), empty {});
+            outcome.requests.insert(rstd::move(key), empty {});
         }
     }
-    return Ok(CargoFetchOutcome {
-        .provider = rstd::move(provider),
-        .entries  = rstd::move(entries),
-    });
+    return Ok(empty {});
 }
 
 struct GitBundleEntry {
@@ -533,6 +532,59 @@ auto write_source_bundle(ref<rstd::path::Path>                               des
     return Ok(entries);
 }
 
+struct FetchInputs {
+    PreparedExternalDependencySources            external;
+    Vec<lito::source::ArchiveSourceFetchRequest> archives;
+    CargoFetchOutcome                            cargo;
+};
+
+auto collect_fetch_inputs(FetchInputs&               inputs,
+                          ProjectResolution&         project,
+                          const BuildPlatform&       platform,
+                          const FetchRequest&        request,
+                          lito::tools::ToolResolver& resolver) -> CommandResult<empty> {
+    auto&       selection   = project.selection;
+    const auto& environment = resolver.environment();
+    auto        external    = prepare_external_dependency_sources(
+        selection.graph,
+        selection.selected_package_names,
+        rstd::move(project.external_sources),
+        project.cmake_build_overrides,
+        resolver,
+        environment,
+        request.jobs,
+        request.observer.is_some() ? *request.observer : BuildEventSink {});
+    if (external.is_err()) {
+        return Err(CommandError::Message(rstd::format("external source preparation failed: {}",
+                                                      rstd::move(external).unwrap_err())));
+    }
+    auto prepared = rstd::move(external).unwrap();
+    auto plan     = resolve_external_acquisition_plan(selection.graph, prepared, platform);
+    if (plan.is_err()) {
+        return Err(CommandError::Message(rstd::format("external acquisition planning failed: {}",
+                                                      rstd::move(plan).unwrap_err())));
+    }
+    for (auto& acquisition : plan->archives) inputs.archives.push(rstd::move(acquisition.request));
+    auto archives = resolve_host_build_tool_archives(
+        selection.graph, selection.selected_package_names, platform.host);
+    if (archives.is_err()) {
+        return Err(CommandError::Message(rstd::format(
+            "host build-tool acquisition planning failed: {}", rstd::move(archives).unwrap_err())));
+    }
+    for (auto& archive : *archives) inputs.archives.push(rstd::move(archive));
+    rstd_try(fetch_cargo_provider_dependencies(inputs.cargo,
+                                               selection.graph,
+                                               selection.selected_package_names,
+                                               prepared,
+                                               platform,
+                                               request.cargo,
+                                               resolver,
+                                               environment,
+                                               request.observer));
+    for (auto& source : prepared.sources) inputs.external.sources.push(rstd::move(source));
+    return Ok(empty {});
+}
+
 auto fetch_dependencies(const FetchRequest& request) -> CommandResult<FetchSummary> {
     if (request.selection.root.as_path().is_empty()) {
         return Err(CommandError::Message("fetch directory is required"_Str));
@@ -557,85 +609,45 @@ auto fetch_dependencies(const FetchRequest& request) -> CommandResult<FetchSumma
     auto provider =
         AcquisitionConditionProvider { platform.platform, request.configuration, *environment };
     auto conditions = provider.conditions();
-    auto project    = resolve_project(
-        request.selection,
-        lito::package::PackageSelectionPurpose::All,
-        request.sources,
-        request.lock,
-        request.locked,
-        lito::source::GitResolutionMode::ReuseLocked,
-        rstd::addressof(platform.platform.effective_target),
+    auto resolved   = rstd_try(resolve_project(
+        ProjectResolutionRequest {
+            .selection = request.selection,
+            .purpose   = lito::package::PackageSelectionPurpose::All,
+            .sources   = request.sources,
+            .lock      = request.lock,
+            .locked    = request.locked,
+            .platform  = Some(ProjectPlatformSelection {
+                platform.platform.effective_target, conditions, None() }),
+            .jobs      = request.jobs,
+            .observer  = request.observer.is_some() ? *request.observer : BuildEventSink {},
+            .registries =
+                request.registries.is_some() ? rstd::addressof(*request.registries) : nullptr,
+        },
         resolver,
-        *environment,
-        request.cmake_build_overrides,
-        request.jobs,
-        request.observer.is_some() ? *request.observer : BuildEventSink {},
-        None(),
-        lito::lock::InvalidLockPolicy::Reject,
-        request.registries.is_some() ? rstd::addressof(*request.registries) : nullptr,
-        {},
-        None(),
-        {},
-        rstd::addressof(conditions));
-    if (project.is_err()) {
-        return Err(rstd::into<CommandError>(rstd::move(project).unwrap_err()));
+        request.cmake_build_overrides));
+    auto inputs     = FetchInputs {};
+    if (! resolved.selection.host_package_names.is_empty()) {
+        rstd_try(provider.ensure_host());
+        auto host = rstd_try(resolved.for_host(provider.native->effective_target));
+        rstd_try(collect_fetch_inputs(inputs, host, *provider.native, request, resolver));
     }
-    auto resolved = rstd::move(project).unwrap();
-    auto external = prepare_external_dependency_sources(
-        resolved.selection.graph,
-        resolved.selection.selected_package_names,
-        rstd::move(resolved.external_sources),
-        resolved.cmake_build_overrides,
-        resolver,
-        *environment,
-        request.jobs,
-        request.observer.is_some() ? *request.observer : BuildEventSink {});
-    if (external.is_err()) {
-        return Err(CommandError::Message(rstd::format("external source preparation failed: {}",
-                                                      rstd::move(external).unwrap_err())));
-    }
-    auto prepared = rstd::move(external).unwrap();
-    auto external_plan =
-        resolve_external_acquisition_plan(resolved.selection.graph, prepared, platform.platform);
-    if (external_plan.is_err()) {
-        return Err(CommandError::Message(rstd::format("external acquisition planning failed: {}",
-                                                      rstd::move(external_plan).unwrap_err())));
-    }
-    auto archive_requests = Vec<lito::source::ArchiveSourceFetchRequest>::make();
-    for (auto& acquisition : external_plan->archives) {
-        archive_requests.push(rstd::move(acquisition.request));
-    }
-    auto host_archives = resolve_host_build_tool_archives(resolved.selection.graph,
-                                                          resolved.selection.selected_package_names,
-                                                          platform.platform.host);
-    if (host_archives.is_err()) {
-        return Err(
-            CommandError::Message(rstd::format("host build-tool acquisition planning failed: {}",
-                                               rstd::move(host_archives).unwrap_err())));
-    }
-    for (auto& archive : *host_archives) archive_requests.push(rstd::move(archive));
-    auto acquisition_requests = archive_requests.iter()
-                                    .map([](auto archive) {
+    rstd_try(collect_fetch_inputs(inputs, resolved, platform.platform, request, resolver));
+    auto&       archive_requests     = inputs.archives;
+    auto        acquisition_requests = archive_requests.iter()
+                                           .map([](auto archive) {
                                         return clone_archive_request((*archive));
-                                    })
-                                    .collect<Vec<lito::source::ArchiveSourceFetchRequest>>();
-    auto archive_files        = rstd_try(command_source_result(
+                                           })
+                                           .collect<Vec<lito::source::ArchiveSourceFetchRequest>>();
+    auto        archive_files        = rstd_try(command_source_result(
         lito::source::cache_archive_frontier(rstd::move(acquisition_requests),
                                              request.jobs,
                                              resolver,
                                              *environment,
                                              request.sources,
                                              source_observer(request.observer))));
-    auto cargo =
-        rstd_try(fetch_cargo_provider_dependencies(resolved.selection.graph,
-                                                   resolved.selection.selected_package_names,
-                                                   prepared,
-                                                   platform.platform,
-                                                   request.cargo,
-                                                   resolver,
-                                                   *environment,
-                                                   request.observer));
-    auto entries = rstd_try(fetch_entry_count(
+    const auto& cargo                = inputs.cargo;
+    const auto& prepared             = inputs.external;
+    auto        entries              = rstd_try(fetch_entry_count(
         resolved.selection.graph, prepared, archive_requests, cargo.entries.len()));
     if (request.destination.is_SourceBundle()) {
         entries = rstd_try(write_source_bundle(request.destination.as_SourceBundle().path.as_path(),

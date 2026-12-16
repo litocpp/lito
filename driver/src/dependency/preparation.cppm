@@ -97,6 +97,14 @@ struct SelectedCMakeDependencyRequirement {
 struct DeclaredExternalDependencySources {
     lito::source::SourceResolutionOptions                             options;
     rstd::collections::BTreeMap<String, lito::source::AcquiredSource> package_owned;
+
+    auto clone() const -> DeclaredExternalDependencySources {
+        auto result = DeclaredExternalDependencySources { .options = options.clone() };
+        for (auto [key, value] : package_owned.iter()) {
+            result.package_owned.insert(key->clone(), value->clone());
+        }
+        return result;
+    }
 };
 
 struct ExternalAssetCatalog {

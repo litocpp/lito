@@ -1,6 +1,3 @@
-module;
-#include <rstd/macro.hpp>
-
 export module lito.driver:command.bench;
 
 import rstd;
@@ -8,6 +5,7 @@ import lito.core;
 import :package.selection;
 import :command.error;
 import :build.request;
+import :build.artifact;
 import :build.result;
 import lito.cpp;
 import :build;
@@ -54,40 +52,24 @@ struct BenchSummary {
 };
 
 auto bench(BenchRequest request) -> CommandResult<BenchSummary> {
-    request.build.purpose = lito::package::PackageSelectionPurpose::Benchmark;
-    auto environment      = ResolvedProcessEnvironment::resolve(request.build.environment);
-    if (environment.is_err()) {
-        return Err(rstd::into<CommandError>(rstd::move(environment).unwrap_err()));
-    }
-    auto built = build_with_environment(request.build, *environment);
-    if (built.is_err()) {
-        return Err(rstd::into<CommandError>(rstd::move(built).unwrap_err()));
-    }
-    auto summary  = rstd::move(built).unwrap();
-    auto selected = selected_artifacts(summary, cpp::ArtifactKind::BenchmarkExecutable);
-
-    auto executions = Vec<BenchExecution>::with_capacity(selected.len());
-    if (! request.no_run) {
-        rstd_try(ensure_artifact_runner(summary.platform, "bench"_str));
-        auto runtime_environment = rstd_try(artifact_runtime_environment(summary, *environment));
-        for (const auto* artifact : selected) {
-            if (request.observer.is_some() && request.observer->notify != nullptr) {
-                request.observer->notify(request.observer->context,
-                                         BenchEvent {
-                                             .target            = artifact->target,
-                                             .executable        = artifact->primary.path.as_path(),
-                                             .working_directory = artifact->package_root.as_path(),
-                                             .arguments         = request.arguments.as_slice(),
-                                         });
-            }
-            executions.push(execute_artifact(
-                *artifact, request.arguments, *environment, runtime_environment, "benchmark"_str));
-        }
-    }
-    return Ok(BenchSummary {
-        .build      = rstd::move(summary),
-        .executions = rstd::move(executions),
-    });
+    return run_selected_artifacts<BenchSummary>(
+        request,
+        ArtifactCommand {
+            .purpose     = lito::package::PackageSelectionPurpose::Benchmark,
+            .kind        = cpp::ArtifactKind::BenchmarkExecutable,
+            .command     = "bench"_str,
+            .description = "benchmark"_str,
+        },
+        [&](const BuiltArtifact& artifact) {
+            if (request.observer.is_none() || request.observer->notify == nullptr) return;
+            request.observer->notify(request.observer->context,
+                                     BenchEvent {
+                                         .target            = artifact.target,
+                                         .executable        = artifact.primary.path.as_path(),
+                                         .working_directory = artifact.package_root.as_path(),
+                                         .arguments         = request.arguments.as_slice(),
+                                     });
+        });
 }
 
 } // namespace lito

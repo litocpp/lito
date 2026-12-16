@@ -473,9 +473,12 @@ TEST_F(BuildProfile, ProjectProfileKeepsCppPolicyAndOneCommonCodegenPolicy) {
     EXPECT_FALSE(release->cpp.language.rtti);
     EXPECT_EQ(debug->c.standard, lito::manifest::CStandard::C99);
     EXPECT_EQ(release->c.standard, lito::manifest::CStandard::C99);
-    ASSERT_EQ(debug->c.diagnostics.warnings.len(), usize(3));
+    ASSERT_EQ(debug->c.diagnostics.warnings.len(), usize(4));
     EXPECT_EQ(debug->c.diagnostics.warnings[usize {}].warning,
               lito::compiler::CompilerWarning::All);
+    EXPECT_EQ(debug->c.diagnostics.warnings[usize(3)].warning,
+              lito::compiler::CompilerWarning::ReturnTypeError);
+    EXPECT_TRUE(debug->c.diagnostics.warnings[usize(3)].enabled);
     EXPECT_NE(debug->cpp.common.codegen.optimization, release->cpp.common.codegen.optimization);
     EXPECT_EQ(relwithdebinfo->family, lito::manifest::BuildProfileFamily::Release);
     ASSERT_TRUE(relwithdebinfo->cpp.common.codegen.optimization.is_some());

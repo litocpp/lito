@@ -514,33 +514,33 @@ auto resolve_package_selection_with_environment_impl(
         rstd::move(resolved).unwrap(), selection, purpose, target, artifact_processor, conditions);
 }
 
-auto resolve_plugin_host_selection(ResolvedPackageSelection selection,
-                                   const TargetInfo&        host_target)
+auto project_host_selection(const ResolvedPackageSelection& project, const TargetInfo& host_target)
     -> PackageSelectionResult<ResolvedPackageSelection> {
-    if (selection.host_package_names.is_empty()) {
+    if (project.host_package_names.is_empty()) {
         return Err(PackageSelectionError::Message("plugin host selection has no packages"_Str));
     }
     auto host = StringSet::make();
-    for (const auto& name : selection.host_package_names) host.insert(name.clone(), empty {});
+    for (const auto& name : project.host_package_names) host.insert(name.clone(), empty {});
     auto providers = StringSet::make();
-    for (const auto& name : selection.proc_macro_provider_names) {
+    for (const auto& name : project.proc_macro_provider_names) {
         providers.insert(name.clone(), empty {});
     }
     auto plugins = StringSet::make();
-    for (const auto& name : selection.plugin_package_names) {
+    for (const auto& name : project.plugin_package_names) {
         plugins.insert(name.clone(), empty {});
     }
     auto processors = StringSet::make();
-    for (const auto& name : selection.artifact_processor_package_names) {
+    for (const auto& name : project.artifact_processor_package_names) {
         processors.insert(name.clone(), empty {});
     }
     auto tools = StringSet::make();
-    for (const auto& name : selection.host_tool_package_names) {
+    for (const auto& name : project.host_tool_package_names) {
         tools.insert(name.clone(), empty {});
     }
     auto selected_targets  = Vec<PackageTargetId>::make();
     auto effective_targets = Vec<PackageTargetId>::make();
-    selection.unavailable_targets.clear();
+    auto selection =
+        ResolvedPackageSelection { .graph = project.graph.project_host(project.active_graph) };
     for (const auto& package : selection.graph.packages) {
         if (! host.contains_key(package.manifest.name.as_str())) continue;
         for (const auto& target : package.manifest.targets) {
@@ -585,19 +585,19 @@ auto resolve_plugin_host_selection(ResolvedPackageSelection selection,
             return target->package == name && target->kind == kind;
         });
     };
-    for (const auto& name : selection.plugin_package_names) {
+    for (const auto& name : project.plugin_package_names) {
         if (! has_selected(name.as_str(), PackageTargetKind::Plugin)) {
             return Err(PackageSelectionError::Message(rstd::format(
                 "host selection is missing plugin target for package '{}'", name.as_str())));
         }
     }
-    for (const auto& name : selection.proc_macro_provider_names) {
+    for (const auto& name : project.proc_macro_provider_names) {
         if (! has_selected(name.as_str(), PackageTargetKind::ProcMacro)) {
             return Err(PackageSelectionError::Message(rstd::format(
                 "host selection is missing pmacro target for package '{}'", name.as_str())));
         }
     }
-    for (const auto& name : selection.artifact_processor_package_names) {
+    for (const auto& name : project.artifact_processor_package_names) {
         if (! has_selected(name.as_str(), PackageTargetKind::Binary)) {
             return Err(PackageSelectionError::Message(
                 rstd::format("package '{}' has no artifact processor target for host platform '{}'",
@@ -605,7 +605,7 @@ auto resolve_plugin_host_selection(ResolvedPackageSelection selection,
                              host_target.triple.as_str())));
         }
     }
-    for (const auto& name : selection.host_tool_package_names) {
+    for (const auto& name : project.host_tool_package_names) {
         if (! host.contains_key(name.as_str())) continue;
         if (! has_selected(name.as_str(), PackageTargetKind::Binary)) {
             for (const auto& unavailable : selection.unavailable_targets) {
@@ -621,30 +621,29 @@ auto resolve_plugin_host_selection(ResolvedPackageSelection selection,
                              host_target.triple.as_str())));
         }
     }
-    for (auto& package : selection.graph.packages) package.host_view = true;
     auto standards =
-        resolve_effective_language_standards(selection.graph, selection.host_package_names);
+        resolve_effective_language_standards(selection.graph, project.host_package_names);
     if (standards.is_err()) {
         return Err(rstd::into<PackageSelectionError>(rstd::move(standards).unwrap_err()));
     }
-    selection.selected_root_names = selection.plugin_package_names.clone();
-    for (const auto& name : selection.proc_macro_provider_names) {
+    selection.selected_root_names = project.plugin_package_names.clone();
+    for (const auto& name : project.proc_macro_provider_names) {
         if (! plugins.contains_key(name.as_str())) selection.selected_root_names.push(name.clone());
     }
-    for (const auto& name : selection.artifact_processor_package_names) {
+    for (const auto& name : project.artifact_processor_package_names) {
         if (! plugins.contains_key(name.as_str()) && ! providers.contains_key(name.as_str()))
             selection.selected_root_names.push(name.clone());
     }
-    for (const auto& name : selection.host_tool_package_names) {
+    for (const auto& name : project.host_tool_package_names) {
         if (! host.contains_key(name.as_str())) continue;
         if (! plugins.contains_key(name.as_str()) && ! providers.contains_key(name.as_str()) &&
             ! processors.contains_key(name.as_str()))
             selection.selected_root_names.push(name.clone());
     }
     auto host_graph = SelectedPackageGraph {};
-    for (const auto& instance : selection.active_graph.instances)
+    for (const auto& instance : project.active_graph.instances)
         if (instance.host) host_graph.instances.emplace_back(instance);
-    for (const auto& edge : selection.active_graph.dependencies)
+    for (const auto& edge : project.active_graph.dependencies)
         if (edge.consumer.host && edge.provider.host) host_graph.dependencies.emplace_back(edge);
     for (const auto& name : selection.selected_root_names) {
         for (const auto& instance : host_graph.instances) {
@@ -655,23 +654,21 @@ auto resolve_plugin_host_selection(ResolvedPackageSelection selection,
             host_graph.roots.push(SelectedPackageRoot { instance, role });
         }
     }
-    auto documentation_targets = Vec<PackageTargetId>::make();
-    for (const auto& target : selection.documentation_targets)
+    for (const auto& target : project.documentation_targets)
         for (const auto& selected : selected_targets)
-            if (target == selected) documentation_targets.push(target.clone());
-    selection.documentation_targets = rstd::move(documentation_targets);
-    selection.active_graph          = rstd::move(host_graph);
-    selection.install_package_names.clear();
-    selection.selected_package_names = rstd::move(selection.host_package_names);
+            if (target == selected) selection.documentation_targets.push(target.clone());
+    selection.active_graph           = rstd::move(host_graph);
+    selection.selected_package_names = project.host_package_names.clone();
     selection.selected_targets       = rstd::move(selected_targets);
     selection.effective_targets      = rstd::move(effective_targets);
     selection.standards              = rstd::move(standards).unwrap();
-    selection.host_package_names.clear();
-    selection.plugin_package_names.clear();
-    selection.proc_macro_provider_names.clear();
-    selection.artifact_processor_package_names.clear();
-    selection.host_tool_package_names.clear();
     return Ok(rstd::move(selection));
+}
+
+auto resolve_plugin_host_selection(ResolvedPackageSelection selection,
+                                   const TargetInfo&        host_target)
+    -> PackageSelectionResult<ResolvedPackageSelection> {
+    return project_host_selection(selection, host_target);
 }
 
 struct HostBuildPlacement {
@@ -754,6 +751,24 @@ auto merge_host_build_selection(ResolvedPackageSelection& project,
         }
         if (! selected(project.selected_package_names, candidate.manifest.name.as_str()))
             return None();
+        const auto same_declarations = [](const auto& left, const auto& right) {
+            if (left.len() != right.len()) return false;
+            for (usize index {}; index < left.len(); ++index)
+                if (left[index].alias != right[index].alias) return false;
+            return true;
+        };
+        if (! same_declarations(existing.effective_pkg_config_dependencies(),
+                                candidate.effective_pkg_config_dependencies()) ||
+            ! same_declarations(existing.effective_cmake_dependencies(),
+                                candidate.effective_cmake_dependencies()) ||
+            ! same_declarations(existing.effective_cargo_dependencies(),
+                                candidate.effective_cargo_dependencies()))
+            return Some("active external dependencies differ"_Str);
+        if (existing.manifest.build_tools.len() != candidate.manifest.build_tools.len())
+            return Some("build tools differ"_Str);
+        for (usize index {}; index < candidate.manifest.build_tools.len(); ++index)
+            if (candidate.build_tool_is_active(index) != existing.build_tool_is_active(index))
+                return Some("active build tools differ"_Str);
         const bool directions[] = { false, true };
         for (bool reverse : directions) {
             const auto& from       = reverse ? project : host;

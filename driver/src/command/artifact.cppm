@@ -1,8 +1,13 @@
+module;
+#include <rstd/macro.hpp>
+
 export module lito.driver:command.artifact;
 
 import rstd;
 import lito.core;
+import :build;
 import :build.artifact;
+import :package.selection;
 import :build.result;
 import :command.error;
 import lito.cpp;
@@ -137,6 +142,39 @@ auto execute_artifact(const BuiltArtifact&              artifact,
         .status            = Some(rstd::move(status).unwrap()),
         .elapsed           = elapsed,
     };
+}
+
+} // namespace lito
+
+namespace lito
+{
+
+struct ArtifactCommand {
+    lito::package::PackageSelectionPurpose purpose;
+    cpp::ArtifactKind                      kind;
+    ref<str>                               command;
+    ref<str>                               description;
+};
+
+template<typename Summary, typename Request, typename Notify>
+auto run_selected_artifacts(Request& request, ArtifactCommand command, Notify notify)
+    -> CommandResult<Summary> {
+    request.build.purpose = command.purpose;
+    auto environment = rstd_try(ResolvedProcessEnvironment::resolve(request.build.environment));
+    auto summary     = rstd_try(build_with_environment(request.build, environment));
+    auto executions  = Vec<ArtifactExecution>::make();
+    if (! request.no_run) {
+        rstd_try(ensure_artifact_runner(summary.platform, command.command));
+        auto runtime  = rstd_try(artifact_runtime_environment(summary, environment));
+        auto selected = selected_artifacts(summary, command.kind);
+        executions.reserve(selected.len());
+        for (const auto* artifact : selected) {
+            notify(*artifact);
+            executions.push(execute_artifact(
+                *artifact, request.arguments, environment, runtime, command.description));
+        }
+    }
+    return Ok(Summary { .build = rstd::move(summary), .executions = rstd::move(executions) });
 }
 
 } // namespace lito

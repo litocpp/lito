@@ -35,11 +35,6 @@ using namespace rstd::literals;
 namespace lito
 {
 
-} // namespace lito
-
-namespace lito
-{
-
 struct StartedProjectResolution {
     lito::package::ResolvedPackageSelection selection;
     lito::lock::LockSession                 lock;
@@ -162,30 +157,31 @@ auto observer_value(const Option<BuildEventSink>& observer) -> BuildEventSink {
     return observer.is_some() ? *observer : BuildEventSink {};
 }
 
-auto start_project_resolution(
-    const lito::package::PackageSelection&    selection,
-    lito::package::PackageSelectionPurpose    purpose,
-    const lito::source::PackageSourceConfig&  sources,
-    const lito::lock::LockConfig&             lock,
-    bool                                      locked,
-    lito::source::GitResolutionMode           git,
-    const TargetInfo*                         target,
-    lito::tools::ToolResolver*                tool_resolver,
-    const ResolvedProcessEnvironment&         environment,
-    usize                                     jobs     = usize(1),
-    BuildEventSink                            observer = {},
-    Option<lito::workspace::WorkspaceCatalog> catalog  = None(),
-    lito::source::SourceMaterializationPolicy materialization =
-        lito::source::SourceMaterializationPolicy::Materialize,
-    lito::lock::InvalidLockPolicy            invalid_lock = lito::lock::InvalidLockPolicy::Reject,
-    const lito::config::LitoBootstrapConfig* registries   = nullptr,
-    lito::registry::RegistryGraphProvider    registry_provider   = {},
-    Option<ref<str>>                         artifact_processor  = None(),
-    ProjectRegistryResolutionPolicy          registry_policy     = {},
-    const lito::package::PackageConditionEnvironment* conditions = nullptr)
+auto start_project_resolution(ProjectResolutionRequest&         request,
+                              lito::tools::ToolResolver*        tool_resolver,
+                              const ResolvedProcessEnvironment& environment)
     -> ProjectResult<StartedProjectResolution> {
-    auto lock_session          = rstd_try(lito::lock::load_lock_session(
-        selection.root.as_path(), lock, locked, git, invalid_lock, registry_policy.lock));
+    const auto& sources = request.sources;
+    const auto* target =
+        request.platform.is_some() ? rstd::addressof(request.platform->target) : nullptr;
+    const auto* conditions =
+        request.platform.is_some() ? rstd::addressof(request.platform->conditions) : nullptr;
+    const auto artifact_processor =
+        request.platform.is_some() ? request.platform->processor : Option<ref<str>> {};
+    const auto* registries        = request.registries;
+    auto        registry_provider = request.registry;
+    const auto& registry_policy   = request.registry_policy;
+    const auto  materialization   = tool_resolver != nullptr
+                                        ? lito::source::SourceMaterializationPolicy::Materialize
+                                        : lito::source::SourceMaterializationPolicy::ExistingOnly;
+    if (target == nullptr && request.purpose != lito::package::PackageSelectionPurpose::Sources)
+        return Err(ProjectError::Message("package selection requires a platform"_Str));
+    auto lock_session = rstd_try(lito::lock::load_lock_session(request.selection.root.as_path(),
+                                                               request.lock,
+                                                               request.locked,
+                                                               request.git,
+                                                               request.invalid_lock,
+                                                               registry_policy.lock));
     auto has_resolution_lock   = lock_session.has_resolution_lock();
     auto resolution            = lock_session.take_resolution_options();
     resolution.sources         = sources.clone();
@@ -197,7 +193,7 @@ auto start_project_resolution(
             .index                      = registry_policy.index,
             .refresh_on_incompatibility = registry_policy.refresh_on_incompatibility,
         };
-        if (! locked && ! has_resolution_lock &&
+        if (! request.locked && ! has_resolution_lock &&
             graph_policy.index == lito::registry::RegistryIndexUpdatePolicy::Reuse) {
             graph_policy.index = lito::registry::RegistryIndexUpdatePolicy::Refresh;
             graph_policy.refresh_on_incompatibility = false;
@@ -238,32 +234,32 @@ auto start_project_resolution(
         });
         registry_provider = registry_resolver->provider();
     }
-    auto project =
-        tool_resolver != nullptr
-            ? lito::package::resolve_package_selection_with_environment(selection,
-                                                                        purpose,
-                                                                        rstd::move(resolution),
-                                                                        target,
-                                                                        *tool_resolver,
-                                                                        environment,
-                                                                        jobs,
-                                                                        source_observer(observer),
-                                                                        rstd::move(catalog),
-                                                                        registry_provider,
-                                                                        artifact_processor,
-                                                                        conditions)
-            : lito::package::resolve_existing_package_selection_with_environment(
-                  selection,
-                  purpose,
-                  rstd::move(resolution),
-                  *target,
-                  environment,
-                  jobs,
-                  source_observer(observer),
-                  rstd::move(catalog),
-                  registry_provider,
-                  artifact_processor,
-                  conditions);
+    auto project = tool_resolver != nullptr
+                       ? lito::package::resolve_package_selection_with_environment(
+                             request.selection,
+                             request.purpose,
+                             rstd::move(resolution),
+                             target,
+                             *tool_resolver,
+                             environment,
+                             request.jobs,
+                             source_observer(request.observer),
+                             rstd::move(request.workspace),
+                             registry_provider,
+                             artifact_processor,
+                             conditions)
+                       : lito::package::resolve_existing_package_selection_with_environment(
+                             request.selection,
+                             request.purpose,
+                             rstd::move(resolution),
+                             *target,
+                             environment,
+                             request.jobs,
+                             source_observer(request.observer),
+                             rstd::move(request.workspace),
+                             registry_provider,
+                             artifact_processor,
+                             conditions);
     if (project.is_err()) {
         return Err(rstd::into<ProjectError>(rstd::move(project).unwrap_err()));
     }
@@ -274,97 +270,49 @@ auto start_project_resolution(
     });
 }
 
-auto resolve_project(const lito::package::PackageSelection&            selection,
-                     lito::package::PackageSelectionPurpose            purpose,
-                     const lito::source::PackageSourceConfig&          sources,
-                     const lito::lock::LockConfig&                     lock_config,
-                     bool                                              locked,
-                     lito::source::GitResolutionMode                   git,
-                     const TargetInfo*                                 target,
-                     lito::tools::ToolResolver&                        tool_resolver,
-                     const ResolvedProcessEnvironment&                 environment,
-                     const lito::dependency::CMakeBuildOverrideSet&    cmake_build_overrides,
-                     usize                                             jobs,
-                     BuildEventSink                                    observer,
-                     Option<lito::workspace::WorkspaceCatalog>         catalog,
-                     lito::lock::InvalidLockPolicy                     invalid_lock,
-                     const lito::config::LitoBootstrapConfig*          registries,
-                     lito::registry::RegistryGraphProvider             registry,
-                     Option<ref<str>>                                  artifact_processor,
-                     ProjectRegistryResolutionPolicy                   registry_policy,
-                     const lito::package::PackageConditionEnvironment* conditions,
+auto resolve_project(ProjectResolutionRequest                       request,
+                     lito::tools::ToolResolver&                     tool_resolver,
+                     const lito::dependency::CMakeBuildOverrideSet& overrides,
                      RecipeSelector* recipe) -> ProjectResult<ProjectResolution> {
-    auto started =
-        rstd_try(start_project_resolution(selection,
-                                          purpose,
-                                          sources,
-                                          lock_config,
-                                          locked,
-                                          git,
-                                          target,
-                                          rstd::addressof(tool_resolver),
-                                          environment,
-                                          jobs,
-                                          observer,
-                                          rstd::move(catalog),
-                                          lito::source::SourceMaterializationPolicy::Materialize,
-                                          invalid_lock,
-                                          registries,
-                                          registry,
-                                          artifact_processor,
-                                          registry_policy,
-                                          conditions));
-    if (recipe != nullptr) {
-        rstd_try(recipe->apply(started.selection, target, artifact_processor, conditions));
+    const auto& environment = tool_resolver.environment();
+    auto        started =
+        rstd_try(start_project_resolution(request, rstd::addressof(tool_resolver), environment));
+    if (recipe != nullptr && request.platform.is_some()) {
+        const auto& platform = *request.platform;
+        rstd_try(recipe->apply(started.selection,
+                               rstd::addressof(platform.target),
+                               platform.processor,
+                               rstd::addressof(platform.conditions)));
     }
     auto declared_sources =
         rstd_try(resolve_external_dependency_sources(started.selection.graph,
                                                      rstd::move(started.external),
                                                      tool_resolver,
                                                      environment,
-                                                     observer));
+                                                     request.observer));
     auto lock = rstd_try(lito::lock::sync_lock(started.selection.graph, rstd::move(started.lock)));
     return Ok(ProjectResolution {
         .selection             = rstd::move(started.selection),
         .lock                  = lock,
         .external_sources      = rstd::move(declared_sources),
-        .cmake_build_overrides = cmake_build_overrides.clone(),
+        .cmake_build_overrides = overrides.clone(),
     });
 }
 
-} // namespace lito
-
-namespace lito
-{
-
-auto resolve_project_selection(const lito::package::PackageSelection&   selection,
-                               lito::package::PackageSelectionPurpose   purpose,
-                               const lito::source::PackageSourceConfig& sources,
-                               const lito::lock::LockConfig&            lock,
-                               bool                                     locked,
-                               lito::tools::ToolResolver&               tool_resolver,
-                               const ResolvedProcessEnvironment&        environment,
-                               usize                                    jobs       = usize(1),
-                               const Option<BuildEventSink>&            observer   = None(),
-                               const lito::config::LitoBootstrapConfig* registries = nullptr)
-    -> ProjectResult<lito::package::ResolvedPackageSelection> {
-    auto started = start_project_resolution(selection,
-                                            purpose,
-                                            sources,
-                                            lock,
-                                            locked,
-                                            lito::source::GitResolutionMode::ReuseLocked,
-                                            nullptr,
-                                            rstd::addressof(tool_resolver),
-                                            environment,
-                                            jobs,
-                                            observer_value(observer),
-                                            None(),
-                                            lito::source::SourceMaterializationPolicy::Materialize,
-                                            lito::lock::InvalidLockPolicy::Reject,
-                                            registries);
-    if (started.is_err()) return Err(rstd::move(started).unwrap_err());
-    return Ok(rstd::move(started).unwrap().selection);
+auto ProjectResolution::for_host(const TargetInfo& host) const -> ProjectResult<ProjectResolution> {
+    auto projected = rstd_try(lito::package::project_host_selection(selection, host));
+    auto overrides = cmake_build_overrides.clone();
+    overrides.entries.retain([&](const auto& entry) {
+        return projected.graph.packages.iter().any([&](auto package) {
+            return package->has_cmake_dependency(entry.package.as_str());
+        });
+    });
+    return Ok(ProjectResolution {
+        .selection             = rstd::move(projected),
+        .lock                  = lock,
+        .external_sources      = external_sources.clone(),
+        .cmake_build_overrides = rstd::move(overrides),
+    });
 }
 
 auto resolve_existing_project_selection(
@@ -376,30 +324,25 @@ auto resolve_existing_project_selection(
     const ResolvedProcessEnvironment&                 environment,
     usize                                             jobs,
     const Option<BuildEventSink>&                     observer,
-    Option<lito::workspace::WorkspaceCatalog>         catalog,
+    Option<lito::workspace::WorkspaceCatalog>         workspace,
     const lito::config::LitoBootstrapConfig*          registries,
     lito::registry::RegistryGraphProvider             registry,
-    const lito::package::PackageConditionEnvironment* conditions)
+    const lito::package::PackageConditionEnvironment& conditions)
     -> ProjectResult<lito::package::ResolvedPackageSelection> {
-    auto started = start_project_resolution(selection,
-                                            purpose,
-                                            sources,
-                                            lock,
-                                            true,
-                                            lito::source::GitResolutionMode::ReuseLocked,
-                                            rstd::addressof(target),
-                                            nullptr,
-                                            environment,
-                                            jobs,
-                                            observer_value(observer),
-                                            rstd::move(catalog),
-                                            lito::source::SourceMaterializationPolicy::ExistingOnly,
-                                            lito::lock::InvalidLockPolicy::Reject,
-                                            registries,
-                                            registry,
-                                            None(),
-                                            {},
-                                            conditions);
+    auto request = ProjectResolutionRequest {
+        .selection  = selection,
+        .purpose    = purpose,
+        .sources    = sources,
+        .lock       = lock,
+        .locked     = true,
+        .platform   = Some(ProjectPlatformSelection { target, conditions, None() }),
+        .jobs       = jobs,
+        .observer   = observer_value(observer),
+        .workspace  = rstd::move(workspace),
+        .registries = registries,
+        .registry   = registry,
+    };
+    auto started = start_project_resolution(request, nullptr, environment);
     if (started.is_err()) return Err(rstd::move(started).unwrap_err());
     return Ok(rstd::move(started).unwrap().selection);
 }
@@ -694,15 +637,17 @@ auto host_configuration_request(const config::BuildConfigurationRequest& configu
     return request;
 }
 
-auto AcquisitionConditionProvider::host_platform() const -> ProjectResult<BuildPlatform> {
+auto AcquisitionConditionProvider::ensure_host() -> ProjectResult<empty> {
+    if (native.is_some()) return Ok(empty {});
     if (configuration.target.is_Default()) {
-        auto host =
-            rstd_try(resolve_build_platform(platform.host, platform.compiler_default, None()));
-        return Ok(rstd::move(host));
+        native = Some(
+            rstd_try(resolve_build_platform(platform.host, platform.compiler_default, None())));
+    } else {
+        auto request = host_configuration_request(configuration);
+        auto host    = rstd_try(resolve_acquisition_platform(request, environment));
+        native       = Some(rstd::move(host.platform));
     }
-    auto request = host_configuration_request(configuration);
-    auto host    = rstd_try(resolve_acquisition_platform(request, environment));
-    return Ok(rstd::move(host.platform));
+    return Ok(empty {});
 }
 
 auto AcquisitionConditionProvider::conditions() & -> lito::package::PackageConditionEnvironment {
@@ -710,11 +655,12 @@ auto AcquisitionConditionProvider::conditions() & -> lito::package::PackageCondi
         .target       = lito::package::make_target_condition_environment(platform),
         .host_state   = this,
         .resolve_host = [](void* raw) -> lito::package::PackageResult<lito::condition::Context> {
-            auto host = static_cast<AcquisitionConditionProvider*>(raw)->host_platform();
+            auto& provider = *static_cast<AcquisitionConditionProvider*>(raw);
+            auto  host     = provider.ensure_host();
             if (host.is_err())
                 return Err(lito::package::PackageError::Configuration(
                     erase_error(rstd::move(host).unwrap_err())));
-            return Ok(lito::package::make_target_condition_environment(*host));
+            return Ok(lito::package::make_target_condition_environment(*provider.native));
         },
     };
 }
@@ -767,59 +713,6 @@ struct HostConditionProvider {
     }
 };
 
-auto resolve_project_session(const lito::package::PackageSelection&         selection,
-                             const lito::source::PackageSourceConfig&       sources,
-                             const lito::lock::LockConfig&                  lock,
-                             lito::tools::ToolResolver&                     tool_resolver,
-                             const ResolvedProcessEnvironment&              environment,
-                             const lito::dependency::CMakeBuildOverrideSet& cmake_build_overrides,
-                             bool                                           locked,
-                             lito::package::PackageSelectionPurpose         purpose,
-                             usize                                          jobs,
-                             ResolvedBuildContext                           context,
-                             const Option<BuildEventSink>&                  observer      = None(),
-                             Option<lito::workspace::WorkspaceCatalog>      catalog       = None(),
-                             const AndroidCmakeProjection*                  android_cmake = nullptr,
-                             const lito::config::LitoBootstrapConfig*       registries    = nullptr,
-                             lito::registry::RegistryGraphProvider          registry      = {},
-                             Option<ref<str>> artifact_processor                          = None(),
-                             const lito::package::PackageConditionEnvironment* conditions = nullptr,
-                             const TargetInfo* selection_target                           = nullptr,
-                             RecipeSelector*   recipe                                     = nullptr)
-    -> ProjectResult<ResolvedProjectSession> {
-    auto project = rstd_try(resolve_project(
-        selection,
-        purpose,
-        sources,
-        lock,
-        locked,
-        lito::source::GitResolutionMode::ReuseLocked,
-        selection_target != nullptr ? selection_target
-                                    : rstd::addressof(context.platform.effective_target),
-        tool_resolver,
-        environment,
-        cmake_build_overrides,
-        jobs,
-        observer_value(observer),
-        rstd::move(catalog),
-        lito::lock::InvalidLockPolicy::Reject,
-        registries,
-        registry,
-        artifact_processor,
-        {},
-        conditions,
-        recipe));
-    return Ok(ResolvedProjectSession {
-        .project         = rstd::move(project),
-        .build_cache     = registries != nullptr ? registries->build_cache().clone()
-                                                 : config::UserBuildCacheConfig {},
-        .build_arguments = rstd::move(context.build_arguments),
-        .platform        = rstd::move(context.platform),
-        .android_cmake   = android_cmake != nullptr ? Some(android_cmake->clone())
-                                                    : Option<AndroidCmakeProjection> {},
-    });
-}
-
 auto prepare_project_profile(ResolvedProjectSession&                 session,
                              const cpp::BuildConfiguration&          configuration,
                              const lito::manifest::BuildProfileName& profile,
@@ -845,24 +738,16 @@ auto prepare_project_profile(ResolvedProjectSession&                 session,
     return Ok(empty {});
 }
 
-auto resolve_project_metadata(ResolvedProjectSession                           session,
-                              const cpp::BuildConfiguration&                   configuration,
-                              const lito::manifest::BuildProfileName&          profile,
-                              ref<rstd::path::Path>                            requested_output,
-                              const lito::source::PackageSourceConfig&         sources,
-                              const lito::tools::cargo::Configuration&         cargo,
-                              const lito::dependency::PkgConfigProviderConfig& pkg_config,
-                              const lito::dependency::CMakeProviderConfig&     cmake,
-                              const ClangToolchain&                            toolchain,
-                              lito::tools::ToolResolver&                       tool_resolver,
-                              const ResolvedProcessEnvironment&                environment,
-                              usize                                            jobs,
-                              const Option<BuildEventSink>&                    observer = None(),
-                              const Option<BuildSetupReportSink>& setup_reporter        = None(),
-                              const Option<PathBuf>& cmake_find_install_prefix          = None(),
-                              const BuildOutputLock* inherited_output_lock              = nullptr)
+auto resolve_project_metadata(ResolvedProjectSession         session,
+                              const cpp::BuildConfiguration& configuration,
+                              const ClangToolchain&          toolchain,
+                              const ProjectBuildInputs&      inputs,
+                              ref<rstd::path::Path>          requested_output,
+                              const Option<PathBuf>&         cmake_find_install_prefix,
+                              const BuildOutputLock*         inherited_output_lock)
     -> ProjectResult<ResolvedProjectMetadata> {
-    rstd_try(prepare_project_profile(session, configuration, profile));
+    const auto& environment = inputs.resolver.environment();
+    rstd_try(prepare_project_profile(session, configuration, inputs.profile));
     auto external_sources       = rstd::move(session.project.external_sources);
     auto cmake_build_overrides  = rstd::move(session.project.cmake_build_overrides);
     auto project                = rstd::move(session.project.selection);
@@ -997,7 +882,7 @@ auto resolve_project_metadata(ResolvedProjectSession                           s
     }
     const auto languages = cpp::selected_source_languages(project.graph, project.effective_targets);
     rstd_try(validate_linker_profile(toolchain, resolved_profile, session.platform, languages));
-    rstd_try(emit_build_setup_report(setup_reporter,
+    rstd_try(emit_build_setup_report(inputs.setup_reporter,
                                      configuration.toolchain,
                                      toolchain,
                                      configuration.global_options,
@@ -1012,29 +897,29 @@ auto resolve_project_metadata(ResolvedProjectSession                           s
                                             project.selected_package_names,
                                             rstd::move(external_sources),
                                             cmake_build_overrides,
-                                            tool_resolver,
+                                            inputs.resolver,
                                             environment,
-                                            jobs,
-                                            observer_value(observer));
+                                            inputs.jobs,
+                                            observer_value(inputs.observer));
     if (prepared_external_sources.is_err()) {
         return Err(rstd::into<ProjectError>(rstd::move(prepared_external_sources).unwrap_err()));
     }
     auto external_usage = rstd_try(resolve_external_usage_catalog(project.graph,
                                                                   project.selected_package_names,
                                                                   *prepared_external_sources,
-                                                                  cargo,
-                                                                  pkg_config,
-                                                                  cmake,
+                                                                  inputs.cargo,
+                                                                  inputs.pkg_config,
+                                                                  inputs.cmake,
                                                                   resolved_configuration,
                                                                   resolved_profile,
                                                                   toolchain.linker_identity(),
                                                                   *layout,
                                                                   session.platform,
-                                                                  tool_resolver,
+                                                                  inputs.resolver,
                                                                   environment,
-                                                                  jobs,
-                                                                  observer,
-                                                                  sources,
+                                                                  inputs.jobs,
+                                                                  inputs.observer,
+                                                                  inputs.sources,
                                                                   session.android_cmake,
                                                                   cmake_find_install_prefix));
     auto assets         = rstd::move(external_usage.assets);
@@ -1064,42 +949,25 @@ auto resolve_project_metadata(ResolvedProjectSession                           s
     });
 }
 
-auto prepare_resolved_build_project(ResolvedProjectSession                   session,
-                                    const cpp::BuildConfiguration&           configuration,
-                                    const lito::manifest::BuildProfileName&  profile,
-                                    ref<rstd::path::Path>                    requested_output,
-                                    const lito::source::PackageSourceConfig& sources,
-                                    const lito::tools::cargo::Configuration& cargo,
-                                    const lito::dependency::PkgConfigProviderConfig& pkg_config,
-                                    const lito::dependency::CMakeProviderConfig&     cmake,
-                                    ClangToolchain                                   toolchain,
-                                    Option<Box<ResolvedPluginBuildProject>>          plugin_host,
-                                    lito::tools::ToolResolver&                       tool_resolver,
-                                    const ResolvedProcessEnvironment&                environment,
-                                    usize                                            jobs,
-                                    const Option<BuildEventSink>&                    observer,
-                                    const Option<BuildSetupReportSink>&              setup_reporter,
-                                    const Option<PathBuf>& cmake_find_install_prefix,
-                                    const BuildOutputLock* inherited_output_lock)
+auto prepare_resolved_build_project(ResolvedBuildProject      project,
+                                    const ProjectBuildInputs& inputs,
+                                    ref<rstd::path::Path>     requested_output,
+                                    const Option<PathBuf>&    cmake_find_install_prefix,
+                                    const BuildOutputLock*    inherited_output_lock)
     -> ProjectResult<PreparedBuildProject> {
-    auto host_placements       = rstd::move(session.host_placements);
-    auto documentation_targets = Vec<lito::package::PackageTargetId>::make();
+    auto&       session               = project.session;
+    auto&       plugin_host           = project.plugin_host;
+    auto&       toolchain             = project.toolchain;
+    const auto& configuration         = project.configuration;
+    auto        host_placements       = rstd::move(session.host_placements);
+    auto        documentation_targets = Vec<lito::package::PackageTargetId>::make();
     for (const auto& target : session.project.selection.documentation_targets)
         documentation_targets.push(target.clone());
     auto metadata = resolve_project_metadata(rstd::move(session),
                                              configuration,
-                                             profile,
-                                             requested_output,
-                                             sources,
-                                             cargo,
-                                             pkg_config,
-                                             cmake,
                                              toolchain,
-                                             tool_resolver,
-                                             environment,
-                                             jobs,
-                                             observer,
-                                             setup_reporter,
+                                             inputs,
+                                             requested_output,
                                              cmake_find_install_prefix,
                                              inherited_output_lock);
     if (metadata.is_err()) return Err(rstd::move(metadata).unwrap_err());
@@ -1124,130 +992,38 @@ auto prepare_resolved_build_project(ResolvedProjectSession                   ses
     }
     auto prepared_host = Option<Box<PreparedBuildProject>> {};
     if (plugin_host.is_some()) {
-        auto host        = rstd::move(plugin_host).unwrap();
-        auto host_output = PathBuf::from(resolved.layout.output())
-                               .join(PathBuf::from("plugin-host"_str).as_path());
-        auto prepared    = prepare_resolved_build_project(rstd::move(host->session),
-                                                          host->configuration,
-                                                          profile,
-                                                          host_output.as_path(),
-                                                          sources,
-                                                          cargo,
-                                                          pkg_config,
-                                                          cmake,
-                                                          rstd::move(host->toolchain),
-                                                          None(),
-                                                          tool_resolver,
-                                                          environment,
-                                                          jobs,
-                                                          observer,
-                                                          None(),
-                                                          None(),
-                                                          resolved.layout.output_lock());
+        auto host                  = rstd::move(plugin_host).unwrap();
+        auto host_output           = PathBuf::from(resolved.layout.output())
+                                         .join(PathBuf::from("plugin-host"_str).as_path());
+        auto host_inputs           = inputs;
+        host_inputs.setup_reporter = None();
+        auto prepared              = prepare_resolved_build_project(rstd::move(*host),
+                                                                    host_inputs,
+                                                                    host_output.as_path(),
+                                                                    None(),
+                                                                    resolved.layout.output_lock());
         if (prepared.is_err()) return Err(rstd::move(prepared).unwrap_err());
         for (auto& aggregate : isolated_aggregate_requests)
             add_proc_macro_request(prepared->proc_macro_aggregates, rstd::move(aggregate));
         prepared_host = Some(Box<PreparedBuildProject>::make(rstd::move(prepared).unwrap()));
     }
-    auto conditions = lito::package::PackageConditionEnvironment {
-        .target = lito::package::make_condition_environment(
-            resolved.platform,
-            profile.as_str(),
-            config::standard_library_name(configuration.standard_library),
-            config::standard_library_runtime_name(configuration.standard_library_runtime)),
-    };
-    if (prepared_host.is_some())
-        conditions.host = (*prepared_host)->conditions.target.clone();
-    else if (! host_placements.is_empty())
-        conditions.host = conditions.target.clone();
     return Ok(PreparedBuildProject {
-        .conditions                 = rstd::move(conditions),
+        .conditions                 = rstd::move(project.conditions),
         .toolchain                  = rstd::move(toolchain),
-        .configuration              = configuration.clone(),
+        .configuration              = rstd::move(project.configuration),
         .platform                   = rstd::move(resolved.platform),
         .layout                     = rstd::move(resolved.layout),
         .metadata                   = rstd::move(resolved.metadata),
         .documentation_targets      = rstd::move(documentation_targets),
         .external_assets            = rstd::move(resolved.external_assets),
         .external_source_provenance = rstd::move(resolved.external_source_provenance),
-        .target_runtimes            = Vec<BuiltTargetRuntime>::make(),
-        .target_stripper            = None(),
-        .android_sdk                = None(),
+        .target_runtimes            = rstd::move(project.target_runtimes),
+        .target_stripper            = rstd::move(project.target_stripper),
+        .android_sdk                = rstd::move(project.android_sdk),
         .plugin_host                = rstd::move(prepared_host),
         .proc_macro_aggregates      = rstd::move(local_aggregate_requests),
         .host_placements            = rstd::move(host_placements),
     });
-}
-
-auto resolve_project_metadata(
-    const lito::package::PackageSelection&           selection,
-    const cpp::BuildConfiguration&                   configuration,
-    const lito::manifest::BuildProfileName&          profile,
-    ref<rstd::path::Path>                            requested_output,
-    const lito::source::PackageSourceConfig&         sources,
-    const lito::lock::LockConfig&                    lock,
-    const lito::tools::cargo::Configuration&         cargo,
-    const lito::dependency::PkgConfigProviderConfig& pkg_config,
-    const lito::dependency::CMakeProviderConfig&     cmake,
-    const lito::dependency::CMakeBuildOverrideSet&   cmake_build_overrides,
-    const ClangToolchain&                            toolchain,
-    lito::tools::ToolResolver&                       tool_resolver,
-    const ResolvedProcessEnvironment&                environment,
-    bool                                             locked,
-    lito::package::PackageSelectionPurpose    purpose = lito::package::PackageSelectionPurpose::All,
-    usize                                     jobs    = usize(1),
-    const Option<BuildEventSink>&             observer       = None(),
-    const Option<BuildSetupReportSink>&       setup_reporter = None(),
-    Option<lito::workspace::WorkspaceCatalog> catalog        = None())
-    -> ProjectResult<ResolvedProjectMetadata> {
-    auto context    = rstd_try(resolve_build_context(configuration.global_options, toolchain));
-    auto conditions = lito::package::PackageConditionEnvironment {
-        .target = lito::package::make_condition_environment(
-            context.platform,
-            profile.as_str(),
-            config::standard_library_name(configuration.standard_library),
-            config::standard_library_runtime_name(configuration.standard_library_runtime)),
-    };
-    auto host_request =
-        host_configuration_request(config::build_configuration_request(configuration.clone()));
-    auto host_conditions = HostConditionProvider {
-        .request     = rstd::addressof(host_request),
-        .environment = rstd::addressof(environment),
-        .profile     = profile.as_str(),
-    };
-    conditions.host_state   = rstd::addressof(host_conditions);
-    conditions.resolve_host = HostConditionProvider::resolve;
-    auto session            = rstd_try(resolve_project_session(selection,
-                                                               sources,
-                                                               lock,
-                                                               tool_resolver,
-                                                               environment,
-                                                               cmake_build_overrides,
-                                                               locked,
-                                                               purpose,
-                                                               jobs,
-                                                               rstd::move(context),
-                                                               observer,
-                                                               rstd::move(catalog),
-                                                               nullptr,
-                                                               nullptr,
-                                                               {},
-                                                               None(),
-                                                               rstd::addressof(conditions)));
-    return resolve_project_metadata(rstd::move(session),
-                                    configuration,
-                                    profile,
-                                    requested_output,
-                                    sources,
-                                    cargo,
-                                    pkg_config,
-                                    cmake,
-                                    toolchain,
-                                    tool_resolver,
-                                    environment,
-                                    jobs,
-                                    observer,
-                                    setup_reporter);
 }
 
 struct PreparedProjectEnvironment {
@@ -1345,6 +1121,13 @@ auto project_condition_environment(const PreparedProjectEnvironment&       prepa
     };
 }
 
+auto artifact_processor(const config::BuildConfigurationRequest& configuration)
+    -> Option<ref<str>> {
+    const auto& wasm = configuration.toolchain.wasm;
+    return wasm.is_some() && wasm->processor.is_some() ? Some(wasm->processor->as_str())
+                                                       : Option<ref<str>> {};
+}
+
 auto resolve_inspection_project(const lito::package::PackageSelection&   selection,
                                 const lito::manifest::BuildProfileName&  profile,
                                 const config::BuildConfigurationRequest& configuration,
@@ -1365,27 +1148,19 @@ auto resolve_inspection_project(const lito::package::PackageSelection&   selecti
     };
     auto conditions = project_condition_environment(prepared, profile, host);
     auto project    = rstd_try(resolve_project(
-        selection,
-        purpose,
-        sources,
-        lock,
-        locked,
-        lito::source::GitResolutionMode::ReuseLocked,
-        rstd::addressof(prepared.context.platform.effective_target),
-        resolver,
-        environment,
-        {},
-        usize(1),
-        observer_value(observer),
-        None(),
-        lito::lock::InvalidLockPolicy::Reject,
-        registries,
-        {},
-        configuration.toolchain.wasm.is_some() && configuration.toolchain.wasm->processor.is_some()
-            ? Some(configuration.toolchain.wasm->processor->as_str())
-            : Option<ref<str>> {},
-        {},
-        rstd::addressof(conditions)));
+        ProjectResolutionRequest {
+            .selection = selection,
+            .purpose   = purpose,
+            .sources   = sources,
+            .lock      = lock,
+            .locked    = locked,
+            .platform  = Some(ProjectPlatformSelection { prepared.context.platform.effective_target,
+                                                         conditions,
+                                                         artifact_processor(configuration) }),
+            .observer  = observer_value(observer),
+            .registries = registries,
+        },
+        resolver));
     auto resolved_profile =
         lito::manifest::resolve_build_profile(project.selection.graph.profile, profile);
     if (resolved_profile.is_err())
@@ -1410,95 +1185,65 @@ auto RecipeSelector::apply(lito::package::ResolvedPackageSelection&          res
     return Ok(empty {});
 }
 
-auto resolve_build_project(const lito::package::PackageSelection&         selection,
-                           const lito::manifest::BuildProfileName&        profile,
-                           const config::BuildConfigurationRequest&       configuration,
-                           const lito::source::PackageSourceConfig&       sources,
-                           const lito::lock::LockConfig&                  lock,
-                           const lito::dependency::CMakeBuildOverrideSet& cmake_build_overrides,
-                           lito::tools::ToolResolver&                     tool_resolver,
-                           const ResolvedProcessEnvironment&              environment,
-                           bool                                           locked,
-                           lito::package::PackageSelectionPurpose         purpose,
-                           usize                                          jobs,
-                           const Option<BuildEventSink>&                  observer,
-                           Option<lito::workspace::WorkspaceCatalog>      catalog,
-                           const lito::config::LitoBootstrapConfig*       registries,
-                           lito::registry::RegistryGraphProvider          registry,
+auto resolve_build_project(const ProjectBuildInputs&                 inputs,
+                           lito::package::PackageSelectionPurpose    purpose,
+                           Option<lito::workspace::WorkspaceCatalog> workspace,
+                           lito::registry::RegistryGraphProvider     registry,
                            RecipeSelector* recipe) -> ProjectResult<ResolvedBuildProject> {
-    auto  prepared        = rstd_try(prepare_project_environment(configuration, environment));
-    auto& host_request    = prepared.host_request;
-    auto  host_conditions = HostConditionProvider {
-        .request     = rstd::addressof(host_request),
+    const auto& environment = inputs.resolver.environment();
+    const auto& profile     = inputs.profile;
+    auto        prepared = rstd_try(prepare_project_environment(inputs.configuration, environment));
+    auto        host_conditions = HostConditionProvider {
+        .request     = rstd::addressof(prepared.host_request),
         .environment = rstd::addressof(environment),
         .profile     = profile.as_str(),
     };
     auto conditions = project_condition_environment(prepared, profile, host_conditions);
-    auto processor =
-        configuration.toolchain.wasm.is_some() && configuration.toolchain.wasm->processor.is_some()
-            ? Some(configuration.toolchain.wasm->processor->as_str())
-            : Option<ref<str>> {};
-    auto session = resolve_project_session(
-        selection,
-        sources,
-        lock,
-        tool_resolver,
-        environment,
-        cmake_build_overrides,
-        locked,
-        purpose,
-        jobs,
-        rstd::move(prepared.context),
-        observer,
-        rstd::move(catalog),
-        prepared.cmake_projection.is_some() ? rstd::addressof(*prepared.cmake_projection) : nullptr,
-        registries,
-        registry,
-        processor,
-        rstd::addressof(conditions),
-        nullptr,
-        recipe);
-    if (session.is_err()) return Err(rstd::move(session).unwrap_err());
-    auto plugin_host = Option<Box<ResolvedPluginBuildProject>> {};
-    if (! session->project.selection.host_package_names.is_empty()) {
-        rstd_try(host_conditions.ensure());
+    auto project    = rstd_try(resolve_project(
+        ProjectResolutionRequest {
+            .selection = inputs.selection,
+            .purpose   = purpose,
+            .sources   = inputs.sources,
+            .lock      = inputs.lock,
+            .locked    = inputs.locked,
+            .platform = Some(ProjectPlatformSelection { prepared.context.platform.effective_target,
+                                                        conditions,
+                                                        artifact_processor(inputs.configuration) }),
+            .jobs     = inputs.jobs,
+            .observer = observer_value(inputs.observer),
+            .workspace  = rstd::move(workspace),
+            .registries = inputs.registries,
+            .registry   = registry,
+        },
+        inputs.resolver,
+        inputs.overrides,
+        recipe));
+    auto session    = ResolvedProjectSession {
+        .project         = rstd::move(project),
+        .build_cache     = inputs.registries != nullptr ? inputs.registries->build_cache().clone()
+                                                        : config::UserBuildCacheConfig {},
+        .build_arguments = rstd::move(prepared.context.build_arguments),
+        .platform        = rstd::move(prepared.context.platform),
+        .android_cmake   = rstd::move(prepared.cmake_projection),
+    };
+    auto plugin_host = Option<Box<ResolvedBuildProject>> {};
+    if (! session.project.selection.host_package_names.is_empty()) {
         conditions.host =
             rstd_try(HostConditionProvider::resolve(rstd::addressof(host_conditions)));
-        conditions.resolve_host = nullptr;
-        auto       host_context = rstd::move(host_conditions.resolved->context);
-        const bool changed      = recipe != nullptr && recipe->selected.is_some();
-        auto       host_session =
-            rstd_try(resolve_project_session(changed ? recipe->selected->packages : selection,
-                                             sources,
-                                             lock,
-                                             tool_resolver,
-                                             environment,
-                                             cmake_build_overrides,
-                                             locked,
-                                             changed ? recipe->selected->purpose : purpose,
-                                             jobs,
-                                             rstd::move(host_context),
-                                             observer,
-                                             None(),
-                                             nullptr,
-                                             registries,
-                                             registry,
-                                             processor,
-                                             rstd::addressof(conditions),
-                                             rstd::addressof(session->platform.effective_target)));
-        auto host_selection = lito::package::resolve_plugin_host_selection(
-            rstd::move(host_session.project.selection), host_session.platform.effective_target);
-        if (host_selection.is_err()) {
-            return Err(rstd::into<ProjectError>(rstd::move(host_selection).unwrap_err()));
-        }
-        host_session.project.selection = rstd::move(host_selection).unwrap();
-        rstd_try(prepare_project_profile(*session, prepared.configuration, profile));
+        auto& context      = host_conditions.resolved->context;
+        auto  host_session = ResolvedProjectSession {
+            .project     = rstd_try(session.project.for_host(context.platform.effective_target)),
+            .build_cache = session.build_cache.clone(),
+            .build_arguments = rstd::move(context.build_arguments),
+            .platform        = rstd::move(context.platform),
+        };
+        rstd_try(prepare_project_profile(session, prepared.configuration, profile));
         rstd_try(prepare_project_profile(host_session,
                                          host_conditions.resolved->configuration,
                                          profile,
                                          cpp::ProfileRole::Host));
         auto        difference      = Option<ref<str>> {};
-        const auto& target_platform = session->platform;
+        const auto& target_platform = session.platform;
         const auto& host_platform   = host_session.platform;
         if (target_platform.cross ||
             target_platform.effective_target.triple != host_platform.effective_target.triple ||
@@ -1519,7 +1264,7 @@ auto resolve_build_project(const lito::package::PackageSelection&         select
                  host_conditions.resolved->configuration.standard_library_runtime)
             difference = Some("host and target standard library runtimes differ"_str);
         else {
-            auto profile_difference = cpp::check_build_environment(*session->prepared_profile,
+            auto profile_difference = cpp::check_build_environment(*session.prepared_profile,
                                                                    *host_session.prepared_profile);
             if (profile_difference.is_some()) {
                 switch (*profile_difference) {
@@ -1539,25 +1284,29 @@ auto resolve_build_project(const lito::package::PackageSelection&         select
             }
         }
         auto placements = lito::package::merge_host_build_selection(
-            session->project.selection,
+            session.project.selection,
             host_session.project.selection,
             difference,
-            cpp::compiler_extension_environment_difference(*session->prepared_profile));
+            cpp::compiler_extension_environment_difference(*session.prepared_profile));
         if (placements.is_err())
             return Err(rstd::into<ProjectError>(rstd::move(placements).unwrap_err()));
-        session->host_placements = rstd::move(placements).unwrap();
+        session.host_placements = rstd::move(placements).unwrap();
         if (! host_session.project.selection.selected_targets.is_empty()) {
-            plugin_host = Some(Box<ResolvedPluginBuildProject>::make(ResolvedPluginBuildProject {
+            plugin_host = Some(Box<ResolvedBuildProject>::make(ResolvedBuildProject {
                 .configuration = rstd::move(host_conditions.resolved->configuration),
                 .toolchain     = rstd::move(host_conditions.resolved->toolchain),
                 .session       = rstd::move(host_session),
+                .conditions    = { .target = conditions.host.clone() },
             }));
         }
     }
+    conditions.host_state   = nullptr;
+    conditions.resolve_host = nullptr;
     return Ok(ResolvedBuildProject {
         .configuration   = rstd::move(prepared.configuration),
         .toolchain       = rstd::move(prepared.toolchain),
-        .session         = rstd::move(session).unwrap(),
+        .session         = rstd::move(session),
+        .conditions      = rstd::move(conditions),
         .target_runtimes = rstd::move(prepared.target_runtimes),
         .target_stripper = rstd::move(prepared.target_stripper),
         .android_sdk     = rstd::move(prepared.android_sdk),
@@ -1565,65 +1314,18 @@ auto resolve_build_project(const lito::package::PackageSelection&         select
     });
 }
 
-auto prepare_build_project(const lito::package::PackageSelection&           selection,
-                           const config::BuildConfigurationRequest&         configuration,
-                           const lito::manifest::BuildProfileName&          profile,
-                           ref<rstd::path::Path>                            requested_output,
-                           const lito::source::PackageSourceConfig&         sources,
-                           const lito::lock::LockConfig&                    lock,
-                           const lito::tools::cargo::Configuration&         cargo,
-                           const lito::dependency::PkgConfigProviderConfig& pkg_config,
-                           const lito::dependency::CMakeProviderConfig&     cmake,
-                           const lito::dependency::CMakeBuildOverrideSet&   cmake_build_overrides,
-                           lito::tools::ToolResolver&                       tool_resolver,
-                           const ResolvedProcessEnvironment&                environment,
-                           bool                                             locked,
-                           lito::package::PackageSelectionPurpose           purpose,
-                           usize                                            jobs,
-                           const Option<BuildEventSink>&                    observer,
-                           Option<lito::workspace::WorkspaceCatalog>        catalog,
-                           const Option<BuildSetupReportSink>&              setup_reporter,
-                           const lito::config::LitoBootstrapConfig*         registries,
-                           Option<ResolvedBuildProject>                     resolved,
-                           const BuildOutputLock*                           inherited_output_lock)
+auto prepare_build_project(const ProjectBuildInputs&                 inputs,
+                           lito::package::PackageSelectionPurpose    purpose,
+                           ref<rstd::path::Path>                     requested_output,
+                           Option<lito::workspace::WorkspaceCatalog> workspace,
+                           Option<ResolvedBuildProject>              resolved,
+                           const BuildOutputLock*                    inherited_output_lock)
     -> ProjectResult<PreparedBuildProject> {
-    auto project  = resolved.is_some() ? rstd::move(resolved).unwrap()
-                                       : rstd_try(resolve_build_project(selection,
-                                                                        profile,
-                                                                        configuration,
-                                                                        sources,
-                                                                        lock,
-                                                                        cmake_build_overrides,
-                                                                        tool_resolver,
-                                                                        environment,
-                                                                        locked,
-                                                                        purpose,
-                                                                        jobs,
-                                                                        observer,
-                                                                        rstd::move(catalog),
-                                                                        registries));
-    auto prepared = prepare_resolved_build_project(rstd::move(project.session),
-                                                   project.configuration,
-                                                   profile,
-                                                   requested_output,
-                                                   sources,
-                                                   cargo,
-                                                   pkg_config,
-                                                   cmake,
-                                                   rstd::move(project.toolchain),
-                                                   rstd::move(project.plugin_host),
-                                                   tool_resolver,
-                                                   environment,
-                                                   jobs,
-                                                   observer,
-                                                   setup_reporter,
-                                                   None(),
-                                                   inherited_output_lock);
-    if (prepared.is_err()) return Err(rstd::move(prepared).unwrap_err());
-    prepared->target_runtimes = rstd::move(project.target_runtimes);
-    prepared->target_stripper = rstd::move(project.target_stripper);
-    prepared->android_sdk     = rstd::move(project.android_sdk);
-    return prepared;
+    auto project = resolved.is_some()
+                       ? rstd::move(resolved).unwrap()
+                       : rstd_try(resolve_build_project(inputs, purpose, rstd::move(workspace)));
+    return prepare_resolved_build_project(
+        rstd::move(project), inputs, requested_output, None(), inherited_output_lock);
 }
 
 auto update_project_dependencies(ref<rstd::path::Path>                    root,
@@ -1646,29 +1348,22 @@ auto update_project_dependencies(ref<rstd::path::Path>                    root,
     auto jobs          = usize(1);
     auto available     = rstd::thread::available_parallelism();
     if (available.is_ok()) jobs = available->get();
-    auto resolved =
-        rstd_try(resolve_project(selection,
-                                 lito::package::PackageSelectionPurpose::Sources,
-                                 sources,
-                                 lock,
-                                 false,
-                                 lito::source::GitResolutionMode::Refresh,
-                                 nullptr,
-                                 tool_resolver,
-                                 environment,
-                                 lito::dependency::CMakeBuildOverrideSet {},
-                                 jobs,
-                                 observer_value(observer),
-                                 None(),
-                                 lito::lock::InvalidLockPolicy::Replace,
-                                 registries,
-                                 {},
-                                 None(),
-                                 ProjectRegistryResolutionPolicy {
-                                     .index = lito::registry::RegistryIndexUpdatePolicy::Refresh,
-                                     .lock  = lito::lock::RegistryLockPolicy::Ignore,
-                                     .refresh_on_incompatibility = false,
-                                 }));
+    auto resolved = rstd_try(resolve_project(
+        ProjectResolutionRequest {
+            .selection       = selection,
+            .purpose         = lito::package::PackageSelectionPurpose::Sources,
+            .sources         = sources,
+            .lock            = lock,
+            .jobs            = jobs,
+            .observer        = observer_value(observer),
+            .registries      = registries,
+            .git             = lito::source::GitResolutionMode::Refresh,
+            .invalid_lock    = lito::lock::InvalidLockPolicy::Replace,
+            .registry_policy = { .index = lito::registry::RegistryIndexUpdatePolicy::Refresh,
+                                 .lock  = lito::lock::RegistryLockPolicy::Ignore,
+                                 .refresh_on_incompatibility = false },
+        },
+        tool_resolver));
     return Ok(resolved.lock);
 }
 

@@ -300,30 +300,15 @@ auto install_resolved_project(InstallJob                        request,
             }))
             effective.push(target.clone());
     }
-    auto profile_name              = request.build.profile->clone();
     auto cmake_find_install_prefix = request.destination.is_Prefix()
                                          ? Some(request.destination.as_Prefix().prefix.path.clone())
                                          : Option<PathBuf> {};
-    auto prepared                  = rstd_try(install_project_failure(
-        prepare_resolved_build_project(rstd::move(resolved.session),
-                                       resolved.configuration,
-                                       profile_name,
+    auto inputs   = project_build_inputs(request.build, *request.build.profile, resolver, jobs);
+    auto prepared = rstd_try(install_project_failure(
+        prepare_resolved_build_project(rstd::move(resolved),
+                                       inputs,
                                        request.build.build_directory.as_path(),
-                                       request.build.sources,
-                                       request.build.cargo,
-                                       request.build.pkg_config,
-                                       request.build.cmake,
-                                       rstd::move(resolved.toolchain),
-                                       rstd::move(resolved.plugin_host),
-                                       resolver,
-                                       environment,
-                                       jobs,
-                                       request.build.observer,
-                                       request.build.setup_reporter,
                                        cmake_find_install_prefix)));
-    prepared.target_runtimes       = rstd::move(resolved.target_runtimes);
-    prepared.target_stripper       = rstd::move(resolved.target_stripper);
-    prepared.android_sdk           = rstd::move(resolved.android_sdk);
     rstd_try(resolve_install_artifact_link_variants(requirements, prepared.external_assets));
     for (const auto& variant : requirements.artifact_link_variants) {
         request.build.artifact_link_variants.push(variant.clone());
@@ -415,20 +400,9 @@ auto install(InstallRequest request) -> InstallResult<InstallSummary> {
                         ? request.source.registry_graph->provider()
                         : lito::registry::RegistryGraphProvider {};
     auto resolved = rstd_try(install_project_failure(resolve_build_project(
-        request.build.selection,
-        *request.build.profile,
-        request.build.configuration,
-        request.build.sources,
-        request.build.lock,
-        request.build.cmake_build_overrides,
-        resolver,
-        *environment,
-        request.build.locked,
+        project_build_inputs(request.build, *request.build.profile, resolver, jobs),
         lito::package::PackageSelectionPurpose::Install,
-        jobs,
-        request.build.observer,
         Some(rstd::move(request.source.project.catalog)),
-        request.build.registries.is_some() ? rstd::addressof(*request.build.registries) : nullptr,
         registry)));
     return install_resolved_project(rstd::move(job), rstd::move(resolved), *environment);
 }

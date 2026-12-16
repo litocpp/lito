@@ -414,7 +414,8 @@ void render_sdk_list(const lito::SdkListSummary& summary, ref<str> sdk_name) {
     rstd::io::print("{}", output.as_str());
 }
 
-auto configure_build_output(lito::BuildRequest& request, EventContext& context) -> void {
+template<typename Request>
+auto configure_build_output(Request& request, EventContext& context) -> void {
     request.observer       = Some(lito::BuildEventSink {
         .context = rstd::addressof(context),
         .notify  = observe,
@@ -469,20 +470,16 @@ auto project_output_path(ref<rstd::path::Path> root, rstd::path::PathBuf path)
                                         : rstd::path::PathBuf::from(root).join(path.as_path());
 }
 
-auto build_configuration(lito::config::ToolchainSpec            toolchain,
-                         lito::config::StandardLibrarySelection standard_library,
-                         lito::config::StandardLibraryRuntime   standard_library_runtime,
-                         lito::config::ProjectBuildOptions      options,
-                         lito::config::BuildTargetRequest       target)
+auto build_configuration(lito::config::ProjectConfig& project)
     -> lito::config::BuildConfigurationRequest {
     return lito::config::BuildConfigurationRequest {
-        .toolchain                = rstd::move(toolchain),
-        .standard_library         = standard_library,
-        .standard_library_runtime = standard_library_runtime,
+        .toolchain                = rstd::move(project.toolchain),
+        .standard_library         = project.standard_library,
+        .standard_library_runtime = project.standard_library_runtime,
         .bmi_mode                 = lito::cpp::BmiMode::Reduced,
         .language_standard        = "c++20"_Str,
-        .global_options           = rstd::move(options),
-        .target                   = rstd::move(target),
+        .global_options           = rstd::move(project.build_options),
+        .target                   = rstd::move(project.build_target),
     };
 }
 
@@ -557,46 +554,6 @@ void apply_source_options(lito::source::PackageSourceConfig& sources,
         }
         sources.source_bundles.push(rstd::move(bundle));
     }
-}
-
-template<typename Options>
-auto project_build_request(lito::config::ProjectConfig&&             project,
-                           Option<lito::config::LitoBootstrapConfig> registries,
-                           Options& options) -> lito::BuildRequest {
-    apply_source_options(project.sources,
-                         project.cargo.offline,
-                         project.root.as_path(),
-                         options.offline,
-                         options.frozen,
-                         rstd::move(options.source_bundles));
-    auto request                          = lito::BuildRequest {};
-    request.selection.root                = rstd::move(project.root);
-    request.environment                   = rstd::move(project.environment);
-    request.tools                         = rstd::move(project.tools);
-    request.registries                    = rstd::move(registries);
-    request.configuration                 = build_configuration(rstd::move(project.toolchain),
-                                                                project.standard_library,
-                                                                project.standard_library_runtime,
-                                                                rstd::move(project.build_options),
-                                                                rstd::move(project.build_target));
-    request.lock                          = rstd::move(project.lock);
-    request.sources                       = rstd::move(project.sources);
-    request.cargo                         = project.cargo;
-    request.pkg_config                    = rstd::move(project.pkg_config);
-    request.cmake                         = rstd::move(project.cmake);
-    request.cmake_build_overrides         = rstd::move(project.cmake_build_overrides);
-    request.selection.packages            = rstd::move(options.packages);
-    request.selection.features            = rstd::move(options.features);
-    request.selection.features.configured = rstd::move(project.package_features);
-    request.targets                       = rstd::move(options.targets);
-    request.locked                        = options.locked || options.frozen;
-    request.profile                       = rstd::move(options.profile);
-    request.execution.scan.jobs           = options.jobs;
-    request.execution.compile.jobs        = options.jobs;
-    if (options.build_directory.is_some()) {
-        request.build_directory = rstd::move(*options.build_directory);
-    }
-    return request;
 }
 
 struct InspectorInputError {
@@ -683,802 +640,813 @@ void report_error(const E& error) {
     }
 }
 
-extern "C++" int main() {
-    auto parsed = lito::cli::parse();
-    if (parsed.is_Exit()) {
-        auto result = rstd::move(parsed).as_Exit();
-        if (result.standard_error)
-            rstd::io::eprint("{}", result.output.as_str());
-        else
-            rstd::io::print("{}", result.output.as_str());
-        return static_cast<int>(result.exit_code.to_primitive());
-    }
-    auto invocation = rstd::move(parsed).as_Parsed();
-    if (invocation.command.is_Registry()) {
-        auto command      = rstd::move(invocation.command).as_Registry().command;
-        auto protocol     = Option<String> {};
-        auto archive      = Option<rstd::path::PathBuf> {};
-        auto request_json = Option<String> {};
-        auto output       = Option<rstd::path::PathBuf> {};
-        auto materialize  = command.is_Materialize();
-        if (command.is_Inspect()) {
-            auto options = rstd::move(command).as_Inspect().options;
-            if (options.capabilities) {
-                rstd::io::println("{}", lito::registry::registry_inspector_capabilities_json());
-                return 0;
-            }
-            protocol     = rstd::move(options.protocol);
-            archive      = rstd::move(options.archive);
-            request_json = rstd::move(options.request_json);
-        } else {
-            auto options = rstd::move(command).as_Materialize().options;
-            protocol     = Some(rstd::move(options.protocol));
-            archive      = Some(rstd::move(options.archive));
-            request_json = Some(rstd::move(options.request_json));
-            output       = Some(rstd::move(options.output));
-        }
-        if (protocol->as_str() != lito::registry::REGISTRY_INSPECTION_PROTOCOL) {
-            rstd::io::eprintln("lito: unsupported Registry inspector protocol '{}': expected '{}'",
-                               protocol->as_str(),
-                               lito::registry::REGISTRY_INSPECTION_PROTOCOL);
-            return 1;
-        }
-        auto request_text =
-            read_inspector_request(request_json->as_str(), invocation.working_directory.as_path());
-        if (request_text.is_err()) {
-            rstd::io::eprintln("lito: {}", rstd::move(request_text).unwrap_err().message);
-            return 1;
-        }
-        auto request =
-            lito::registry::parse_registry_inspection_request(request_text->as_str().as_bytes());
-        if (request.is_err()) {
-            rstd::io::eprintln("lito: {}", rstd::move(request).unwrap_err().message);
-            return 1;
-        }
-        auto archive_path = rstd::move(*archive);
-        if (archive_path.as_path().is_relative()) {
-            archive_path = invocation.working_directory.join(archive_path.as_path());
-        }
-        auto verified = lito::registry::verify_registry_blob_file(
-            rstd::move(archive_path), request->package, request->archive.checksum);
-        if (verified.is_err()) {
-            rstd::io::eprintln("lito: {}", rstd::move(verified).unwrap_err().message);
-            return 1;
-        }
-        auto inspected = lito::registry::PackageArchiveInspector::inspect_candidate(
-            *verified, request->package, request->version, request->limits);
-        if (inspected.is_err()) {
-            auto error = rstd::move(inspected).unwrap_err();
-            if (materialize)
-                rstd::io::eprintln("lito: {}", error.message);
-            else
-                rstd::io::println("{}",
-                                  lito::registry::serialize_registry_inspection_failure(error));
-            return 1;
-        }
-        if (materialize) {
-            auto destination = rstd::move(*output);
-            if (destination.as_path().is_relative()) {
-                destination = invocation.working_directory.join(destination.as_path());
-            }
-            auto materialized =
-                lito::source::materialize_source_tree(inspected->tree, destination.as_path());
-            if (materialized.is_err()) {
-                rstd::io::eprintln("lito: cannot materialize Registry package: {}",
-                                   rstd::move(materialized).unwrap_err());
-                return 1;
-            }
-            rstd::io::println(
-                "{}", R"({"schema":"lito.registry.materialized-source.v1","status":"ok"})"_str);
+auto run_registry(lito::cli::RegistryCommand command, const rstd::path::PathBuf& working_directory)
+    -> int {
+    auto protocol     = Option<String> {};
+    auto archive      = Option<rstd::path::PathBuf> {};
+    auto request_json = Option<String> {};
+    auto output       = Option<rstd::path::PathBuf> {};
+    auto materialize  = command.is_Materialize();
+    if (command.is_Inspect()) {
+        auto options = rstd::move(command).as_Inspect().options;
+        if (options.capabilities) {
+            rstd::io::println("{}", lito::registry::registry_inspector_capabilities_json());
             return 0;
         }
-        rstd::io::println("{}", lito::registry::serialize_verified_publish_candidate(*inspected));
+        protocol     = rstd::move(options.protocol);
+        archive      = rstd::move(options.archive);
+        request_json = rstd::move(options.request_json);
+    } else {
+        auto options = rstd::move(command).as_Materialize().options;
+        protocol     = Some(rstd::move(options.protocol));
+        archive      = Some(rstd::move(options.archive));
+        request_json = Some(rstd::move(options.request_json));
+        output       = Some(rstd::move(options.output));
+    }
+    if (protocol->as_str() != lito::registry::REGISTRY_INSPECTION_PROTOCOL) {
+        rstd::io::eprintln("lito: unsupported Registry inspector protocol '{}': expected '{}'",
+                           protocol->as_str(),
+                           lito::registry::REGISTRY_INSPECTION_PROTOCOL);
+        return 1;
+    }
+    auto request_text = read_inspector_request(request_json->as_str(), working_directory.as_path());
+    if (request_text.is_err()) {
+        rstd::io::eprintln("lito: {}", rstd::move(request_text).unwrap_err().message);
+        return 1;
+    }
+    auto request =
+        lito::registry::parse_registry_inspection_request(request_text->as_str().as_bytes());
+    if (request.is_err()) {
+        rstd::io::eprintln("lito: {}", rstd::move(request).unwrap_err().message);
+        return 1;
+    }
+    auto archive_path = rstd::move(*archive);
+    if (archive_path.as_path().is_relative()) {
+        archive_path = working_directory.join(archive_path.as_path());
+    }
+    auto verified = lito::registry::verify_registry_blob_file(
+        rstd::move(archive_path), request->package, request->archive.checksum);
+    if (verified.is_err()) {
+        rstd::io::eprintln("lito: {}", rstd::move(verified).unwrap_err().message);
+        return 1;
+    }
+    auto inspected = lito::registry::PackageArchiveInspector::inspect_candidate(
+        *verified, request->package, request->version, request->limits);
+    if (inspected.is_err()) {
+        auto error = rstd::move(inspected).unwrap_err();
+        if (materialize)
+            rstd::io::eprintln("lito: {}", error.message);
+        else
+            rstd::io::println("{}", lito::registry::serialize_registry_inspection_failure(error));
+        return 1;
+    }
+    if (materialize) {
+        auto destination = rstd::move(*output);
+        if (destination.as_path().is_relative()) {
+            destination = working_directory.join(destination.as_path());
+        }
+        auto materialized =
+            lito::source::materialize_source_tree(inspected->tree, destination.as_path());
+        if (materialized.is_err()) {
+            rstd::io::eprintln("lito: cannot materialize Registry package: {}",
+                               rstd::move(materialized).unwrap_err());
+            return 1;
+        }
+        rstd::io::println("{}",
+                          R"({"schema":"lito.registry.materialized-source.v1","status":"ok"})"_str);
         return 0;
     }
-    if (invocation.command.is_Config()) {
-        auto command = rstd::move(invocation.command).as_Config().command;
-        if (command.is_Path()) {
-            auto path = lito::config::project_config_path(invocation.working_directory.as_path());
-            if (path.is_err()) {
-                auto error = rstd::move(path).unwrap_err();
-                report_error(error);
-                return 1;
-            }
-            rstd::io::println("{}", path->as_path());
-            return 0;
+    rstd::io::println("{}", lito::registry::serialize_verified_publish_candidate(*inspected));
+    return 0;
+}
+
+auto run_config(lito::cli::ConfigCommand command, const rstd::path::PathBuf& working_directory)
+    -> int {
+    if (command.is_Path()) {
+        auto path = lito::config::project_config_path(working_directory.as_path());
+        if (path.is_err()) {
+            auto error = rstd::move(path).unwrap_err();
+            report_error(error);
+            return 1;
         }
-        if (command.is_Get()) {
-            auto options = rstd::move(command).as_Get().options;
-            auto query = lito::config::get_persisted_config(invocation.working_directory.as_path(),
-                                                            rstd::move(options.key));
-            if (query.is_err()) {
-                auto error = rstd::move(query).unwrap_err();
-                report_error(error);
-                return 1;
-            }
-            rstd::io::print("{}", query->output.as_str());
-            return 0;
+        rstd::io::println("{}", path->as_path());
+        return 0;
+    }
+    if (command.is_Get()) {
+        auto options = rstd::move(command).as_Get().options;
+        auto query   = lito::config::get_persisted_config(working_directory.as_path(),
+                                                          rstd::move(options.key));
+        if (query.is_err()) {
+            auto error = rstd::move(query).unwrap_err();
+            report_error(error);
+            return 1;
         }
-        if (command.is_Set()) {
-            auto options = rstd::move(command).as_Set().options;
-            auto mutation =
-                lito::config::set_persisted_config(invocation.working_directory.as_path(),
-                                                   options.key.as_str(),
-                                                   options.value.as_str());
-            if (mutation.is_err()) {
-                auto error = rstd::move(mutation).unwrap_err();
-                report_error(error);
-                return 1;
-            }
-            rstd::io::println("set {} in {}", mutation->key, mutation->path.as_path());
-            return 0;
-        }
-        auto options  = rstd::move(command).as_Unset().options;
-        auto mutation = lito::config::unset_persisted_config(invocation.working_directory.as_path(),
-                                                             options.key.as_str());
+        rstd::io::print("{}", query->output.as_str());
+        return 0;
+    }
+    if (command.is_Set()) {
+        auto options  = rstd::move(command).as_Set().options;
+        auto mutation = lito::config::set_persisted_config(
+            working_directory.as_path(), options.key.as_str(), options.value.as_str());
         if (mutation.is_err()) {
             auto error = rstd::move(mutation).unwrap_err();
             report_error(error);
             return 1;
         }
-        rstd::io::println("unset {} in {}", mutation->key, mutation->path.as_path());
+        rstd::io::println("set {} in {}", mutation->key, mutation->path.as_path());
         return 0;
     }
-    if (invocation.command.is_Init()) {
-        auto options     = rstd::move(invocation.command).as_Init().options;
-        auto destination = invocation.working_directory.clone();
-        if (options.path.is_some()) {
-            destination = invocation.working_directory.join(options.path->as_path());
-        }
-        auto initialized =
-            lito::manifest::initialize_project(destination.as_path(), rstd::move(options.name));
-        if (initialized.is_err()) {
-            rstd::io::eprintln("lito: {}", rstd::move(initialized).unwrap_err());
-            return 1;
-        }
-        rstd::io::println(
-            "created package {} at {}", initialized->package, initialized->root.as_path());
-        return 0;
+    auto options = rstd::move(command).as_Unset().options;
+    auto mutation =
+        lito::config::unset_persisted_config(working_directory.as_path(), options.key.as_str());
+    if (mutation.is_err()) {
+        auto error = rstd::move(mutation).unwrap_err();
+        report_error(error);
+        return 1;
     }
-    if (invocation.command.is_Clean()) {
-        auto options     = rstd::move(invocation.command).as_Clean().options;
-        auto build_cache = lito::config::load_user_build_cache_config();
-        if (build_cache.is_err()) {
-            report_error(rstd::move(build_cache).unwrap_err());
+    rstd::io::println("unset {} in {}", mutation->key, mutation->path.as_path());
+    return 0;
+}
+
+auto run_init(lito::cli::InitOptions options, const rstd::path::PathBuf& working_directory) -> int {
+    auto destination = working_directory.clone();
+    if (options.path.is_some()) {
+        destination = working_directory.join(options.path->as_path());
+    }
+    auto initialized =
+        lito::manifest::initialize_project(destination.as_path(), rstd::move(options.name));
+    if (initialized.is_err()) {
+        rstd::io::eprintln("lito: {}", rstd::move(initialized).unwrap_err());
+        return 1;
+    }
+    rstd::io::println(
+        "created package {} at {}", initialized->package, initialized->root.as_path());
+    return 0;
+}
+
+auto run_clean(lito::cli::CleanOptions options, const rstd::path::PathBuf& working_directory)
+    -> int {
+    auto build_cache = lito::config::load_user_build_cache_config();
+    if (build_cache.is_err()) {
+        report_error(rstd::move(build_cache).unwrap_err());
+        return 1;
+    }
+    auto target = lito::CleanTarget::All();
+    if (options.profile.is_some()) {
+        target = lito::CleanTarget::Profile(rstd::move(options.profile).unwrap());
+    } else if (options.build_directory.is_some()) {
+        target = lito::CleanTarget::Directory(rstd::move(options.build_directory).unwrap());
+    }
+    auto result = lito::clean(lito::CleanRequest {
+        .root                   = working_directory.clone(),
+        .target                 = rstd::move(target),
+        .global_cache_directory = build_cache->resolve_directory().ok(),
+    });
+    if (result.is_err()) {
+        report_error(rstd::move(result).unwrap_err());
+        return 1;
+    }
+    auto summary = rstd::move(result).unwrap();
+    if (summary.removed) {
+        rstd::io::println("removed {}", summary.path.as_path());
+    } else {
+        rstd::io::println("nothing to clean at {}", summary.path.as_path());
+    }
+    return 0;
+}
+
+auto run_cache_prune(lito::cli::CachePruneOptions options) -> int {
+    auto global = lito::config::load_registry_bootstrap_config();
+    if (global.is_err()) {
+        report_error(rstd::move(global).unwrap_err());
+        return 1;
+    }
+    const auto& config  = global->build_cache();
+    auto&       request = options.request;
+    if (! options.all && request.package.is_none() && request.package_version.is_none() &&
+        request.source_origin.is_none() && request.target.is_none() &&
+        request.toolchain.is_none() && request.older_than_seconds.is_none() &&
+        request.max_size_bytes.is_none()) {
+        if (config.max_size_bytes.is_none()) {
+            rstd::io::eprintln("lito: cache prune requires a filter, --max-size, or --all");
             return 1;
         }
-        auto target = lito::CleanTarget::All();
-        if (options.profile.is_some()) {
-            target = lito::CleanTarget::Profile(rstd::move(options.profile).unwrap());
-        } else if (options.build_directory.is_some()) {
-            target = lito::CleanTarget::Directory(rstd::move(options.build_directory).unwrap());
-        }
-        auto result = lito::clean(lito::CleanRequest {
-            .root                   = invocation.working_directory.clone(),
-            .target                 = rstd::move(target),
-            .global_cache_directory = build_cache->resolve_directory().ok(),
-        });
+        request.max_size_bytes = config.max_size_bytes;
+    }
+    auto directory = config.resolve_directory();
+    if (directory.is_err()) {
+        report_error(rstd::move(directory).unwrap_err());
+        return 1;
+    }
+    auto cache   = lito::GlobalCompileCache(rstd::move(directory).unwrap());
+    auto removed = cache.prune(request);
+    if (removed.is_err()) {
+        report_error(rstd::move(removed).unwrap_err());
+        return 1;
+    }
+    rstd::io::println("{} {} build cache entries ({} bytes)",
+                      request.dry_run ? "would remove"_str : "removed"_str,
+                      removed->entries,
+                      removed->bytes);
+    if (removed->busy != u64 {}) {
+        rstd::io::println("skipped {} busy build cache entries", removed->busy);
+    }
+    return 0;
+}
+
+auto run_sdk(lito::cli::SdkCommand      sdk_command,
+             const rstd::path::PathBuf& working_directory,
+             bool                       no_config,
+             Vec<String>                config_overrides) -> int {
+    const auto android  = sdk_command.is_AndroidNdk();
+    auto       command  = android ? rstd::move(sdk_command).as_AndroidNdk().command
+                                  : rstd::move(sdk_command).as_Llvm().command;
+    const auto sdk_name = android ? "Android NDK"_str : "LLVM SDK"_str;
+    if (command.is_List()) {
+        auto result = android ? lito::list_android_ndks() : lito::list_llvm_sdks();
         if (result.is_err()) {
-            report_error(rstd::move(result).unwrap_err());
+            auto error = rstd::move(result).unwrap_err();
+            report_error(error);
+            return 1;
+        }
+        render_sdk_list(*result, sdk_name);
+        return 0;
+    }
+    if (command.is_Activate()) {
+        auto options = rstd::move(command).as_Activate().options;
+        auto request = lito::SdkActivateRequest { .version = rstd::move(options.version) };
+        auto result  = android ? lito::activate_android_ndk(rstd::move(request))
+                               : lito::activate_llvm_sdk(rstd::move(request));
+        if (result.is_err()) {
+            auto error = rstd::move(result).unwrap_err();
+            report_error(error);
             return 1;
         }
         auto summary = rstd::move(result).unwrap();
-        if (summary.removed) {
-            rstd::io::println("removed {}", summary.path.as_path());
+        if (summary.unchanged) {
+            rstd::io::println("{} {} for {} is already active at {}",
+                              sdk_name,
+                              summary.version,
+                              summary.host,
+                              summary.prefix.as_path());
         } else {
-            rstd::io::println("nothing to clean at {}", summary.path.as_path());
+            rstd::io::println("activated {} {} for {} at {}",
+                              sdk_name,
+                              summary.version,
+                              summary.host,
+                              summary.prefix.as_path());
         }
         return 0;
     }
-    if (invocation.command.is_CachePrune()) {
-        auto options = rstd::move(invocation.command).as_CachePrune().options;
-        auto global  = lito::config::load_registry_bootstrap_config();
-        if (global.is_err()) {
-            report_error(rstd::move(global).unwrap_err());
-            return 1;
-        }
-        const auto& config  = global->build_cache();
-        auto&       request = options.request;
-        if (! options.all && request.package.is_none() && request.package_version.is_none() &&
-            request.source_origin.is_none() && request.target.is_none() &&
-            request.toolchain.is_none() && request.older_than_seconds.is_none() &&
-            request.max_size_bytes.is_none()) {
-            if (config.max_size_bytes.is_none()) {
-                rstd::io::eprintln("lito: cache prune requires a filter, --max-size, or --all");
-                return 1;
-            }
-            request.max_size_bytes = config.max_size_bytes;
-        }
-        auto directory = config.resolve_directory();
-        if (directory.is_err()) {
-            report_error(rstd::move(directory).unwrap_err());
-            return 1;
-        }
-        auto cache   = lito::GlobalCompileCache(rstd::move(directory).unwrap());
-        auto removed = cache.prune(request);
-        if (removed.is_err()) {
-            report_error(rstd::move(removed).unwrap_err());
-            return 1;
-        }
-        rstd::io::println("{} {} build cache entries ({} bytes)",
-                          request.dry_run ? "would remove"_str : "removed"_str,
-                          removed->entries,
-                          removed->bytes);
-        if (removed->busy != u64 {}) {
-            rstd::io::println("skipped {} busy build cache entries", removed->busy);
-        }
-        return 0;
-    }
-    if (invocation.command.is_Sdk()) {
-        auto       sdk_command = rstd::move(invocation.command).as_Sdk().command;
-        const auto android     = sdk_command.is_AndroidNdk();
-        auto       command     = android ? rstd::move(sdk_command).as_AndroidNdk().command
-                                         : rstd::move(sdk_command).as_Llvm().command;
-        const auto sdk_name    = android ? "Android NDK"_str : "LLVM SDK"_str;
-        if (command.is_List()) {
-            auto result = android ? lito::list_android_ndks() : lito::list_llvm_sdks();
-            if (result.is_err()) {
-                auto error = rstd::move(result).unwrap_err();
-                report_error(error);
-                return 1;
-            }
-            render_sdk_list(*result, sdk_name);
-            return 0;
-        }
-        if (command.is_Activate()) {
-            auto options = rstd::move(command).as_Activate().options;
-            auto request = lito::SdkActivateRequest { .version = rstd::move(options.version) };
-            auto result  = android ? lito::activate_android_ndk(rstd::move(request))
-                                   : lito::activate_llvm_sdk(rstd::move(request));
-            if (result.is_err()) {
-                auto error = rstd::move(result).unwrap_err();
-                report_error(error);
-                return 1;
-            }
-            auto summary = rstd::move(result).unwrap();
-            if (summary.unchanged) {
-                rstd::io::println("{} {} for {} is already active at {}",
-                                  sdk_name,
-                                  summary.version,
-                                  summary.host,
-                                  summary.prefix.as_path());
-            } else {
-                rstd::io::println("activated {} {} for {} at {}",
-                                  sdk_name,
-                                  summary.version,
-                                  summary.host,
-                                  summary.prefix.as_path());
-            }
-            return 0;
-        }
-        if (command.is_Deactivate()) {
-            auto result = android ? lito::deactivate_android_ndk() : lito::deactivate_llvm_sdk();
-            if (result.is_err()) {
-                auto error = rstd::move(result).unwrap_err();
-                report_error(error);
-                return 1;
-            }
-            auto summary = rstd::move(result).unwrap();
-            if (summary.unchanged) {
-                rstd::io::println("no {} is active", sdk_name);
-            } else if (summary.invalid_state) {
-                rstd::io::println("cleared invalid {} activation state", sdk_name);
-            } else {
-                rstd::io::println(
-                    "deactivated {} {} for {}", sdk_name, *summary.version, *summary.host);
-            }
-            return 0;
-        }
-        if (command.is_Uninstall()) {
-            auto options = rstd::move(command).as_Uninstall().options;
-            auto request = lito::SdkUninstallRequest { .version = rstd::move(options.version) };
-            auto result  = android ? lito::uninstall_android_ndk(rstd::move(request))
-                                   : lito::uninstall_llvm_sdk(rstd::move(request));
-            if (result.is_err()) {
-                auto error = rstd::move(result).unwrap_err();
-                report_error(error);
-                return 1;
-            }
-            auto summary = rstd::move(result).unwrap();
-            auto status  = summary.was_active ? "uninstalled active"_str : "uninstalled"_str;
-            if (summary.recovered) {
-                rstd::io::println("completed interrupted {} {} removal from {}",
-                                  sdk_name,
-                                  summary.version,
-                                  summary.prefix.as_path());
-            } else if (summary.invalid_entry) {
-                rstd::io::println("{} invalid {} {} from {}",
-                                  status,
-                                  sdk_name,
-                                  summary.version,
-                                  summary.prefix.as_path());
-            } else {
-                rstd::io::println("{} {} {} for {} from {}",
-                                  status,
-                                  sdk_name,
-                                  summary.version,
-                                  *summary.host,
-                                  summary.prefix.as_path());
-            }
-            return 0;
-        }
-        auto options = rstd::move(command).as_Install().options;
-        auto loaded  = lito::config::load_host_tool_command_config(
-            invocation.working_directory.as_path(),
-            lito::config::ProjectConfigRequest {
-                .mode      = invocation.no_config ? lito::config::ConfigLoadMode::LocalDisabled
-                                                  : lito::config::ConfigLoadMode::Enabled,
-                .overrides = rstd::move(invocation.config_overrides),
-            });
-        if (loaded.is_err()) {
-            auto error = rstd::move(loaded).unwrap_err();
-            report_error(error);
-            return 1;
-        }
-        auto config        = rstd::move(loaded).unwrap();
-        auto event_context = EventContext {};
-        auto reporter      = Some(lito::tools::HostToolResolutionSink {
-            .context = rstd::addressof(event_context),
-            .notify  = report_host_tool_resolution,
-        });
-        auto observer      = Some(lito::SdkEventSink { .notify = observe_sdk });
-        auto result        = android ? lito::install_android_ndk(lito::AndroidNdkInstallRequest {
-                                           .version        = rstd::move(options.version),
-                                           .accept_license = options.accept_license,
-                                           .environment    = rstd::move(config.environment),
-                                           .tools          = rstd::move(config.tools),
-                                           .tool_reporter  = rstd::move(reporter),
-                                           .observer       = rstd::move(observer),
-                                       })
-                                     : lito::install_llvm_sdk(lito::SdkInstallRequest {
-                                           .version       = rstd::move(options.version),
-                                           .environment   = rstd::move(config.environment),
-                                           .tools         = rstd::move(config.tools),
-                                           .toolchain     = rstd::move(config.toolchain),
-                                           .tool_reporter = rstd::move(reporter),
-                                           .observer      = rstd::move(observer),
-                                       });
+    if (command.is_Deactivate()) {
+        auto result = android ? lito::deactivate_android_ndk() : lito::deactivate_llvm_sdk();
         if (result.is_err()) {
             auto error = rstd::move(result).unwrap_err();
             report_error(error);
             return 1;
         }
         auto summary = rstd::move(result).unwrap();
-        rstd::io::println("{} {} {} for {} at {}",
-                          summary.reused ? "reused"_str : "installed"_str,
-                          sdk_name,
-                          summary.version,
-                          summary.host,
-                          summary.prefix.as_path());
+        if (summary.unchanged) {
+            rstd::io::println("no {} is active", sdk_name);
+        } else if (summary.invalid_state) {
+            rstd::io::println("cleared invalid {} activation state", sdk_name);
+        } else {
+            rstd::io::println(
+                "deactivated {} {} for {}", sdk_name, *summary.version, *summary.host);
+        }
         return 0;
     }
-    if (invocation.command.is_Add()) {
-        auto options = rstd::move(invocation.command).as_Add().options;
-        auto spec    = lito::registry::RegistryPackageSpec::parse(options.source.as_str());
-        if (spec.is_err()) {
-            rstd::io::eprintln("lito: invalid Registry dependency '{}': {}",
-                               options.source.as_str(),
-                               rstd::move(spec).unwrap_err());
-            return 1;
-        }
-        if (! spec->selector.is_Requirement()) {
-            rstd::io::eprintln(
-                "lito: Registry tags are only accepted by install; add requires a version range");
-            return 1;
-        }
-        if (options.registry.is_some()) {
-            auto bootstrap = lito::config::load_registry_bootstrap_config();
-            if (bootstrap.is_err()) {
-                report_error(rstd::move(bootstrap).unwrap_err());
-                return 1;
-            }
-            if (bootstrap->registry(options.registry->as_str()).is_none()) {
-                rstd::io::eprintln("lito: Registry '{}' is not configured",
-                                   options.registry->as_str());
-                return 1;
-            }
-        }
-        auto edited =
-            lito::manifest::add_registry_dependency(invocation.working_directory.as_path(),
-                                                    spec->package,
-                                                    spec->selector.as_Requirement().requirement,
-                                                    rstd::move(options.registry));
-        if (edited.is_err()) {
-            rstd::io::eprintln("lito: {}", rstd::move(edited).unwrap_err());
-            return 1;
-        }
-        rstd::io::println("added {} to {}", edited->package, edited->path.as_path());
-        return 0;
-    }
-    if (invocation.command.is_Pack()) {
-        auto options   = rstd::move(invocation.command).as_Pack().options;
-        auto bootstrap = lito::config::load_registry_bootstrap_config();
-        if (bootstrap.is_err()) {
-            auto error = rstd::move(bootstrap).unwrap_err();
-            report_error(error);
-            return 1;
-        }
-        auto registries = rstd::move(bootstrap).unwrap();
-        auto selected = options.registry.is_some() ? registries.registry(options.registry->as_str())
-                                                   : registries.default_registry();
-        if (selected.is_none()) {
-            rstd::io::eprintln("lito: {} Registry is not configured",
-                               options.registry.is_some() ? options.registry->as_str()
-                                                          : "default"_str);
-            return 1;
-        }
-        auto aliases = Vec<lito::manifest::StandaloneRegistryAlias>::make();
-        for (const auto& registry : *registries.registries()) {
-            aliases.push(lito::manifest::StandaloneRegistryAlias {
-                .name     = registry.name.clone(),
-                .identity = registry.identity.clone(),
-            });
-        }
-        auto result = lito::pack_package(lito::PackPackageRequest {
-            .root    = invocation.working_directory.clone(),
-            .package = rstd::move(options.package),
-            .output  = rstd::move(options.output),
-            .list    = options.list,
-            .registry =
-                lito::PackageRegistryContext {
-                    .owner   = (**selected).identity.clone(),
-                    .aliases = rstd::move(aliases),
-                },
-        });
+    if (command.is_Uninstall()) {
+        auto options = rstd::move(command).as_Uninstall().options;
+        auto request = lito::SdkUninstallRequest { .version = rstd::move(options.version) };
+        auto result  = android ? lito::uninstall_android_ndk(rstd::move(request))
+                               : lito::uninstall_llvm_sdk(rstd::move(request));
         if (result.is_err()) {
             auto error = rstd::move(result).unwrap_err();
             report_error(error);
             return 1;
         }
         auto summary = rstd::move(result).unwrap();
-        if (options.list) {
-            for (const auto& path : summary.files) rstd::io::println("{}", path.as_str());
-            return 0;
+        auto status  = summary.was_active ? "uninstalled active"_str : "uninstalled"_str;
+        if (summary.recovered) {
+            rstd::io::println("completed interrupted {} {} removal from {}",
+                              sdk_name,
+                              summary.version,
+                              summary.prefix.as_path());
+        } else if (summary.invalid_entry) {
+            rstd::io::println("{} invalid {} {} from {}",
+                              status,
+                              sdk_name,
+                              summary.version,
+                              summary.prefix.as_path());
+        } else {
+            rstd::io::println("{} {} {} for {} from {}",
+                              status,
+                              sdk_name,
+                              summary.version,
+                              *summary.host,
+                              summary.prefix.as_path());
         }
-        const auto& artifact = *summary.artifact;
-        rstd::io::println("packed {} {} to {}",
-                          summary.package.name.as_str(),
-                          summary.version.text(),
-                          summary.output.as_path());
-        rstd::io::println(
-            "checksum={} files={}", artifact.archive.checksum.text(), summary.files.len());
         return 0;
     }
-    if (invocation.command.is_Publish()) {
-        auto options   = rstd::move(invocation.command).as_Publish().options;
+    auto options = rstd::move(command).as_Install().options;
+    auto loaded  = lito::config::load_host_tool_command_config(
+        working_directory.as_path(),
+        lito::config::ProjectConfigRequest {
+            .mode      = no_config ? lito::config::ConfigLoadMode::LocalDisabled
+                                   : lito::config::ConfigLoadMode::Enabled,
+            .overrides = rstd::move(config_overrides),
+        });
+    if (loaded.is_err()) {
+        auto error = rstd::move(loaded).unwrap_err();
+        report_error(error);
+        return 1;
+    }
+    auto config        = rstd::move(loaded).unwrap();
+    auto event_context = EventContext {};
+    auto reporter      = Some(lito::tools::HostToolResolutionSink {
+        .context = rstd::addressof(event_context),
+        .notify  = report_host_tool_resolution,
+    });
+    auto observer      = Some(lito::SdkEventSink { .notify = observe_sdk });
+    auto result        = android ? lito::install_android_ndk(lito::AndroidNdkInstallRequest {
+                                       .version        = rstd::move(options.version),
+                                       .accept_license = options.accept_license,
+                                       .environment    = rstd::move(config.environment),
+                                       .tools          = rstd::move(config.tools),
+                                       .tool_reporter  = rstd::move(reporter),
+                                       .observer       = rstd::move(observer),
+                                   })
+                                 : lito::install_llvm_sdk(lito::SdkInstallRequest {
+                                       .version       = rstd::move(options.version),
+                                       .environment   = rstd::move(config.environment),
+                                       .tools         = rstd::move(config.tools),
+                                       .toolchain     = rstd::move(config.toolchain),
+                                       .tool_reporter = rstd::move(reporter),
+                                       .observer      = rstd::move(observer),
+                                   });
+    if (result.is_err()) {
+        auto error = rstd::move(result).unwrap_err();
+        report_error(error);
+        return 1;
+    }
+    auto summary = rstd::move(result).unwrap();
+    rstd::io::println("{} {} {} for {} at {}",
+                      summary.reused ? "reused"_str : "installed"_str,
+                      sdk_name,
+                      summary.version,
+                      summary.host,
+                      summary.prefix.as_path());
+    return 0;
+}
+
+auto run_add(lito::cli::AddOptions options, const rstd::path::PathBuf& working_directory) -> int {
+    auto spec = lito::registry::RegistryPackageSpec::parse(options.source.as_str());
+    if (spec.is_err()) {
+        rstd::io::eprintln("lito: invalid Registry dependency '{}': {}",
+                           options.source.as_str(),
+                           rstd::move(spec).unwrap_err());
+        return 1;
+    }
+    if (! spec->selector.is_Requirement()) {
+        rstd::io::eprintln(
+            "lito: Registry tags are only accepted by install; add requires a version range");
+        return 1;
+    }
+    if (options.registry.is_some()) {
         auto bootstrap = lito::config::load_registry_bootstrap_config();
         if (bootstrap.is_err()) {
             report_error(rstd::move(bootstrap).unwrap_err());
             return 1;
         }
-        auto registries = rstd::move(bootstrap).unwrap();
-        auto selected = options.registry.is_some() ? registries.registry(options.registry->as_str())
-                                                   : registries.default_registry();
-        if (selected.is_none()) {
-            rstd::io::eprintln("lito: {} Registry is not configured",
-                               options.registry.is_some() ? options.registry->as_str()
-                                                          : "default"_str);
+        if (bootstrap->registry(options.registry->as_str()).is_none()) {
+            rstd::io::eprintln("lito: Registry '{}' is not configured", options.registry->as_str());
             return 1;
         }
-        if ((**selected).token.is_none()) {
-            rstd::io::eprintln("lito: Registry '{}' has no publish credential",
-                               (**selected).name.as_str());
-            return 1;
-        }
-        auto temporary = rstd::fs::TempDir::make("lito-publish"_str);
-        if (temporary.is_err()) {
-            rstd::io::eprintln("lito: cannot create publish staging directory: {}",
-                               rstd::move(temporary).unwrap_err());
-            return 1;
-        }
-        auto staging = rstd::move(temporary).unwrap();
-        auto output  = rstd::path::PathBuf::from(staging.path())
-                           .join(rstd::path::PathBuf::from("package.tar.zst"_str).as_path());
-        auto aliases = Vec<lito::manifest::StandaloneRegistryAlias>::make();
-        for (const auto& registry : *registries.registries()) {
-            aliases.push(lito::manifest::StandaloneRegistryAlias {
-                .name     = registry.name.clone(),
-                .identity = registry.identity.clone(),
-            });
-        }
-        auto packed = lito::pack_package(lito::PackPackageRequest {
-            .root    = invocation.working_directory.clone(),
-            .package = rstd::move(options.package),
-            .output  = Some(rstd::move(output)),
-            .registry =
-                lito::PackageRegistryContext {
-                    .owner   = (**selected).identity.clone(),
-                    .aliases = rstd::move(aliases),
-                },
+    }
+    auto edited =
+        lito::manifest::add_registry_dependency(working_directory.as_path(),
+                                                spec->package,
+                                                spec->selector.as_Requirement().requirement,
+                                                rstd::move(options.registry));
+    if (edited.is_err()) {
+        rstd::io::eprintln("lito: {}", rstd::move(edited).unwrap_err());
+        return 1;
+    }
+    rstd::io::println("added {} to {}", edited->package, edited->path.as_path());
+    return 0;
+}
+
+auto run_pack(lito::cli::PackOptions options, const rstd::path::PathBuf& working_directory) -> int {
+    auto bootstrap = lito::config::load_registry_bootstrap_config();
+    if (bootstrap.is_err()) {
+        auto error = rstd::move(bootstrap).unwrap_err();
+        report_error(error);
+        return 1;
+    }
+    auto registries = rstd::move(bootstrap).unwrap();
+    auto selected   = options.registry.is_some() ? registries.registry(options.registry->as_str())
+                                                 : registries.default_registry();
+    if (selected.is_none()) {
+        rstd::io::eprintln("lito: {} Registry is not configured",
+                           options.registry.is_some() ? options.registry->as_str() : "default"_str);
+        return 1;
+    }
+    auto aliases = Vec<lito::manifest::StandaloneRegistryAlias>::make();
+    for (const auto& registry : *registries.registries()) {
+        aliases.push(lito::manifest::StandaloneRegistryAlias {
+            .name     = registry.name.clone(),
+            .identity = registry.identity.clone(),
         });
-        if (packed.is_err()) {
-            report_error(rstd::move(packed).unwrap_err());
-            return 1;
+    }
+    auto result = lito::pack_package(lito::PackPackageRequest {
+        .root    = working_directory.clone(),
+        .package = rstd::move(options.package),
+        .output  = rstd::move(options.output),
+        .list    = options.list,
+        .registry =
+            lito::PackageRegistryContext {
+                .owner   = (**selected).identity.clone(),
+                .aliases = rstd::move(aliases),
+            },
+    });
+    if (result.is_err()) {
+        auto error = rstd::move(result).unwrap_err();
+        report_error(error);
+        return 1;
+    }
+    auto summary = rstd::move(result).unwrap();
+    if (options.list) {
+        for (const auto& path : summary.files) rstd::io::println("{}", path.as_str());
+        return 0;
+    }
+    const auto& artifact = *summary.artifact;
+    rstd::io::println("packed {} {} to {}",
+                      summary.package.name.as_str(),
+                      summary.version.text(),
+                      summary.output.as_path());
+    rstd::io::println(
+        "checksum={} files={}", artifact.archive.checksum.text(), summary.files.len());
+    return 0;
+}
+
+auto run_publish(lito::cli::PublishOptions  options,
+                 const rstd::path::PathBuf& working_directory,
+                 bool                       no_config) -> int {
+    auto bootstrap = lito::config::load_registry_bootstrap_config();
+    if (bootstrap.is_err()) {
+        report_error(rstd::move(bootstrap).unwrap_err());
+        return 1;
+    }
+    auto registries = rstd::move(bootstrap).unwrap();
+    auto selected   = options.registry.is_some() ? registries.registry(options.registry->as_str())
+                                                 : registries.default_registry();
+    if (selected.is_none()) {
+        rstd::io::eprintln("lito: {} Registry is not configured",
+                           options.registry.is_some() ? options.registry->as_str() : "default"_str);
+        return 1;
+    }
+    if ((**selected).token.is_none()) {
+        rstd::io::eprintln("lito: Registry '{}' has no publish credential",
+                           (**selected).name.as_str());
+        return 1;
+    }
+    auto temporary = rstd::fs::TempDir::make("lito-publish"_str);
+    if (temporary.is_err()) {
+        rstd::io::eprintln("lito: cannot create publish staging directory: {}",
+                           rstd::move(temporary).unwrap_err());
+        return 1;
+    }
+    auto staging = rstd::move(temporary).unwrap();
+    auto output  = rstd::path::PathBuf::from(staging.path())
+                       .join(rstd::path::PathBuf::from("package.tar.zst"_str).as_path());
+    auto aliases = Vec<lito::manifest::StandaloneRegistryAlias>::make();
+    for (const auto& registry : *registries.registries()) {
+        aliases.push(lito::manifest::StandaloneRegistryAlias {
+            .name     = registry.name.clone(),
+            .identity = registry.identity.clone(),
+        });
+    }
+    auto packed = lito::pack_package(lito::PackPackageRequest {
+        .root    = working_directory.clone(),
+        .package = rstd::move(options.package),
+        .output  = Some(rstd::move(output)),
+        .registry =
+            lito::PackageRegistryContext {
+                .owner   = (**selected).identity.clone(),
+                .aliases = rstd::move(aliases),
+            },
+    });
+    if (packed.is_err()) {
+        report_error(rstd::move(packed).unwrap_err());
+        return 1;
+    }
+    auto package        = rstd::move(packed).unwrap();
+    auto command_config = lito::config::load_host_tool_command_config(
+        working_directory.as_path(),
+        lito::config::ProjectConfigRequest {
+            .mode = no_config ? lito::config::ConfigLoadMode::LocalDisabled
+                              : lito::config::ConfigLoadMode::Enabled,
+        });
+    if (command_config.is_err()) {
+        report_error(rstd::move(command_config).unwrap_err());
+        return 1;
+    }
+    auto host        = rstd::move(command_config).unwrap();
+    auto environment = lito::system::ResolvedProcessEnvironment::resolve(host.environment);
+    if (environment.is_err()) {
+        report_error(rstd::move(environment).unwrap_err());
+        return 1;
+    }
+    auto event_context = EventContext {};
+    auto resolver      = lito::tools::ToolResolver(*environment,
+                                                   rstd::move(host.tools),
+                                                   Some(lito::tools::HostToolResolutionSink {
+                                                       .context = rstd::addressof(event_context),
+                                                       .notify  = report_host_tool_resolution,
+                                                   }));
+    auto curl =
+        resolver.require(lito::tools::Tool::Curl,
+                         lito::tools::command_tool_requirement(
+                             lito::tools::HostToolCapability::RegistryPublish, "publish"_str));
+    if (curl.is_err()) {
+        report_error(rstd::move(curl).unwrap_err());
+        return 1;
+    }
+    auto transport =
+        lito::registry::CurlRegistryPublishTransport(curl->executable.clone(), *environment);
+    auto client    = lito::registry::RegistryPublishClient(transport.transport());
+    auto published = client.publish(lito::registry::RegistryPublishRequest {
+        .api      = (**selected).api.clone(),
+        .token    = rstd::addressof(*(**selected).token),
+        .package  = package.package.clone(),
+        .version  = package.version.clone(),
+        .artifact = package.artifact->archive.clone(),
+        .archive  = package.output.clone(),
+    });
+    if (published.is_err()) {
+        auto error = rstd::move(published).unwrap_err();
+        rstd::io::eprintln("lito: {}", error.message.as_str());
+        return 1;
+    }
+    auto session = rstd::move(published).unwrap();
+    rstd::io::println("submitted {} {} as {} ({})",
+                      session.package.name.as_str(),
+                      session.version.text(),
+                      session.id.as_str(),
+                      lito::registry::registry_publish_state_name(session.state));
+    return 0;
+}
+
+auto load_install_source(const lito::cli::CliInvocation&            invocation,
+                         Option<lito::config::LitoBootstrapConfig>& registry_bootstrap)
+    -> Option<lito::ResolvedInstallSource> {
+    const auto& options = invocation.command.as_Install().options;
+    if (options.source.is_some()) {
+        auto spec = lito::registry::RegistryPackageSpec::parse(options.source->as_str());
+        if (spec.is_err()) {
+            rstd::io::eprintln("lito: invalid Registry package '{}': {}",
+                               options.source->as_str(),
+                               rstd::move(spec).unwrap_err());
+            return None();
         }
-        auto package        = rstd::move(packed).unwrap();
-        auto command_config = lito::config::load_host_tool_command_config(
+        auto bootstrap = lito::config::load_registry_bootstrap_config();
+        if (bootstrap.is_err()) {
+            report_error(rstd::move(bootstrap).unwrap_err());
+            return None();
+        }
+        registry_bootstrap = Some(rstd::move(bootstrap).unwrap());
+        auto host          = lito::config::load_host_tool_command_config(
             invocation.working_directory.as_path(),
             lito::config::ProjectConfigRequest {
                 .mode = invocation.no_config ? lito::config::ConfigLoadMode::LocalDisabled
                                              : lito::config::ConfigLoadMode::Enabled,
             });
-        if (command_config.is_err()) {
-            report_error(rstd::move(command_config).unwrap_err());
-            return 1;
+        if (host.is_err()) {
+            report_error(rstd::move(host).unwrap_err());
+            return None();
         }
-        auto host        = rstd::move(command_config).unwrap();
-        auto environment = lito::system::ResolvedProcessEnvironment::resolve(host.environment);
+        auto command_config = rstd::move(host).unwrap();
+        auto environment =
+            lito::system::ResolvedProcessEnvironment::resolve(command_config.environment);
         if (environment.is_err()) {
             report_error(rstd::move(environment).unwrap_err());
-            return 1;
+            return None();
         }
+        auto http          = lito::registry::RegistryHttpTransport {};
+        auto blobs         = lito::registry::RegistryBlobTransport {};
+        auto http_owner    = Option<lito::registry::CurlRegistryHttpTransport> {};
+        auto blob_owner    = Option<lito::registry::CurlRegistryBlobTransport> {};
         auto event_context = EventContext {};
-        auto resolver = lito::tools::ToolResolver(*environment,
-                                                  rstd::move(host.tools),
-                                                  Some(lito::tools::HostToolResolutionSink {
-                                                      .context = rstd::addressof(event_context),
-                                                      .notify  = report_host_tool_resolution,
-                                                  }));
-        auto curl =
-            resolver.require(lito::tools::Tool::Curl,
-                             lito::tools::command_tool_requirement(
-                                 lito::tools::HostToolCapability::RegistryPublish, "publish"_str));
-        if (curl.is_err()) {
-            report_error(rstd::move(curl).unwrap_err());
-            return 1;
+        if (! options.offline) {
+            auto resolver = lito::tools::ToolResolver(*environment,
+                                                      rstd::move(command_config.tools),
+                                                      Some(lito::tools::HostToolResolutionSink {
+                                                          .context = rstd::addressof(event_context),
+                                                          .notify  = report_host_tool_resolution,
+                                                      }));
+            auto curl     = resolver.require(
+                lito::tools::Tool::Curl,
+                lito::tools::command_tool_requirement(lito::tools::HostToolCapability::HttpDownload,
+                                                      "Registry install"_str));
+            if (curl.is_err()) {
+                report_error(rstd::move(curl).unwrap_err());
+                return None();
+            }
+            http_owner = Some(
+                lito::registry::CurlRegistryHttpTransport(curl->executable.clone(), *environment));
+            blob_owner = Some(
+                lito::registry::CurlRegistryBlobTransport(curl->executable.clone(), *environment));
+            http  = http_owner->transport();
+            blobs = blob_owner->transport();
         }
-        auto transport =
-            lito::registry::CurlRegistryPublishTransport(curl->executable.clone(), *environment);
-        auto client    = lito::registry::RegistryPublishClient(transport.transport());
-        auto published = client.publish(lito::registry::RegistryPublishRequest {
-            .api      = (**selected).api.clone(),
-            .token    = rstd::addressof(*(**selected).token),
-            .package  = package.package.clone(),
-            .version  = package.version.clone(),
-            .artifact = package.artifact->archive.clone(),
-            .archive  = package.output.clone(),
-        });
-        if (published.is_err()) {
-            auto error = rstd::move(published).unwrap_err();
-            rstd::io::eprintln("lito: {}", error.message.as_str());
-            return 1;
+        auto data = lito::system::LitoDataRoot::resolve();
+        if (data.is_err()) {
+            report_error(rstd::move(data).unwrap_err());
+            return None();
         }
-        auto session = rstd::move(published).unwrap();
-        rstd::io::println("submitted {} {} as {} ({})",
-                          session.package.name.as_str(),
-                          session.version.text(),
-                          session.id.as_str(),
-                          lito::registry::registry_publish_state_name(session.state));
+        auto registry_client = lito::registry::RegistryGraphClient(
+            rstd::path::PathBuf::from(data->root()),
+            *registry_bootstrap,
+            options.offline ? lito::registry::RegistryNetworkPolicy::Offline
+                            : lito::registry::RegistryNetworkPolicy::Online,
+            lito::registry::RegistryGraphPolicy {
+                .index                      = lito::registry::RegistryIndexUpdatePolicy::Refresh,
+                .refresh_on_incompatibility = false,
+            },
+            http,
+            blobs,
+            false);
+        auto graph = registry_client.resolve_package(
+            *spec,
+            options.registry.is_some() ? Some(options.registry->clone()) : Option<String> {},
+            "install package argument"_str);
+        if (graph.is_err()) {
+            rstd::io::eprintln("lito: {}", rstd::move(graph).unwrap_err().message.as_str());
+            return None();
+        }
+        auto resolved = lito::resolve_registry_install_source(
+            spec->package, rstd::move(graph).unwrap(), data->root());
+        if (resolved.is_err()) {
+            report_error(rstd::move(resolved).unwrap_err());
+            return None();
+        }
+        return Some(rstd::move(resolved).unwrap());
+    } else {
+        auto resolved = lito::resolve_install_source(
+            lito::InstallSourceRequirement::LocalProject(invocation.working_directory.clone()));
+        if (resolved.is_err()) {
+            auto error = rstd::move(resolved).unwrap_err();
+            report_error(error);
+            return None();
+        }
+        return Some(rstd::move(resolved).unwrap());
+    }
+}
+
+template<typename Summary>
+auto report_artifact_results(const Summary& summary, bool no_run) -> int {
+    constexpr auto tests = rstd::mtp::same_as<Summary, lito::TestSummary>;
+    const auto     name  = tests ? "test"_str : "benchmark"_str;
+    if (no_run) {
+        const auto counts = artifact_counts(summary.build);
+        rstd::io::println("built {} {}s ({}) in {}: {} scanned, {} compiled, {} reused",
+                          tests ? counts.tests + summary.build.compile_tests.len()
+                                : counts.benchmarks,
+                          name,
+                          summary.build.product.profile.as_str(),
+                          summary.build.product.build_directory.as_path(),
+                          summary.build.scanned,
+                          summary.build.compiled,
+                          summary.build.reused);
         return 0;
     }
-    auto       registry_bootstrap = Option<lito::config::LitoBootstrapConfig> {};
-    auto       install_source     = Option<lito::ResolvedInstallSource> {};
-    const auto reuse_install =
-        invocation.command.is_Install() && invocation.command.as_Install().options.no_build;
-    const auto reuse_pack =
-        invocation.command.is_PackRecipe() && invocation.command.as_PackRecipe().options.no_build;
-    const auto reuse_build = reuse_install || reuse_pack;
-    if (invocation.command.is_Install()) {
-        const auto& options = invocation.command.as_Install().options;
-        if (options.source.is_some()) {
-            auto spec = lito::registry::RegistryPackageSpec::parse(options.source->as_str());
-            if (spec.is_err()) {
-                rstd::io::eprintln("lito: invalid Registry package '{}': {}",
-                                   options.source->as_str(),
-                                   rstd::move(spec).unwrap_err());
-                return 1;
-            }
-            auto bootstrap = lito::config::load_registry_bootstrap_config();
-            if (bootstrap.is_err()) {
-                report_error(rstd::move(bootstrap).unwrap_err());
-                return 1;
-            }
-            registry_bootstrap = Some(rstd::move(bootstrap).unwrap());
-            auto host          = lito::config::load_host_tool_command_config(
-                invocation.working_directory.as_path(),
-                lito::config::ProjectConfigRequest {
-                    .mode = invocation.no_config ? lito::config::ConfigLoadMode::LocalDisabled
-                                                 : lito::config::ConfigLoadMode::Enabled,
-                });
-            if (host.is_err()) {
-                report_error(rstd::move(host).unwrap_err());
-                return 1;
-            }
-            auto command_config = rstd::move(host).unwrap();
-            auto environment =
-                lito::system::ResolvedProcessEnvironment::resolve(command_config.environment);
-            if (environment.is_err()) {
-                report_error(rstd::move(environment).unwrap_err());
-                return 1;
-            }
-            auto http          = lito::registry::RegistryHttpTransport {};
-            auto blobs         = lito::registry::RegistryBlobTransport {};
-            auto http_owner    = Option<lito::registry::CurlRegistryHttpTransport> {};
-            auto blob_owner    = Option<lito::registry::CurlRegistryBlobTransport> {};
-            auto event_context = EventContext {};
-            if (! options.offline) {
-                auto resolver =
-                    lito::tools::ToolResolver(*environment,
-                                              rstd::move(command_config.tools),
-                                              Some(lito::tools::HostToolResolutionSink {
-                                                  .context = rstd::addressof(event_context),
-                                                  .notify  = report_host_tool_resolution,
-                                              }));
-                auto curl = resolver.require(
-                    lito::tools::Tool::Curl,
-                    lito::tools::command_tool_requirement(
-                        lito::tools::HostToolCapability::HttpDownload, "Registry install"_str));
-                if (curl.is_err()) {
-                    report_error(rstd::move(curl).unwrap_err());
-                    return 1;
-                }
-                http_owner = Some(lito::registry::CurlRegistryHttpTransport(
-                    curl->executable.clone(), *environment));
-                blob_owner = Some(lito::registry::CurlRegistryBlobTransport(
-                    curl->executable.clone(), *environment));
-                http       = http_owner->transport();
-                blobs      = blob_owner->transport();
-            }
-            auto data = lito::system::LitoDataRoot::resolve();
-            if (data.is_err()) {
-                report_error(rstd::move(data).unwrap_err());
-                return 1;
-            }
-            auto registry_client = lito::registry::RegistryGraphClient(
-                rstd::path::PathBuf::from(data->root()),
-                *registry_bootstrap,
-                options.offline ? lito::registry::RegistryNetworkPolicy::Offline
-                                : lito::registry::RegistryNetworkPolicy::Online,
-                lito::registry::RegistryGraphPolicy {
-                    .index = lito::registry::RegistryIndexUpdatePolicy::Refresh,
-                    .refresh_on_incompatibility = false,
-                },
-                http,
-                blobs,
-                false);
-            auto graph = registry_client.resolve_package(
-                *spec,
-                options.registry.is_some() ? Some(options.registry->clone()) : Option<String> {},
-                "install package argument"_str);
-            if (graph.is_err()) {
-                rstd::io::eprintln("lito: {}", rstd::move(graph).unwrap_err().message.as_str());
-                return 1;
-            }
-            auto resolved = lito::resolve_registry_install_source(
-                spec->package, rstd::move(graph).unwrap(), data->root());
-            if (resolved.is_err()) {
-                report_error(rstd::move(resolved).unwrap_err());
-                return 1;
-            }
-            install_source = Some(rstd::move(resolved).unwrap());
-        } else {
-            auto resolved = lito::resolve_install_source(
-                lito::InstallSourceRequirement::LocalProject(invocation.working_directory.clone()));
-            if (resolved.is_err()) {
-                auto error = rstd::move(resolved).unwrap_err();
-                report_error(error);
-                return 1;
-            }
-            install_source = Some(rstd::move(resolved).unwrap());
-        }
-    }
-    auto config_root = install_source.is_some() ? install_source->project.root.as_path()
-                                                : invocation.working_directory.as_path();
-    auto active_sdk  = Option<lito::ActiveSdkLease> {};
-    if (! reuse_build) {
-        auto active_sdk_result = lito::acquire_active_llvm_sdk();
-        if (active_sdk_result.is_err()) {
-            auto error = rstd::move(active_sdk_result).unwrap_err();
-            report_error(error);
-            return 1;
-        }
-        active_sdk = rstd::move(active_sdk_result).unwrap();
-    }
-    auto defaults = Option<lito::config::ProjectConfigDefaults> {};
-    if (active_sdk.is_some()) defaults = Some(active_sdk->project_defaults());
-    auto loaded_config = lito::config::load_project_config(
-        config_root,
-        lito::config::ProjectConfigRequest {
-            .mode              = invocation.no_config ? lito::config::ConfigLoadMode::LocalDisabled
-                                                      : lito::config::ConfigLoadMode::Enabled,
-            .overrides         = rstd::move(invocation.config_overrides),
-            .environment_flags = invocation.use_env_flags && ! reuse_build
-                                     ? lito::config::EnvironmentFlagPolicy::Append
-                                     : lito::config::EnvironmentFlagPolicy::Ignore,
-            .defaults          = rstd::move(defaults),
-        });
-    if (loaded_config.is_err()) {
-        auto error = rstd::move(loaded_config).unwrap_err();
-        report_error(error);
-        return 1;
-    }
-    auto       project        = rstd::move(loaded_config).unwrap();
-    auto       active_android = Option<lito::AndroidNdkLease> {};
-    const auto build_command  = invocation.command.is_Build() || invocation.command.is_Run() ||
-                                (invocation.command.is_Install() && ! reuse_install) ||
-                                (invocation.command.is_PackRecipe() && ! reuse_pack) ||
-                                invocation.command.is_Test() || invocation.command.is_Bench() ||
-                                invocation.command.is_Doc() || invocation.command.is_Lint() ||
-                                invocation.command.is_Scan() || invocation.command.is_Fetch() ||
-                                invocation.command.is_Tree();
-    if (build_command && project.build_target.is_Android() && project.toolchain.sdk.is_none()) {
-        auto active_android_result = lito::acquire_active_android_ndk();
-        if (active_android_result.is_err()) {
-            auto error = rstd::move(active_android_result).unwrap_err();
-            report_error(error);
-            return 1;
-        }
-        active_android = rstd::move(active_android_result).unwrap();
-        if (active_android.is_some()) {
-            project.toolchain.sdk = active_android->project_defaults().toolchain.sdk;
-        }
-    }
-    if ((build_command || invocation.command.is_Update() || invocation.command.is_Install() ||
-         invocation.command.is_Lock() || reuse_pack) &&
-        registry_bootstrap.is_none()) {
-        auto loaded = lito::config::load_registry_bootstrap_config();
-        if (loaded.is_err()) {
-            report_error(rstd::move(loaded).unwrap_err());
-            return 1;
-        }
-        registry_bootstrap = Some(rstd::move(loaded).unwrap());
-    }
-    if (registry_bootstrap.is_some()) {
-        registry_bootstrap->set_embedded_packages(lito_embedded_packages());
-    }
 
-    if (invocation.command.is_PackRecipe()) {
-        auto options = rstd::move(invocation.command).as_PackRecipe().options;
+    if constexpr (tests)
+        rstd::io::println("test build: {} scanned, {} compiled, {} reused",
+                          summary.build.scanned,
+                          summary.build.compiled,
+                          summary.build.reused);
+
+    auto passed = usize {};
+    auto failed = usize {};
+    if constexpr (tests) {
+        for (const auto& execution : summary.build.compile_tests) {
+            if (execution.success()) {
+                ++passed;
+                rstd::io::println("[pass] {}::{} ({} ms)",
+                                  execution.package.as_str(),
+                                  execution.name.as_str(),
+                                  execution.elapsed.as_millis());
+                continue;
+            }
+            ++failed;
+            rstd::io::eprintln("[fail] {}::{}: {}",
+                               execution.package.as_str(),
+                               execution.name.as_str(),
+                               execution.mismatch->as_str());
+            if (! execution.standard_error.is_empty()) {
+                rstd::io::eprintln("{}", execution.standard_error.as_str());
+            }
+        }
+    }
+    for (const auto& execution : summary.executions) {
+        if (execution.success()) {
+            ++passed;
+            rstd::io::println("[pass] {} ({} ms)",
+                              lito::package::package_target_id_text(execution.target),
+                              execution.elapsed.as_millis());
+            continue;
+        }
+        ++failed;
+        if (execution.error.is_some()) {
+            rstd::io::eprintln("[fail] {} in {}: {}",
+                               lito::package::package_target_id_text(execution.target),
+                               execution.working_directory.as_path(),
+                               *execution.error);
+        } else if (execution.status->code().is_some()) {
+            rstd::io::eprintln("[fail] {} in {}: exit code {}",
+                               lito::package::package_target_id_text(execution.target),
+                               execution.working_directory.as_path(),
+                               *execution.status->code());
+        } else {
+            rstd::io::eprintln("[fail] {} in {}: signal {}",
+                               lito::package::package_target_id_text(execution.target),
+                               execution.working_directory.as_path(),
+                               *execution.status->signal());
+        }
+    }
+    rstd::io::println("{} result: {}. {} passed; {} failed",
+                      name,
+                      failed == usize {} ? "ok"_str : "failed"_str,
+                      passed,
+                      failed);
+    return failed == usize {} ? 0 : 1;
+}
+
+struct ProjectCommands {
+    const rstd::path::PathBuf&                working_directory;
+    lito::config::ProjectConfig               project;
+    Option<lito::config::LitoBootstrapConfig> registry_bootstrap;
+    bool                                      reuse_build;
+
+    template<typename Request = lito::BuildRequest, typename Options>
+    auto build_request(Options& options) -> Request {
         apply_source_options(project.sources,
                              project.cargo.offline,
                              project.root.as_path(),
-                             options.offline || options.no_build,
-                             options.frozen || options.no_build,
+                             options.offline,
+                             options.frozen || reuse_build,
                              rstd::move(options.source_bundles));
+        auto request                          = Request {};
+        request.selection.root                = rstd::move(project.root);
+        request.environment                   = rstd::move(project.environment);
+        request.tools                         = rstd::move(project.tools);
+        request.registries                    = rstd::move(registry_bootstrap);
+        request.configuration                 = build_configuration(project);
+        request.lock                          = rstd::move(project.lock);
+        request.sources                       = rstd::move(project.sources);
+        request.cargo                         = project.cargo;
+        request.pkg_config                    = rstd::move(project.pkg_config);
+        request.cmake                         = rstd::move(project.cmake);
+        request.cmake_build_overrides         = rstd::move(project.cmake_build_overrides);
+        request.selection.packages            = rstd::move(options.packages);
+        request.selection.features            = rstd::move(options.features);
+        request.selection.features.configured = rstd::move(project.package_features);
+
+        if constexpr (requires { options.targets; }) request.targets = rstd::move(options.targets);
+        request.locked  = options.locked || options.frozen || reuse_build;
+        request.profile = rstd::move(options.profile);
+        if constexpr (requires { options.jobs; }) {
+            request.execution.scan.jobs    = options.jobs;
+            request.execution.compile.jobs = options.jobs;
+        }
+        if constexpr (requires { options.build_directory; }) {
+            if (options.build_directory.is_some())
+                request.build_directory = rstd::move(*options.build_directory);
+        }
+        return request;
+    }
+
+    auto run_pack_recipe(lito::cli::PackRecipeOptions options) -> int {
         if (options.output.is_some() && options.output->as_path().is_relative()) {
-            auto directory = rstd::fs::canonicalize(invocation.working_directory.as_path());
+            auto directory = rstd::fs::canonicalize(working_directory.as_path());
             if (directory.is_err()) {
                 rstd::io::eprintln("lito: cannot resolve pack output directory '{}': {}",
-                                   invocation.working_directory.as_path(),
+                                   working_directory.as_path(),
                                    directory.unwrap_err());
                 return 1;
             }
             options.output = Some(directory->join(options.output->as_path()));
         }
         auto request = lito::PackRequest {
-            .build    = lito::BuildRequest {},
+            .build    = build_request(options),
             .recipe   = rstd::move(options.recipe),
             .output   = rstd::move(options.output),
             .no_build = options.no_build,
         };
-        auto& build                         = request.build;
-        build.selection.root                = rstd::move(project.root);
-        build.selection.packages            = rstd::move(options.packages);
-        build.selection.features            = rstd::move(options.features);
-        build.selection.features.configured = rstd::move(project.package_features);
-        build.environment                   = rstd::move(project.environment);
-        build.tools                         = rstd::move(project.tools);
-        build.registries                    = rstd::move(registry_bootstrap);
-        build.configuration                 = build_configuration(rstd::move(project.toolchain),
-                                                                  project.standard_library,
-                                                                  project.standard_library_runtime,
-                                                                  rstd::move(project.build_options),
-                                                                  rstd::move(project.build_target));
-        build.lock                          = rstd::move(project.lock);
-        build.sources                       = rstd::move(project.sources);
-        build.cargo                         = project.cargo;
-        build.pkg_config                    = rstd::move(project.pkg_config);
-        build.cmake                         = rstd::move(project.cmake);
-        build.cmake_build_overrides         = rstd::move(project.cmake_build_overrides);
-        build.locked                        = options.locked || options.frozen || options.no_build;
-        build.profile                       = rstd::move(options.profile);
-        build.execution.scan.jobs           = options.jobs;
-        build.execution.compile.jobs        = options.jobs;
-        if (options.build_directory.is_some()) {
-            build.build_directory = rstd::move(options.build_directory).unwrap();
-        }
         auto event_context = EventContext { .verbose = options.verbose };
-        configure_build_output(build, event_context);
+        configure_build_output(request.build, event_context);
         auto result = lito::pack(rstd::move(request));
         if (result.is_err()) {
             report_error(result.unwrap_err());
@@ -1488,8 +1456,7 @@ extern "C++" int main() {
         return 0;
     }
 
-    if (invocation.command.is_Lock()) {
-        auto command = rstd::move(invocation.command).as_Lock().command;
+    auto run_lock(lito::cli::LockCommand command) -> int {
         auto options = rstd::move(command).as_Export().options;
         switch (options.format) {
         case lito::lock::LockExportFormat::FlatpakSources: {
@@ -1523,56 +1490,20 @@ extern "C++" int main() {
         __builtin_unreachable();
     }
 
-    if (invocation.command.is_Install()) {
-        auto options = rstd::move(invocation.command).as_Install().options;
-        apply_source_options(project.sources,
-                             project.cargo.offline,
-                             project.root.as_path(),
-                             options.offline || options.no_build,
-                             options.frozen || options.no_build,
-                             rstd::move(options.source_bundles));
-        auto destination = lito::resolve_install_destination(invocation.working_directory.as_path(),
-                                                             rstd::move(options.destination),
-                                                             project.install);
+    auto run_install(lito::cli::InstallOptions options, lito::ResolvedInstallSource install_source)
+        -> int {
+        auto destination = lito::resolve_install_destination(
+            working_directory.as_path(), rstd::move(options.destination), project.install);
         if (destination.is_err()) {
             auto error = rstd::move(destination).unwrap_err();
             report_error(error);
             return 1;
         }
-        auto timing             = make_timing_output(project.root.as_path(),
-                                                     rstd::move(options.timing_file),
-                                                     options.verbose && ! options.no_timing);
-        auto managed_build_root = install_source->managed_build_root.is_some()
-                                      ? Some(install_source->managed_build_root->clone())
-                                      : Option<rstd::path::PathBuf> {};
-        auto request            = lito::InstallRequest {
-            .source      = rstd::move(install_source).unwrap(),
-            .destination = rstd::move(destination).unwrap(),
-        };
-        request.binaries             = rstd::move(options.binaries);
-        request.build_mode           = options.no_build ? lito::InstallBuildMode::ReuseCompleted
-                                                        : lito::InstallBuildMode::Build;
-        request.force                = options.force;
-        request.build.selection.root = project.root.clone();
-        request.build.environment    = rstd::move(project.environment);
-        request.build.tools          = rstd::move(project.tools);
-        request.build.registries     = rstd::move(registry_bootstrap);
-        request.build.configuration  = build_configuration(rstd::move(project.toolchain),
-                                                           project.standard_library,
-                                                           project.standard_library_runtime,
-                                                           rstd::move(project.build_options),
-                                                           rstd::move(project.build_target));
-        request.build.lock           = rstd::move(project.lock);
-        request.build.sources        = rstd::move(project.sources);
-        request.build.cargo          = project.cargo;
-        request.build.pkg_config     = rstd::move(project.pkg_config);
-        request.build.cmake          = rstd::move(project.cmake);
-        request.build.cmake_build_overrides         = rstd::move(project.cmake_build_overrides);
-        request.build.selection.packages            = rstd::move(options.packages);
-        request.build.selection.features            = rstd::move(options.features);
-        request.build.selection.features.configured = rstd::move(project.package_features);
-        request.build.locked = options.locked || options.frozen || options.no_build;
-        if (options.profile.is_some()) request.build.profile = Some(options.profile->clone());
+        auto        timing             = make_timing_output(project.root.as_path(),
+                                                            rstd::move(options.timing_file),
+                                                            options.verbose && ! options.no_timing);
+        const auto& managed_build_root = install_source.managed_build_root;
+        auto        lock_path          = Option<rstd::path::PathBuf> {};
         if (managed_build_root.is_some()) {
             auto created = rstd::fs::create_dir_all(managed_build_root->as_path());
             if (created.is_err()) {
@@ -1581,22 +1512,29 @@ extern "C++" int main() {
                                    rstd::move(created).unwrap_err());
                 return 1;
             }
-            request.build.lock.path =
-                managed_build_root->join(rstd::path::PathBuf::from("lito.lock"_str).as_path());
+            lock_path = Some(
+                managed_build_root->join(rstd::path::PathBuf::from("lito.lock"_str).as_path()));
+            if (options.build_directory.is_none()) {
+                auto profile =
+                    options.profile.is_some() ? options.profile->as_str() : "release"_str;
+                options.build_directory =
+                    Some(managed_build_root->join(rstd::path::PathBuf::from(profile).as_path()));
+            } else if (options.build_directory->as_path().is_relative()) {
+                options.build_directory =
+                    Some(working_directory.join(options.build_directory->as_path()));
+            }
         }
-        if (options.build_directory.is_some()) {
-            request.build.build_directory =
-                options.build_directory->as_path().is_absolute() || managed_build_root.is_none()
-                    ? rstd::move(*options.build_directory)
-                    : invocation.working_directory.join(options.build_directory->as_path());
-        } else if (managed_build_root.is_some()) {
-            auto profile = options.profile.is_some() ? options.profile->as_str() : "release"_str;
-            request.build.build_directory =
-                managed_build_root->join(rstd::path::PathBuf::from(profile).as_path());
-        }
-        request.build.execution.scan.jobs    = options.jobs;
-        request.build.execution.compile.jobs = options.jobs;
-        auto event_context                   = EventContext { .verbose = options.verbose };
+        auto request = lito::InstallRequest {
+            .source      = rstd::move(install_source),
+            .build       = build_request(options),
+            .destination = rstd::move(destination).unwrap(),
+            .binaries    = rstd::move(options.binaries),
+            .build_mode  = options.no_build ? lito::InstallBuildMode::ReuseCompleted
+                                            : lito::InstallBuildMode::Build,
+            .force       = options.force,
+        };
+        if (lock_path.is_some()) request.build.lock.path = rstd::move(lock_path).unwrap();
+        auto event_context = EventContext { .verbose = options.verbose };
         configure_build_output(request.build, event_context);
         auto result = lito::install(rstd::move(request));
         if (result.is_err()) {
@@ -1649,8 +1587,7 @@ extern "C++" int main() {
         return 0;
     }
 
-    if (invocation.command.is_Update()) {
-        auto options = rstd::move(invocation.command).as_Update().options;
+    auto run_update(lito::cli::UpdateOptions options) -> int {
         apply_source_options(project.sources,
                              project.cargo.offline,
                              project.root.as_path(),
@@ -1687,8 +1624,7 @@ extern "C++" int main() {
         return 0;
     }
 
-    if (invocation.command.is_Tree()) {
-        auto options = rstd::move(invocation.command).as_Tree().options;
+    auto run_tree(lito::cli::TreeOptions options) -> int {
         apply_source_options(project.sources,
                              project.cargo.offline,
                              project.root.as_path(),
@@ -1705,11 +1641,7 @@ extern "C++" int main() {
                 },
             .purpose       = options.purpose,
             .profile       = rstd::move(options.profile),
-            .configuration = build_configuration(rstd::move(project.toolchain),
-                                                 project.standard_library,
-                                                 project.standard_library_runtime,
-                                                 rstd::move(project.build_options),
-                                                 rstd::move(project.build_target)),
+            .configuration = build_configuration(project),
             .environment   = rstd::move(project.environment),
             .tools         = rstd::move(project.tools),
             .registries    = rstd::move(registry_bootstrap),
@@ -1740,8 +1672,7 @@ extern "C++" int main() {
         return 0;
     }
 
-    if (invocation.command.is_Fetch()) {
-        auto options = rstd::move(invocation.command).as_Fetch().options;
+    auto run_fetch(lito::cli::FetchOptions options) -> int {
         apply_source_options(project.sources,
                              project.cargo.offline,
                              project.root.as_path(),
@@ -1772,11 +1703,7 @@ extern "C++" int main() {
             .environment           = rstd::move(project.environment),
             .tools                 = rstd::move(project.tools),
             .registries            = rstd::move(registry_bootstrap),
-            .configuration         = build_configuration(rstd::move(project.toolchain),
-                                                         project.standard_library,
-                                                         project.standard_library_runtime,
-                                                         rstd::move(project.build_options),
-                                                         rstd::move(project.build_target)),
+            .configuration         = build_configuration(project),
             .lock                  = rstd::move(project.lock),
             .sources               = rstd::move(project.sources),
             .cargo                 = rstd::move(project.cargo),
@@ -1813,8 +1740,7 @@ extern "C++" int main() {
         return 0;
     }
 
-    if (invocation.command.is_Format()) {
-        auto options          = rstd::move(invocation.command).as_Format().options;
+    auto run_format(lito::cli::FormatOptions options) -> int {
         auto request          = lito::FormatRequest {};
         request.root          = rstd::move(project.root);
         request.environment   = rstd::move(project.environment);
@@ -1846,50 +1772,11 @@ extern "C++" int main() {
         return 0;
     }
 
-    if (invocation.command.is_Scan()) {
-        auto options = rstd::move(invocation.command).as_Scan().options;
-        apply_source_options(project.sources,
-                             project.cargo.offline,
-                             project.root.as_path(),
-                             options.offline,
-                             options.frozen,
-                             rstd::move(options.source_bundles));
-        auto request                  = lito::ScanRequest {};
-        request.selection.root        = rstd::move(project.root);
-        request.environment           = rstd::move(project.environment);
-        request.tools                 = rstd::move(project.tools);
-        request.registries            = rstd::move(registry_bootstrap);
-        request.configuration         = build_configuration(rstd::move(project.toolchain),
-                                                            project.standard_library,
-                                                            project.standard_library_runtime,
-                                                            rstd::move(project.build_options),
-                                                            rstd::move(project.build_target));
-        request.lock                  = rstd::move(project.lock);
-        request.sources               = rstd::move(project.sources);
-        request.cargo                 = project.cargo;
-        request.pkg_config            = rstd::move(project.pkg_config);
-        request.cmake                 = rstd::move(project.cmake);
-        request.cmake_build_overrides = rstd::move(project.cmake_build_overrides);
-        request.selection.packages    = rstd::move(options.packages);
-        request.selection.features    = rstd::move(options.features);
-        request.selection.features.configured = rstd::move(project.package_features);
-        request.targets                       = rstd::move(options.targets);
-        request.source                        = rstd::move(options.source);
-        request.locked                        = options.locked || options.frozen;
-        if (options.profile.is_some()) request.profile = Some(options.profile->clone());
-        auto event_context     = EventContext { .standard_error = true };
-        request.observer       = Some(lito::BuildEventSink {
-            .context = rstd::addressof(event_context),
-            .notify  = observe,
-        });
-        request.setup_reporter = Some(lito::BuildSetupReportSink {
-            .context = rstd::addressof(event_context),
-            .notify  = report_build_setup,
-        });
-        request.tool_reporter  = Some(lito::tools::HostToolResolutionSink {
-            .context = rstd::addressof(event_context),
-            .notify  = report_host_tool_resolution,
-        });
+    auto run_scan(lito::cli::ScanOptions options) -> int {
+        auto request       = build_request<lito::ScanRequest>(options);
+        request.source     = rstd::move(options.source);
+        auto event_context = EventContext { .standard_error = true };
+        configure_build_output(request, event_context);
 
         auto scanned = lito::scan(request);
         if (scanned.is_err()) {
@@ -1907,15 +1794,13 @@ extern "C++" int main() {
         return 0;
     }
 
-    if (invocation.command.is_Lint()) {
-        auto options = rstd::move(invocation.command).as_Lint().options;
+    auto run_lint(lito::cli::LintOptions options) -> int {
         if (options.clang_tidy.is_some()) {
             options.clang_tidy = Some(project_output_path(project.root.as_path(),
                                                           rstd::move(options.clang_tidy).unwrap()));
         }
         auto request = lito::LintRequest {
-            .build =
-                project_build_request(rstd::move(project), rstd::move(registry_bootstrap), options),
+            .build              = build_request(options),
             .clang_tidy         = rstd::move(options.clang_tidy),
             .checks             = rstd::move(options.checks),
             .warnings_as_errors = rstd::move(options.warnings_as_errors),
@@ -1935,63 +1820,35 @@ extern "C++" int main() {
         return checked->failed ? 1 : 0;
     }
 
-    if (invocation.command.is_Doc()) {
-        auto options = rstd::move(invocation.command).as_Doc().options;
-        apply_source_options(project.sources,
-                             project.cargo.offline,
-                             project.root.as_path(),
-                             options.offline,
-                             options.frozen,
-                             rstd::move(options.source_bundles));
-        auto timing                  = make_timing_output(project.root.as_path(),
-                                                          rstd::move(options.timing_file),
-                                                          options.verbose && ! options.no_timing);
-        auto request                 = lito::DocRequest {};
-        request.build.selection.root = project.root.clone();
-        request.build.environment    = rstd::move(project.environment);
-        request.build.tools          = rstd::move(project.tools);
-        request.build.registries     = rstd::move(registry_bootstrap);
-        request.build.configuration  = build_configuration(rstd::move(project.toolchain),
-                                                           project.standard_library,
-                                                           project.standard_library_runtime,
-                                                           rstd::move(project.build_options),
-                                                           rstd::move(project.build_target));
-        request.build.lock           = rstd::move(project.lock);
-        request.build.sources        = rstd::move(project.sources);
-        request.build.cargo          = project.cargo;
-        request.build.pkg_config     = rstd::move(project.pkg_config);
-        request.build.cmake          = rstd::move(project.cmake);
-        request.build.cmake_build_overrides = rstd::move(project.cmake_build_overrides);
-        request.build.purpose               = lito::package::PackageSelectionPurpose::Documentation;
-        request.build.selection.packages    = rstd::move(options.packages);
-        request.build.selection.features    = rstd::move(options.features);
-        request.build.selection.features.configured = rstd::move(project.package_features);
-        request.build.targets                       = rstd::move(options.targets);
-        request.build.locked                        = options.locked || options.frozen;
-        if (options.profile.is_some()) request.build.profile = Some(options.profile->clone());
-        request.build.execution.scan.jobs    = options.jobs;
-        request.build.execution.compile.jobs = options.jobs;
-        request.config                       = rstd::move(project.doc);
+    auto run_doc(lito::cli::DocOptions options) -> int {
+        auto timing           = make_timing_output(project.root.as_path(),
+                                                   rstd::move(options.timing_file),
+                                                   options.verbose && ! options.no_timing);
+        auto request          = lito::DocRequest {};
+        request.build         = build_request(options);
+        request.build.purpose = lito::package::PackageSelectionPurpose::Documentation;
+        request.config        = rstd::move(project.doc);
         if (options.litodoc_executable.is_some()) {
-            request.config.litodoc_executable = Some(project_output_path(
-                project.root.as_path(), rstd::move(options.litodoc_executable).unwrap()));
+            request.config.litodoc_executable =
+                Some(project_output_path(request.build.selection.root.as_path(),
+                                         rstd::move(options.litodoc_executable).unwrap()));
         }
         if (options.output.is_some()) {
-            request.output =
-                project_output_path(project.root.as_path(), rstd::move(options.output).unwrap());
+            request.output = project_output_path(request.build.selection.root.as_path(),
+                                                 rstd::move(options.output).unwrap());
         }
         if (options.publication_dir.is_some()) {
-            request.output = project_output_path(project.root.as_path(),
+            request.output = project_output_path(request.build.selection.root.as_path(),
                                                  rstd::move(options.publication_dir).unwrap());
             request.package_publication = true;
         }
         if (options.data_output.is_some()) {
-            request.data_output = project_output_path(project.root.as_path(),
+            request.data_output = project_output_path(request.build.selection.root.as_path(),
                                                       rstd::move(options.data_output).unwrap());
         }
         if (options.frontend.is_some()) {
-            request.frontend = Some(
-                project_output_path(project.root.as_path(), rstd::move(options.frontend).unwrap()));
+            request.frontend = Some(project_output_path(request.build.selection.root.as_path(),
+                                                        rstd::move(options.frontend).unwrap()));
         }
         request.data_only  = options.data_only;
         auto event_context = EventContext { .verbose = options.verbose };
@@ -2031,338 +1888,270 @@ extern "C++" int main() {
         return 0;
     }
 
-    if (invocation.command.is_Test()) {
-        auto options = rstd::move(invocation.command).as_Test().options;
-        apply_source_options(project.sources,
-                             project.cargo.offline,
-                             project.root.as_path(),
-                             options.offline,
-                             options.frozen,
-                             rstd::move(options.source_bundles));
-        auto timing                  = make_timing_output(project.root.as_path(),
-                                                          rstd::move(options.timing_file),
-                                                          options.verbose && ! options.no_timing);
-        auto request                 = lito::TestRequest {};
-        request.build.selection.root = rstd::move(project.root);
-        request.build.environment    = rstd::move(project.environment);
-        request.build.tools          = rstd::move(project.tools);
-        request.build.registries     = rstd::move(registry_bootstrap);
-        request.build.configuration  = build_configuration(rstd::move(project.toolchain),
-                                                           project.standard_library,
-                                                           project.standard_library_runtime,
-                                                           rstd::move(project.build_options),
-                                                           rstd::move(project.build_target));
-        request.build.lock           = rstd::move(project.lock);
-        request.build.sources        = rstd::move(project.sources);
-        request.build.cargo          = project.cargo;
-        request.build.pkg_config     = rstd::move(project.pkg_config);
-        request.build.cmake          = rstd::move(project.cmake);
-        request.build.cmake_build_overrides         = rstd::move(project.cmake_build_overrides);
-        request.build.selection.packages            = rstd::move(options.packages);
-        request.build.selection.features            = rstd::move(options.features);
-        request.build.selection.features.configured = rstd::move(project.package_features);
-        request.build.targets                       = rstd::move(options.targets);
-        request.build.locked                        = options.locked || options.frozen;
-        request.arguments                           = rstd::move(options.arguments);
-        request.no_run                              = options.no_run;
-        if (options.profile.is_some()) {
-            request.build.profile = Some(options.profile->clone());
-        }
-        request.build.execution.scan.jobs    = options.jobs;
-        request.build.execution.compile.jobs = options.jobs;
-        if (options.build_directory.is_some()) {
-            request.build.build_directory = rstd::move(*options.build_directory);
-        }
-        auto event_context = EventContext { .verbose = options.verbose };
-        configure_build_output(request.build, event_context);
-        request.observer = Some(lito::TestObserver {
-            .context = rstd::addressof(event_context),
-            .notify  = observe_test,
-        });
-
-        auto result = lito::test(rstd::move(request));
-        if (result.is_err()) {
-            auto error = rstd::move(result).unwrap_err();
-            report_error(error);
-            return 1;
-        }
-        auto summary = rstd::move(result).unwrap();
-        auto counts  = artifact_counts(summary.build);
-        auto emitted = lito::timing_output::emit(summary.build, timing);
-        if (emitted.is_err()) {
-            auto error = rstd::move(emitted).unwrap_err();
-            report_error(error);
-            return 1;
-        }
-        if (options.no_run) {
-            rstd::io::println("built {} tests ({}) in {}: {} scanned, {} compiled, {} reused",
-                              counts.tests + summary.build.compile_tests.len(),
-                              summary.build.product.profile.as_str(),
-                              summary.build.product.build_directory.as_path(),
-                              summary.build.scanned,
-                              summary.build.compiled,
-                              summary.build.reused);
-            return 0;
-        }
-
-        rstd::io::println("test build: {} scanned, {} compiled, {} reused",
-                          summary.build.scanned,
-                          summary.build.compiled,
-                          summary.build.reused);
-
-        auto passed = usize {};
-        auto failed = usize {};
-        for (const auto& execution : summary.build.compile_tests) {
-            if (execution.success()) {
-                ++passed;
-                rstd::io::println("[pass] {}::{} ({} ms)",
-                                  execution.package.as_str(),
-                                  execution.name.as_str(),
-                                  execution.elapsed.as_millis());
-                continue;
-            }
-            ++failed;
-            rstd::io::eprintln("[fail] {}::{}: {}",
-                               execution.package.as_str(),
-                               execution.name.as_str(),
-                               execution.mismatch->as_str());
-            if (! execution.standard_error.is_empty()) {
-                rstd::io::eprintln("{}", execution.standard_error.as_str());
-            }
-        }
-        for (const auto& execution : summary.executions) {
-            if (execution.success()) {
-                ++passed;
-                rstd::io::println("[pass] {} ({} ms)",
-                                  lito::package::package_target_id_text(execution.target),
-                                  execution.elapsed.as_millis());
-                continue;
-            }
-            ++failed;
-            if (execution.error.is_some()) {
-                rstd::io::eprintln("[fail] {} in {}: {}",
-                                   lito::package::package_target_id_text(execution.target),
-                                   execution.working_directory.as_path(),
-                                   *execution.error);
-            } else if (execution.status->code().is_some()) {
-                rstd::io::eprintln("[fail] {} in {}: exit code {}",
-                                   lito::package::package_target_id_text(execution.target),
-                                   execution.working_directory.as_path(),
-                                   *execution.status->code());
-            } else {
-                rstd::io::eprintln("[fail] {} in {}: signal {}",
-                                   lito::package::package_target_id_text(execution.target),
-                                   execution.working_directory.as_path(),
-                                   *execution.status->signal());
-            }
-        }
-        rstd::io::println("test result: {}. {} passed; {} failed",
-                          failed == usize {} ? "ok"_str : "failed"_str,
-                          passed,
-                          failed);
-        return failed == usize {} ? 0 : 1;
-    }
-
-    if (invocation.command.is_Bench()) {
-        auto options = rstd::move(invocation.command).as_Bench().options;
-        apply_source_options(project.sources,
-                             project.cargo.offline,
-                             project.root.as_path(),
-                             options.offline,
-                             options.frozen,
-                             rstd::move(options.source_bundles));
-        auto timing                  = make_timing_output(project.root.as_path(),
-                                                          rstd::move(options.timing_file),
-                                                          options.verbose && ! options.no_timing);
-        auto request                 = lito::BenchRequest {};
-        request.build.selection.root = rstd::move(project.root);
-        request.build.environment    = rstd::move(project.environment);
-        request.build.tools          = rstd::move(project.tools);
-        request.build.registries     = rstd::move(registry_bootstrap);
-        request.build.configuration  = build_configuration(rstd::move(project.toolchain),
-                                                           project.standard_library,
-                                                           project.standard_library_runtime,
-                                                           rstd::move(project.build_options),
-                                                           rstd::move(project.build_target));
-        request.build.lock           = rstd::move(project.lock);
-        request.build.sources        = rstd::move(project.sources);
-        request.build.cargo          = project.cargo;
-        request.build.pkg_config     = rstd::move(project.pkg_config);
-        request.build.cmake          = rstd::move(project.cmake);
-        request.build.cmake_build_overrides         = rstd::move(project.cmake_build_overrides);
-        request.build.selection.packages            = rstd::move(options.packages);
-        request.build.selection.features            = rstd::move(options.features);
-        request.build.selection.features.configured = rstd::move(project.package_features);
-        request.build.targets                       = rstd::move(options.targets);
-        request.build.locked                        = options.locked || options.frozen;
-        request.arguments                           = rstd::move(options.arguments);
-        request.no_run                              = options.no_run;
-        if (options.profile.is_some()) request.build.profile = Some(options.profile->clone());
-        request.build.execution.scan.jobs    = options.jobs;
-        request.build.execution.compile.jobs = options.jobs;
-        if (options.build_directory.is_some()) {
-            request.build.build_directory = rstd::move(*options.build_directory);
-        }
-        auto event_context = EventContext { .verbose = options.verbose };
-        configure_build_output(request.build, event_context);
-        request.observer = Some(lito::BenchObserver {
-            .context = rstd::addressof(event_context),
-            .notify  = observe_bench,
-        });
-
-        auto result = lito::bench(rstd::move(request));
-        if (result.is_err()) {
-            auto error = rstd::move(result).unwrap_err();
-            report_error(error);
-            return 1;
-        }
-        auto summary = rstd::move(result).unwrap();
-        auto counts  = artifact_counts(summary.build);
-        auto emitted = lito::timing_output::emit(summary.build, timing);
-        if (emitted.is_err()) {
-            auto error = rstd::move(emitted).unwrap_err();
-            report_error(error);
-            return 1;
-        }
-        if (options.no_run) {
-            rstd::io::println("built {} benchmarks ({}) in {}: {} scanned, {} compiled, {} reused",
-                              counts.benchmarks,
-                              summary.build.product.profile.as_str(),
-                              summary.build.product.build_directory.as_path(),
-                              summary.build.scanned,
-                              summary.build.compiled,
-                              summary.build.reused);
-            return 0;
-        }
-
-        auto passed = usize {};
-        auto failed = usize {};
-        for (const auto& execution : summary.executions) {
-            if (execution.success()) {
-                ++passed;
-                rstd::io::println("[pass] {} ({} ms)",
-                                  lito::package::package_target_id_text(execution.target),
-                                  execution.elapsed.as_millis());
-                continue;
-            }
-            ++failed;
-            if (execution.error.is_some()) {
-                rstd::io::eprintln("[fail] {} in {}: {}",
-                                   lito::package::package_target_id_text(execution.target),
-                                   execution.working_directory.as_path(),
-                                   *execution.error);
-            } else if (execution.status->code().is_some()) {
-                rstd::io::eprintln("[fail] {} in {}: exit code {}",
-                                   lito::package::package_target_id_text(execution.target),
-                                   execution.working_directory.as_path(),
-                                   *execution.status->code());
-            } else {
-                rstd::io::eprintln("[fail] {} in {}: signal {}",
-                                   lito::package::package_target_id_text(execution.target),
-                                   execution.working_directory.as_path(),
-                                   *execution.status->signal());
-            }
-        }
-        rstd::io::println("benchmark result: {}. {} passed; {} failed",
-                          failed == usize {} ? "ok"_str : "failed"_str,
-                          passed,
-                          failed);
-        return failed == usize {} ? 0 : 1;
-    }
-
-    const auto run_example = invocation.command.is_Run();
-    auto       options     = run_example ? rstd::move(invocation.command).as_Run().options
-                                         : rstd::move(invocation.command).as_Build().options;
-    auto       timing      = make_timing_output(project.root.as_path(),
+    template<typename Request, typename Observer, typename CommandResult>
+    auto run_artifacts(lito::cli::ArtifactOptions options,
+                       Observer                   observer,
+                       CommandResult (*runner)(Request)) -> int {
+        auto timing        = make_timing_output(project.root.as_path(),
                                                 rstd::move(options.timing_file),
                                                 options.verbose && ! options.no_timing);
-    auto       outputs_json =
-        options.outputs_json.is_some()
-            ? Some(project_output_path(project.root.as_path(), rstd::move(*options.outputs_json)))
-            : Option<rstd::path::PathBuf> {};
-    auto request =
-        project_build_request(rstd::move(project), rstd::move(registry_bootstrap), options);
-    auto event_context = EventContext { .verbose = options.verbose };
-
-    configure_build_output(request, event_context);
-    if (run_example) {
-        auto result = lito::run(lito::RunRequest {
-            .build     = rstd::move(request),
-            .example   = rstd::move(options.examples[usize {}]),
+        auto event_context = EventContext { .verbose = options.verbose };
+        observer.context   = rstd::addressof(event_context);
+        auto request       = Request {
+            .build     = build_request(options),
             .arguments = rstd::move(options.arguments),
-        });
+            .no_run    = options.no_run,
+            .observer  = Some(observer),
+        };
+        configure_build_output(request.build, event_context);
+        auto result = runner(rstd::move(request));
         if (result.is_err()) {
-            report_error(result.unwrap_err());
+            auto error = rstd::move(result).unwrap_err();
+            report_error(error);
             return 1;
         }
-        auto emitted = lito::timing_output::emit(result->build, timing);
+        auto summary = rstd::move(result).unwrap();
+        auto emitted = lito::timing_output::emit(summary.build, timing);
         if (emitted.is_err()) {
-            report_error(emitted.unwrap_err());
+            auto error = rstd::move(emitted).unwrap_err();
+            report_error(error);
             return 1;
         }
-        const auto& execution = result->execution;
-        if (execution.error.is_some()) {
-            report_error(*execution.error);
-            return 1;
-        }
-        if (auto code = execution.status->code(); code.is_some()) return code->to_primitive();
-        if (auto signal = execution.status->signal(); signal.is_some())
-            return 128 + signal->to_primitive();
-        return 1;
-    }
-    if (options.all_examples || ! options.examples.is_empty()) {
-        request.purpose = lito::package::PackageSelectionPurpose::Example;
-        for (const auto& example : options.examples)
-            request.targets.push(rstd::format("example:{}", example));
-    }
-    auto result = lito::build(request);
-    if (result.is_err()) {
-        auto error = rstd::move(result).unwrap_err();
-        report_error(error);
-        return 1;
+        return report_artifact_results(summary, options.no_run);
     }
 
-    auto summary = rstd::move(result).unwrap();
-    if (outputs_json.is_some()) {
-        auto report = lito::build_output::render(summary.product, summary.script);
-        if (report.is_err()) {
-            rstd::io::eprintln("lito: {}", report.unwrap_err());
+    auto run_build(lito::cli::BuildOptions options, bool run_example) -> int {
+        auto timing        = make_timing_output(project.root.as_path(),
+                                                rstd::move(options.timing_file),
+                                                options.verbose && ! options.no_timing);
+        auto outputs_json  = options.outputs_json.is_some()
+                                 ? Some(project_output_path(project.root.as_path(),
+                                                            rstd::move(*options.outputs_json)))
+                                 : Option<rstd::path::PathBuf> {};
+        auto request       = build_request(options);
+        auto event_context = EventContext { .verbose = options.verbose };
+
+        configure_build_output(request, event_context);
+        if (run_example) {
+            auto result = lito::run(lito::RunRequest {
+                .build     = rstd::move(request),
+                .example   = rstd::move(options.examples[usize {}]),
+                .arguments = rstd::move(options.arguments),
+            });
+            if (result.is_err()) {
+                report_error(result.unwrap_err());
+                return 1;
+            }
+            auto emitted = lito::timing_output::emit(result->build, timing);
+            if (emitted.is_err()) {
+                report_error(emitted.unwrap_err());
+                return 1;
+            }
+            const auto& execution = result->execution;
+            if (execution.error.is_some()) {
+                report_error(*execution.error);
+                return 1;
+            }
+            if (auto code = execution.status->code(); code.is_some()) return code->to_primitive();
+            if (auto signal = execution.status->signal(); signal.is_some())
+                return 128 + signal->to_primitive();
             return 1;
         }
-        const auto& destination = *outputs_json;
-        auto        parent      = destination.as_path().parent();
-        if (parent.is_some()) {
-            auto created = rstd::fs::create_dir_all(*parent);
-            if (created.is_err()) {
-                rstd::io::eprintln("lito: cannot create outputs report directory: {}",
-                                   created.unwrap_err());
+        if (options.all_examples || ! options.examples.is_empty()) {
+            request.purpose = lito::package::PackageSelectionPurpose::Example;
+            for (const auto& example : options.examples)
+                request.targets.push(rstd::format("example:{}", example));
+        }
+        auto result = lito::build(request);
+        if (result.is_err()) {
+            auto error = rstd::move(result).unwrap_err();
+            report_error(error);
+            return 1;
+        }
+
+        auto summary = rstd::move(result).unwrap();
+        if (outputs_json.is_some()) {
+            auto report = lito::build_output::render(summary.product, summary.script);
+            if (report.is_err()) {
+                rstd::io::eprintln("lito: {}", report.unwrap_err());
+                return 1;
+            }
+            const auto& destination = *outputs_json;
+            auto        parent      = destination.as_path().parent();
+            if (parent.is_some()) {
+                auto created = rstd::fs::create_dir_all(*parent);
+                if (created.is_err()) {
+                    rstd::io::eprintln("lito: cannot create outputs report directory: {}",
+                                       created.unwrap_err());
+                    return 1;
+                }
+            }
+            auto written =
+                rstd::fs::write_atomic(destination.as_path(), report->as_str().as_bytes());
+            if (written.is_err()) {
+                rstd::io::eprintln("lito: cannot write outputs report: {}", written.unwrap_err());
                 return 1;
             }
         }
-        auto written = rstd::fs::write_atomic(destination.as_path(), report->as_str().as_bytes());
-        if (written.is_err()) {
-            rstd::io::eprintln("lito: cannot write outputs report: {}", written.unwrap_err());
+        auto counts = artifact_counts(summary);
+        rstd::io::println("built {} ({}) in {}: {} scanned, {} compiled, {} reused, "
+                          "{} archives, {} shared libraries, {} executables, {} tests",
+                          summary.package.as_str(),
+                          summary.product.profile.as_str(),
+                          summary.product.build_directory.as_path(),
+                          summary.scanned,
+                          summary.compiled,
+                          summary.reused,
+                          counts.archives,
+                          counts.shared_libraries,
+                          counts.executables,
+                          counts.tests + summary.compile_tests.len());
+        auto emitted = lito::timing_output::emit(summary, timing);
+        if (emitted.is_err()) {
+            auto error = rstd::move(emitted).unwrap_err();
+            report_error(error);
             return 1;
         }
+        return 0;
     }
-    auto counts = artifact_counts(summary);
-    rstd::io::println("built {} ({}) in {}: {} scanned, {} compiled, {} reused, "
-                      "{} archives, {} shared libraries, {} executables, {} tests",
-                      summary.package.as_str(),
-                      summary.product.profile.as_str(),
-                      summary.product.build_directory.as_path(),
-                      summary.scanned,
-                      summary.compiled,
-                      summary.reused,
-                      counts.archives,
-                      counts.shared_libraries,
-                      counts.executables,
-                      counts.tests + summary.compile_tests.len());
-    auto emitted = lito::timing_output::emit(summary, timing);
-    if (emitted.is_err()) {
-        auto error = rstd::move(emitted).unwrap_err();
+};
+
+auto run_project(lito::cli::CliInvocation invocation) -> int {
+    auto       registry_bootstrap = Option<lito::config::LitoBootstrapConfig> {};
+    auto       install_source     = Option<lito::ResolvedInstallSource> {};
+    const auto reuse_build        = invocation.command.reuses_build();
+    if (invocation.command.is_Install()) {
+        install_source = load_install_source(invocation, registry_bootstrap);
+        if (install_source.is_none()) return 1;
+    }
+    auto config_root = install_source.is_some() ? install_source->project.root.as_path()
+                                                : invocation.working_directory.as_path();
+    auto active_sdk  = Option<lito::ActiveSdkLease> {};
+    if (! reuse_build) {
+        auto active_sdk_result = lito::acquire_active_llvm_sdk();
+        if (active_sdk_result.is_err()) {
+            auto error = rstd::move(active_sdk_result).unwrap_err();
+            report_error(error);
+            return 1;
+        }
+        active_sdk = rstd::move(active_sdk_result).unwrap();
+    }
+    auto defaults = Option<lito::config::ProjectConfigDefaults> {};
+    if (active_sdk.is_some()) defaults = Some(active_sdk->project_defaults());
+    auto loaded_config = lito::config::load_project_config(
+        config_root,
+        lito::config::ProjectConfigRequest {
+            .mode              = invocation.no_config ? lito::config::ConfigLoadMode::LocalDisabled
+                                                      : lito::config::ConfigLoadMode::Enabled,
+            .overrides         = rstd::move(invocation.config_overrides),
+            .environment_flags = invocation.use_env_flags && ! reuse_build
+                                     ? lito::config::EnvironmentFlagPolicy::Append
+                                     : lito::config::EnvironmentFlagPolicy::Ignore,
+            .defaults          = rstd::move(defaults),
+        });
+    if (loaded_config.is_err()) {
+        auto error = rstd::move(loaded_config).unwrap_err();
         report_error(error);
         return 1;
     }
-    return 0;
+    auto       project        = rstd::move(loaded_config).unwrap();
+    auto       active_android = Option<lito::AndroidNdkLease> {};
+    const auto build_command  = invocation.command.consumes_build_options() && ! reuse_build;
+    if (build_command && project.build_target.is_Android() && project.toolchain.sdk.is_none()) {
+        auto active_android_result = lito::acquire_active_android_ndk();
+        if (active_android_result.is_err()) {
+            auto error = rstd::move(active_android_result).unwrap_err();
+            report_error(error);
+            return 1;
+        }
+        active_android = rstd::move(active_android_result).unwrap();
+        if (active_android.is_some()) {
+            project.toolchain.sdk = active_android->project_defaults().toolchain.sdk;
+        }
+    }
+    if ((invocation.command.consumes_build_options() || invocation.command.is_Update() ||
+         invocation.command.is_Lock()) &&
+        registry_bootstrap.is_none()) {
+        auto loaded = lito::config::load_registry_bootstrap_config();
+        if (loaded.is_err()) {
+            report_error(rstd::move(loaded).unwrap_err());
+            return 1;
+        }
+        registry_bootstrap = Some(rstd::move(loaded).unwrap());
+    }
+    if (registry_bootstrap.is_some()) {
+        registry_bootstrap->set_embedded_packages(lito_embedded_packages());
+    }
+
+    auto  commands = ProjectCommands { invocation.working_directory,
+                                       rstd::move(project),
+                                       rstd::move(registry_bootstrap),
+                                       reuse_build };
+    auto& command  = invocation.command;
+    if (command.is_PackRecipe())
+        return commands.run_pack_recipe(rstd::move(command).as_PackRecipe().options);
+    if (command.is_Lock()) return commands.run_lock(rstd::move(command).as_Lock().command);
+    if (command.is_Install())
+        return commands.run_install(rstd::move(command).as_Install().options,
+                                    rstd::move(install_source).unwrap());
+    if (command.is_Update()) return commands.run_update(rstd::move(command).as_Update().options);
+    if (command.is_Tree()) return commands.run_tree(rstd::move(command).as_Tree().options);
+    if (command.is_Fetch()) return commands.run_fetch(rstd::move(command).as_Fetch().options);
+    if (command.is_Format()) return commands.run_format(rstd::move(command).as_Format().options);
+    if (command.is_Scan()) return commands.run_scan(rstd::move(command).as_Scan().options);
+    if (command.is_Lint()) return commands.run_lint(rstd::move(command).as_Lint().options);
+    if (command.is_Doc()) return commands.run_doc(rstd::move(command).as_Doc().options);
+    if (command.is_Test())
+        return commands.run_artifacts(rstd::move(command).as_Test().options,
+                                      lito::TestObserver { .notify = observe_test },
+                                      lito::test);
+    if (command.is_Bench())
+        return commands.run_artifacts(rstd::move(command).as_Bench().options,
+                                      lito::BenchObserver { .notify = observe_bench },
+                                      lito::bench);
+    if (command.is_Run()) return commands.run_build(rstd::move(command).as_Run().options, true);
+    return commands.run_build(rstd::move(command).as_Build().options, false);
+}
+
+extern "C++" int main() {
+    auto parsed = lito::cli::parse();
+    if (parsed.is_Exit()) {
+        auto result = rstd::move(parsed).as_Exit();
+        if (result.standard_error)
+            rstd::io::eprint("{}", result.output.as_str());
+        else
+            rstd::io::print("{}", result.output.as_str());
+        return static_cast<int>(result.exit_code.to_primitive());
+    }
+    auto invocation = rstd::move(parsed).as_Parsed().invocation;
+    if (invocation.command.is_Registry())
+        return run_registry(rstd::move(invocation.command).as_Registry().command,
+                            invocation.working_directory);
+    if (invocation.command.is_Config())
+        return run_config(rstd::move(invocation.command).as_Config().command,
+                          invocation.working_directory);
+    if (invocation.command.is_Init())
+        return run_init(rstd::move(invocation.command).as_Init().options,
+                        invocation.working_directory);
+    if (invocation.command.is_Clean())
+        return run_clean(rstd::move(invocation.command).as_Clean().options,
+                         invocation.working_directory);
+    if (invocation.command.is_CachePrune())
+        return run_cache_prune(rstd::move(invocation.command).as_CachePrune().options);
+    if (invocation.command.is_Sdk())
+        return run_sdk(rstd::move(invocation.command).as_Sdk().command,
+                       invocation.working_directory,
+                       invocation.no_config,
+                       rstd::move(invocation.config_overrides));
+    if (invocation.command.is_Add())
+        return run_add(rstd::move(invocation.command).as_Add().options,
+                       invocation.working_directory);
+    if (invocation.command.is_Pack())
+        return run_pack(rstd::move(invocation.command).as_Pack().options,
+                        invocation.working_directory);
+    if (invocation.command.is_Publish())
+        return run_publish(rstd::move(invocation.command).as_Publish().options,
+                           invocation.working_directory,
+                           invocation.no_config);
+    return run_project(rstd::move(invocation));
 }

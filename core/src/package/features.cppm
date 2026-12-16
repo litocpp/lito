@@ -329,6 +329,81 @@ public:
     }
 };
 
+} // namespace lito::package
+
+namespace lito::package
+{
+
+struct FeatureTraversal {
+    ResolvedPackageGraph&   graph;
+    const FeatureSelection& selection;
+    FeatureRequests         requests;
+    using Indices = rstd::collections::BTreeMap<String, usize>;
+    using Names   = rstd::collections::BTreeMap<String, empty>;
+    Indices indices { Indices::make() };
+    Names   development { Names::make() };
+
+    FeatureTraversal(ResolvedPackageGraph&       graph,
+                     const Vec<PackageTargetId>& targets,
+                     const FeatureSelection&     selection)
+        : graph(graph), selection(selection) {
+        for (usize index {}; index < graph.packages.len(); ++index)
+            indices.insert(graph.packages[index].manifest.name.clone(), index);
+        for (const auto& target : targets) {
+            if (target.kind == PackageTargetKind::Test ||
+                target.kind == PackageTargetKind::Benchmark ||
+                target.kind == PackageTargetKind::Example ||
+                target.kind == PackageTargetKind::CompileTest)
+                development.insert(target.package.clone(), empty {});
+        }
+    }
+
+    auto resolve(const auto& active, const auto& dependencies, const auto& consume, ref<str> cycle)
+        -> PackageResult<empty> {
+        auto incoming = Vec<usize>::with_capacity(graph.packages.len());
+        for (usize index {}; index < graph.packages.len(); ++index) incoming.push(usize {});
+        for (const auto& package : graph.packages) {
+            rstd_try(dependencies(package, [&](const auto& edge) -> PackageResult<empty> {
+                const auto name  = resolved_dependency_name(edge);
+                auto       index = indices.get(name);
+                if (index.is_none())
+                    return Err(PackageError::Message(
+                        rstd::format("dependency '{}' is missing from resolved graph", name)));
+                ++incoming[**index];
+                return Ok(empty {});
+            }));
+        }
+        auto ready = Vec<usize>::make();
+        for (usize index {}; index < incoming.len(); ++index)
+            if (incoming[index] == usize {}) ready.emplace_back(index);
+        usize visited {};
+        while (! ready.is_empty()) {
+            const auto current  = *ready.pop();
+            auto&      package  = graph.packages[current];
+            const auto name     = package.manifest.name.as_str();
+            const bool selected = active(name);
+            if (selected) requests.configure(name, selection);
+            rstd_try(requests.resolve(package, selected && selection.all_features));
+            if (selected) rstd_try(consume(current));
+            rstd_try(dependencies(package, [&](const auto& edge) -> PackageResult<empty> {
+                if (edge.activation.target || edge.activation.host)
+                    requests.dependency(package, edge);
+                const auto index = **indices.get(resolved_dependency_name(edge));
+                if (--incoming[index] == usize {}) ready.emplace_back(index);
+                return Ok(empty {});
+            }));
+            ++visited;
+        }
+        if (visited != graph.packages.len()) return Err(PackageError::Message(String::make(cycle)));
+        return Ok(empty {});
+    }
+};
+
+} // namespace lito::package
+
+export namespace lito::package
+{
+
 auto resolve_features(ResolvedPackageGraph&       graph,
                       const Vec<String>&          selected_roots,
                       const Vec<String>&          selected_packages,
@@ -336,7 +411,8 @@ auto resolve_features(ResolvedPackageGraph&       graph,
                       const FeatureSelection&     selection,
                       const Vec<String>*          host_packages = nullptr,
                       const Vec<String>* install_packages       = nullptr) -> PackageResult<empty> {
-    auto       requests = FeatureRequests {};
+    auto traversal = FeatureTraversal(graph, selected_targets, selection);
+    rstd_try(traversal.requests.select_roots(graph, selected_roots, selection));
     const auto contains = [](const Vec<String>& names, ref<str> name) {
         for (const auto& value : names)
             if (value == name) return true;
@@ -357,16 +433,9 @@ auto resolve_features(ResolvedPackageGraph&       graph,
         };
         for (const auto& edge : package.dependencies)
             if (active(edge)) rstd_try(visit(edge));
-        for (const auto& target : selected_targets) {
-            if (target.package != name) continue;
-            if (target.kind == PackageTargetKind::Test ||
-                target.kind == PackageTargetKind::Benchmark ||
-                target.kind == PackageTargetKind::Example ||
-                target.kind == PackageTargetKind::CompileTest) {
-                for (const auto& edge : package.dev_dependencies)
-                    if (active(edge)) rstd_try(visit(edge));
-                break;
-            }
+        if (traversal.development.contains_key(name)) {
+            for (const auto& edge : package.dev_dependencies)
+                if (active(edge)) rstd_try(visit(edge));
         }
         if (target && install_packages != nullptr && contains(*install_packages, name))
             for (const auto& edge : package.runtime_dependencies)
@@ -374,44 +443,13 @@ auto resolve_features(ResolvedPackageGraph&       graph,
                     rstd_try(visit(edge));
         return Ok(empty {});
     };
-    rstd_try(requests.select_roots(graph, selected_roots, selection));
-    auto indices  = rstd::collections::BTreeMap<String, usize>::make();
-    auto incoming = Vec<usize>::make();
-    for (usize index {}; index < graph.packages.len(); ++index) {
-        indices.insert(graph.packages[index].manifest.name.clone(), index);
-        incoming.push(usize {});
-    }
-    for (const auto& package : graph.packages) {
-        rstd_try(dependencies(package, [&](const auto& edge) -> PackageResult<empty> {
-            auto index = indices.get(resolved_dependency_name(edge));
-            if (index.is_none())
-                return Err(PackageError::Message(
-                    rstd::format("dependency '{}' is missing from resolved graph",
-                                 resolved_dependency_name(edge))));
-            ++incoming[**index];
-            return Ok(empty {});
-        }));
-    }
-    auto ready = Vec<usize>::make();
-    for (usize index {}; index < incoming.len(); ++index)
-        if (incoming[index] == usize {}) ready.emplace_back(index);
-    usize visited {};
-    while (! ready.is_empty()) {
-        auto&      package = graph.packages[*ready.pop()];
-        const auto active  = selected(package.manifest.name.as_str());
-        if (active) requests.configure(package.manifest.name.as_str(), selection);
-        rstd_try(requests.resolve(package, selection.all_features && active));
-        rstd_try(dependencies(package, [&](const auto& edge) -> PackageResult<empty> {
-            requests.dependency(package, edge);
-            auto index = **indices.get(resolved_dependency_name(edge));
-            if (--incoming[index] == usize {}) ready.emplace_back(index);
-            return Ok(empty {});
-        }));
-        ++visited;
-    }
-    if (visited != graph.packages.len())
-        return Err(PackageError::Message("package dependency cycle in feature resolution"_Str));
-    return Ok(empty {});
+    const auto reuse_activation = [](usize) -> PackageResult<empty> {
+        return Ok(empty {});
+    };
+    return traversal.resolve(selected,
+                             dependencies,
+                             reuse_activation,
+                             "package dependency cycle in feature resolution"_str);
 }
 
 } // namespace lito::package

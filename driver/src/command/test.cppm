@@ -1,6 +1,3 @@
-module;
-#include <rstd/macro.hpp>
-
 export module lito.driver:command.test;
 
 import rstd;
@@ -41,29 +38,6 @@ struct TestRequest {
     Option<TestObserver> observer;
 };
 
-} // namespace lito
-
-namespace lito
-{
-
-auto emit_run(const TestRequest& request, const BuiltArtifact& artifact) noexcept -> void {
-    if (request.observer.is_none()) return;
-    const auto& observer = *request.observer;
-    if (observer.notify == nullptr) return;
-    observer.notify(observer.context,
-                    TestEvent {
-                        .package           = artifact.target.package.as_str(),
-                        .executable        = artifact.primary.path.as_path(),
-                        .working_directory = artifact.package_root.as_path(),
-                        .arguments         = request.arguments.as_slice(),
-                    });
-}
-
-} // namespace lito
-
-export namespace lito
-{
-
 using TestExecution = ArtifactExecution;
 
 struct TestSummary {
@@ -80,33 +54,24 @@ struct TestSummary {
 };
 
 auto test(TestRequest request) -> CommandResult<TestSummary> {
-    request.build.purpose = lito::package::PackageSelectionPurpose::Test;
-    auto environment      = ResolvedProcessEnvironment::resolve(request.build.environment);
-    if (environment.is_err()) {
-        return Err(rstd::into<CommandError>(rstd::move(environment).unwrap_err()));
-    }
-    auto built = build_with_environment(request.build, *environment);
-    if (built.is_err()) {
-        return Err(rstd::into<CommandError>(rstd::move(built).unwrap_err()));
-    }
-    auto summary = rstd::move(built).unwrap();
-
-    auto selected = selected_artifacts(summary, cpp::ArtifactKind::TestExecutable);
-
-    auto executions = Vec<TestExecution>::with_capacity(selected.len());
-    if (! request.no_run) {
-        rstd_try(ensure_artifact_runner(summary.platform, "test"_str));
-        auto runtime_environment = rstd_try(artifact_runtime_environment(summary, *environment));
-        for (const auto* artifact : selected) {
-            emit_run(request, *artifact);
-            executions.push(execute_artifact(
-                *artifact, request.arguments, *environment, runtime_environment, "test"_str));
-        }
-    }
-    return Ok(TestSummary {
-        .build      = rstd::move(summary),
-        .executions = rstd::move(executions),
-    });
+    return run_selected_artifacts<TestSummary>(
+        request,
+        ArtifactCommand {
+            .purpose     = lito::package::PackageSelectionPurpose::Test,
+            .kind        = cpp::ArtifactKind::TestExecutable,
+            .command     = "test"_str,
+            .description = "test"_str,
+        },
+        [&](const BuiltArtifact& artifact) {
+            if (request.observer.is_none() || request.observer->notify == nullptr) return;
+            request.observer->notify(request.observer->context,
+                                     TestEvent {
+                                         .package           = artifact.target.package.as_str(),
+                                         .executable        = artifact.primary.path.as_path(),
+                                         .working_directory = artifact.package_root.as_path(),
+                                         .arguments         = request.arguments.as_slice(),
+                                     });
+        });
 }
 
 } // namespace lito

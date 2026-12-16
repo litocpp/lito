@@ -18,6 +18,77 @@ using namespace lito_test;
 
 class BuildEnvironment : public ProjectFixture {};
 
+TEST_F(BuildEnvironment, HostProjectionKeepsPackageIndicesAndIndependentActiveInputs) {
+    using namespace lito::package;
+    auto graph = ResolvedPackageGraph {};
+    graph.roots.push({ .name = "app"_Str });
+    for (const auto& name : strings("app"_str, "generator"_str)) {
+        auto package          = ResolvedPackage { .source_identity = name.clone() };
+        package.manifest.name = name.clone();
+        package.manifest.targets.push(lito::manifest::PackageTargetManifest::Library(
+            name.clone(),
+            lito::manifest::LibraryOutput::Static(name.clone()),
+            lito::manifest::TargetSourceManifest {},
+            false,
+            Vec<String>::make()));
+        graph.packages.push(rstd::move(package));
+    }
+    graph.packages[usize {}].dependencies.push(
+        ResolvedRequiredDependency::Cpp(ResolvedCppDependency {
+            .name = "generator"_Str,
+            .consumption = {
+                .usage = lito::dependency::DependencyUsage::from_facets(true, true, false, true).unwrap(),
+            },
+        }));
+    auto& generator = graph.packages[usize(1)].manifest;
+    generator.targets.push(lito::manifest::PackageTargetManifest::Binary(
+        "codegen"_Str,
+        lito::manifest::TargetSourceManifest {},
+        false,
+        true,
+        Vec<String>::make(),
+        Vec<lito::manifest::RuntimeResourceManifest>::make(),
+        Option<lito::system::TargetPredicate> {}));
+    generator.cmake_external_dependencies.push({
+        .alias     = "host-only"_Str,
+        .condition = Some(lito::dependency::DependencyCondition {
+            .source     = "!build.cross"_Str,
+            .expression = lito::condition::parse("!build.cross"_str).unwrap(),
+        }),
+    });
+    auto conditions = PackageConditionEnvironment {};
+    conditions.target.set_bool("build.cross"_Str, true);
+    conditions.host.set_bool("build.cross"_Str, false);
+    auto project = select_resolved_packages(rstd::move(graph),
+                                            {},
+                                            PackageSelectionPurpose::Production,
+                                            nullptr,
+                                            None(),
+                                            rstd::addressof(conditions));
+    ASSERT_TRUE(project.is_ok());
+    auto native = lito::system::parse_target_info("x86_64-unknown-linux-gnu"_str).unwrap();
+    auto host   = project_host_selection(*project, native);
+    ASSERT_TRUE(host.is_ok());
+    ASSERT_EQ(host->active_graph.instances.len(), usize(1));
+    EXPECT_EQ(host->active_graph.instances[usize {}].package, usize(1));
+    ASSERT_EQ(host->selected_targets.len(), usize(1));
+    EXPECT_EQ(host->selected_targets[usize {}].name.as_str(), "codegen"_str);
+    auto&       instance = host->graph.packages[usize(1)];
+    const auto& original = project->graph.packages[usize(1)];
+    EXPECT_TRUE(instance.host_view);
+    EXPECT_FALSE(original.host_view);
+    EXPECT_EQ(instance.source_identity.as_str(), original.source_identity.as_str());
+    ASSERT_EQ(instance.effective_cmake_dependencies().len(), usize(1));
+    EXPECT_TRUE(original.effective_cmake_dependencies().is_empty());
+    auto placements = merge_host_build_selection(*project, *host, None(), None());
+    ASSERT_TRUE(placements.is_ok());
+    ASSERT_EQ(placements->len(), usize(1));
+    EXPECT_FALSE((*placements)[usize {}].shared);
+    instance.effective_cmake_dependencies().clear();
+    ASSERT_TRUE(original.host_inputs.external.is_some());
+    EXPECT_EQ(original.host_inputs.external->cmake.len(), usize(1));
+}
+
 TEST_F(BuildEnvironment, HostPlacementKeepsWholeClosuresInTwoEnvironments) {
     using namespace lito::package;
     auto       project = ResolvedPackageSelection {};

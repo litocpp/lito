@@ -846,31 +846,23 @@ auto parse_build_messages(ref<str>               output,
     return Ok(rstd::move(result));
 }
 
-auto build_static_library(const Provider&                   provider,
-                          const PackageMetadata&            metadata,
-                          const BuildRequest&               request,
-                          ref<str>                          archive_suffix,
-                          const ResolvedProcessEnvironment& environment,
-                          const Option<EventSink>&          observer = None())
-    -> lito::tools::ToolResult<StaticLibrarySnapshot> {
-    if (request.jobs == usize {}) {
-        return Err(
-            lito::tools::ToolError::Message("Cargo build jobs must be greater than zero"_Str));
-    }
-    if (metadata.library.is_none()) {
-        return Err(lito::tools::ToolError::Message(
-            rstd::format("Cargo package '{}' contains no library target", metadata.name)));
-    }
-    auto static_library = false;
-    for (const auto& crate_type : metadata.library->crate_types) {
-        if (crate_type.as_str() == "staticlib"_str) static_library = true;
-    }
-    if (! static_library) {
-        return Err(lito::tools::ToolError::Message(rstd::format(
-            "Cargo package '{}' library target '{}' does not declare crate-type 'staticlib'",
-            metadata.name,
-            metadata.library->name)));
-    }
+} // namespace lito::tools::cargo
+
+namespace lito::tools::cargo
+{
+
+enum class BuildTarget
+{
+    StaticLibrary,
+    Binaries,
+};
+
+struct LockedBuildOutput {
+    rstd::fs::FileLock lock;
+    CommandOutput      output;
+};
+
+auto lock_build_directory(const BuildRequest& request) -> ToolResult<rstd::fs::FileLock> {
     auto created = rstd::fs::create_dir_all(request.work_root.as_path());
     if (created.is_err()) {
         return Err(lito::tools::ToolError::Io("create Cargo work directory"_Str,
@@ -891,17 +883,23 @@ auto build_static_library(const Provider&                   provider,
                                               PathBuf::from(lock_path.as_path()),
                                               rstd::move(locked).unwrap_err()));
     }
+    return Ok(rstd::move(locked).unwrap());
+}
+
+auto cargo_build_arguments(const Provider&     provider,
+                           const BuildRequest& request,
+                           BuildTarget         target) -> ToolResult<Vec<String>> {
     auto arguments = Vec<String>::make();
     arguments.push(
         rstd_try(cargo_path_text(provider.executable.as_path(), "Cargo executable"_str)));
     rstd_try(append_cargo_source_config(arguments, request.source_config));
     rstd_try(append_cargo_profile_arguments(arguments, request.profile));
-    arguments.push("rustc"_Str);
+    arguments.push(target == BuildTarget::StaticLibrary ? "rustc"_Str : "build"_Str);
     arguments.push("--manifest-path"_Str);
     arguments.push(rstd_try(cargo_path_text(request.manifest.as_path(), "Cargo manifest"_str)));
     arguments.push("--package"_Str);
     arguments.push(request.package.clone());
-    arguments.push("--lib"_Str);
+    arguments.push(target == BuildTarget::StaticLibrary ? "--lib"_Str : "--bins"_Str);
     arguments.push("--profile"_Str);
     arguments.push(request.profile.selected.value.clone());
     arguments.push("--target"_Str);
@@ -927,9 +925,45 @@ auto build_static_library(const Provider&                   provider,
     if (! request.default_features) {
         arguments.push("--no-default-features"_Str);
     }
-    arguments.push("--"_Str);
-    arguments.push("--print"_Str);
-    arguments.push("native-static-libs"_Str);
+    if (target == BuildTarget::StaticLibrary) {
+        arguments.push("--"_Str);
+        arguments.push("--print"_Str);
+        arguments.push("native-static-libs"_Str);
+    }
+    return Ok(rstd::move(arguments));
+}
+
+auto invoke_cargo_build(const Provider&                   provider,
+                        const PackageMetadata&            metadata,
+                        const BuildRequest&               request,
+                        BuildTarget                       target,
+                        const ResolvedProcessEnvironment& environment,
+                        const Option<EventSink>& observer) -> ToolResult<LockedBuildOutput> {
+    if (request.jobs == usize {}) {
+        return Err(
+            lito::tools::ToolError::Message("Cargo build jobs must be greater than zero"_Str));
+    }
+    if (target == BuildTarget::StaticLibrary) {
+        if (metadata.library.is_none()) {
+            return Err(lito::tools::ToolError::Message(
+                rstd::format("Cargo package '{}' contains no library target", metadata.name)));
+        }
+        auto static_library = false;
+        for (const auto& crate_type : metadata.library->crate_types) {
+            if (crate_type.as_str() == "staticlib"_str) static_library = true;
+        }
+        if (! static_library) {
+            return Err(lito::tools::ToolError::Message(rstd::format(
+                "Cargo package '{}' library target '{}' does not declare crate-type 'staticlib'",
+                metadata.name,
+                metadata.library->name)));
+        }
+    } else if (metadata.binaries.is_empty()) {
+        return Err(lito::tools::ToolError::Message(
+            rstd::format("Cargo package '{}' contains no binary targets", metadata.name)));
+    }
+    auto lock      = rstd_try(lock_build_directory(request));
+    auto arguments = rstd_try(cargo_build_arguments(provider, request, target));
     emit_cargo(observer, EventKind::Build, request.alias.as_str(), request.work_root.as_path());
     auto output = rstd_try(invoke_cargo(arguments,
                                         environment,
@@ -943,16 +977,34 @@ auto build_static_library(const Provider&                   provider,
             rstd::move(output.standard_output),
             rstd::move(output.standard_error)));
     }
-    auto messages = rstd_try(parse_build_messages(output.standard_output.as_str(),
-                                                  output.standard_error.as_str(),
-                                                  metadata,
-                                                  request,
-                                                  archive_suffix));
-    auto archive  = rstd_try(canonical_owned_path(messages.archive->as_path(),
-                                                  request.target_directory.as_path(),
-                                                  "Cargo staticlib artifact"_str,
-                                                  true));
-    auto contents = rstd::fs::read(archive.as_path());
+    return Ok(LockedBuildOutput { rstd::move(lock), rstd::move(output) });
+}
+
+} // namespace lito::tools::cargo
+
+export namespace lito::tools::cargo
+{
+
+auto build_static_library(const Provider&                   provider,
+                          const PackageMetadata&            metadata,
+                          const BuildRequest&               request,
+                          ref<str>                          archive_suffix,
+                          const ResolvedProcessEnvironment& environment,
+                          const Option<EventSink>&          observer = None())
+    -> lito::tools::ToolResult<StaticLibrarySnapshot> {
+    auto        build    = rstd_try(invoke_cargo_build(
+        provider, metadata, request, BuildTarget::StaticLibrary, environment, observer));
+    const auto& output   = build.output;
+    auto        messages = rstd_try(parse_build_messages(output.standard_output.as_str(),
+                                                         output.standard_error.as_str(),
+                                                         metadata,
+                                                         request,
+                                                         archive_suffix));
+    auto        archive  = rstd_try(canonical_owned_path(messages.archive->as_path(),
+                                                         request.target_directory.as_path(),
+                                                         "Cargo staticlib artifact"_str,
+                                                         true));
+    auto        contents = rstd::fs::read(archive.as_path());
     if (contents.is_err()) {
         return Err(lito::tools::ToolError::Io("read Cargo staticlib artifact"_Str,
                                               PathBuf::from(archive.as_path()),
@@ -1097,85 +1149,11 @@ auto build_binaries(const Provider&                   provider,
                     const ResolvedProcessEnvironment& environment,
                     const Option<EventSink>&          observer = None())
     -> lito::tools::ToolResult<BinarySnapshot> {
-    if (request.jobs == usize {}) {
-        return Err(
-            lito::tools::ToolError::Message("Cargo build jobs must be greater than zero"_Str));
-    }
-    if (metadata.binaries.is_empty()) {
-        return Err(lito::tools::ToolError::Message(
-            rstd::format("Cargo package '{}' contains no binary targets", metadata.name)));
-    }
-    auto created = rstd::fs::create_dir_all(request.work_root.as_path());
-    if (created.is_err()) {
-        return Err(lito::tools::ToolError::Io("create Cargo work directory"_Str,
-                                              PathBuf::from(request.work_root.as_path()),
-                                              rstd::move(created).unwrap_err()));
-    }
-    auto lock_path = request.work_root.join(PathBuf::from("lock"_str).as_path());
-    auto lock_file = rstd::fs::File::create(lock_path.as_path());
-    if (lock_file.is_err()) {
-        return Err(lito::tools::ToolError::Io("open Cargo dependency lock"_Str,
-                                              PathBuf::from(lock_path.as_path()),
-                                              rstd::move(lock_file).unwrap_err()));
-    }
-    auto locked = rstd::fs::FileLock::acquire(rstd::move(lock_file).unwrap(),
-                                              rstd::fs::FileLockMode::Exclusive);
-    if (locked.is_err()) {
-        return Err(lito::tools::ToolError::Io("lock Cargo dependency"_Str,
-                                              PathBuf::from(lock_path.as_path()),
-                                              rstd::move(locked).unwrap_err()));
-    }
-    auto arguments = Vec<String>::make();
-    arguments.push(
-        rstd_try(cargo_path_text(provider.executable.as_path(), "Cargo executable"_str)));
-    rstd_try(append_cargo_source_config(arguments, request.source_config));
-    rstd_try(append_cargo_profile_arguments(arguments, request.profile));
-    arguments.push("build"_Str);
-    arguments.push("--manifest-path"_Str);
-    arguments.push(rstd_try(cargo_path_text(request.manifest.as_path(), "Cargo manifest"_str)));
-    arguments.push("--package"_Str);
-    arguments.push(request.package.clone());
-    arguments.push("--bins"_Str);
-    arguments.push("--profile"_Str);
-    arguments.push(request.profile.selected.value.clone());
-    arguments.push("--target"_Str);
-    arguments.push(request.target.clone());
-    arguments.push("--target-dir"_Str);
-    arguments.push(rstd_try(
-        cargo_path_text(request.target_directory.as_path(), "Cargo target directory"_str)));
-    arguments.push("--jobs"_Str);
-    arguments.push(rstd::format("{}", request.jobs));
-    arguments.push("--message-format"_Str);
-    arguments.push("json-render-diagnostics"_Str);
-    arguments.push("--locked"_Str);
-    if (request.offline) arguments.push("--offline"_Str);
-    if (! request.features.is_empty()) {
-        auto features = String::make();
-        for (usize index {}; index < request.features.len(); ++index) {
-            if (index != usize {}) features.push_ascii(u8(','));
-            features.push_str(request.features[index].as_str());
-        }
-        arguments.push("--features"_Str);
-        arguments.push(rstd::move(features));
-    }
-    if (! request.default_features) {
-        arguments.push("--no-default-features"_Str);
-    }
-    emit_cargo(observer, EventKind::Build, request.alias.as_str(), request.work_root.as_path());
-    auto output = rstd_try(invoke_cargo(arguments,
-                                        environment,
-                                        Some(metadata.workspace_root.as_path()),
-                                        true,
-                                        rstd::addressof(request.profile)));
-    if (output.exit_code != i32 {}) {
-        return Err(lito::tools::ToolError::Execution(
-            rstd::format("Cargo dependency '{}' build", request.alias),
-            output.exit_code,
-            rstd::move(output.standard_output),
-            rstd::move(output.standard_error)));
-    }
-    auto parsed    = rstd_try(parse_binary_messages(output.standard_output.as_str(), metadata));
-    auto artifacts = Vec<BinaryArtifactSnapshot>::with_capacity(parsed.artifacts.len());
+    auto        build  = rstd_try(invoke_cargo_build(
+        provider, metadata, request, BuildTarget::Binaries, environment, observer));
+    const auto& output = build.output;
+    auto        parsed = rstd_try(parse_binary_messages(output.standard_output.as_str(), metadata));
+    auto        artifacts = Vec<BinaryArtifactSnapshot>::with_capacity(parsed.artifacts.len());
     for (auto& artifact : parsed.artifacts) {
         auto executable = rstd_try(canonical_owned_path(artifact.executable.as_path(),
                                                         request.target_directory.as_path(),
