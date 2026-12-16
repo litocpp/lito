@@ -26,6 +26,7 @@ shown below:
 [package]
 name = "hello"
 version = "0.1.0"
+standard = "c++23"
 
 [lib]
 name = "hello"
@@ -58,21 +59,18 @@ export auto answer() -> int {
 Create `src/main.cppm`:
 
 ```cpp
-module;
-
-#include <cstdio>
-
 export module hello.app;
 import hello;
+import std;
 
 auto main() -> int {
-    std::puts("Hello from Lito");
+    std::cout << "Hello from Lito\n";
     return answer() == 42 ? 0 : 1;
 }
 ```
 
-The global module fragment contains the header include. The named module and imports remain
-isolated from header macros.
+`import hello;` makes the library's `answer()` function available. For `import std;`, Lito reads
+the selected standard library's module manifest and builds the module automatically.
 
 ## Build and run
 
@@ -97,6 +95,6 @@ lito build --profile release
 ./build/release/bin/hello/hello
 ```
 
-Use `--out DIRECTORY` when an integration owns the output root. See
+Use `--build-dir DIRECTORY` to choose a different output directory. See
 [build command options](../reference/cli/build-and-install.md) and
 [target fields](../reference/lito-toml/targets-and-sources.md).

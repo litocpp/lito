@@ -1,7 +1,25 @@
 # Dependencies and the lock file
 
-The manifest states requirements. `lito.lock` records the complete resolved package graph and exact
-source identities used to satisfy them. The lock file does not replace `lito.toml`.
+`lito.toml` declares which packages you need. Lito resolves those requirements and records the
+selected versions and sources in `lito.lock`.
+
+## Add a registry package
+
+Choose a package from the [Lito package registry](https://pkgs.litocpp.org/). For example,
+run these commands in your package directory to add `licolor` and inspect the dependency tree.
+
+```sh
+lito add licolor
+lito tree
+```
+
+`lito add` writes the dependency to `lito.toml`. To specify a version requirement, use
+`lito add licolor@0.1.7` in place of `lito add licolor`. The package provides the `licolor`
+module, so you can use `import licolor;` in your C++ sources.
+
+Use [`lito fetch`](../reference/cli/update-lock-and-config.md#lito-fetch) to download
+dependencies before building. Use [`lito update`](../reference/cli/update-lock-and-config.md#lito-update)
+to refresh the lock file within the requirements in your manifest.
 
 ## Package dependencies
 
@@ -39,12 +57,10 @@ Lito still reads the deprecated `visibility = "public" | "private" | "link"` fie
 packages, but new manifests and generated output use only `pub` and `usage`. Legacy visibility
 cannot be mixed with the new fields.
 
-When an ordinary dependency resolves to a package with a `[pmacro]` target, it becomes a host
-compiler input. The dependency key must equal the provider package name and is used directly by
-`[[pmacro::attr("package-name::macro")]]` or
-`[[pmacro::derive("package-name::macro")]]`. Pmacro dependencies accept source and feature fields
-but no `pub` or `usage`, and never enter the target link closure. Cross-target builds still compile and
-execute them with the host Clang toolchain.
+When a dependency provides a `[pmacro]` target, Lito builds and runs it on the host. Use the
+provider package name in `lito.toml` and its public macro scope in C++. For example, the package
+`rstd-macro` provides `rstd::Enum`. These dependencies accept source and feature fields but no
+`pub` or `usage`. See [Procedural macros](procedural-macros.md) for a complete example.
 
 ## Features on dependencies
 

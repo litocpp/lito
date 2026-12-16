@@ -252,6 +252,8 @@ to aggregate the files of a direct library dependency in a build script.
 
 ### Project safety checks
 
+See [Safety checks](../../guide/safety-checks.md) for a walkthrough with diagnostics and fixes.
+
 Enable the `safety` checker in the selected [root profile](profiles-features-and-conditions.md#profilename)
 or set `build.safety` in `lito-config.toml` to override the profile:
 
@@ -511,6 +513,9 @@ bodies remain library trust boundaries.
 
 ## `[pmacro]`
 
+See [Procedural macros](../../guide/procedural-macros.md) to build a provider and call it from
+another package.
+
 A package has at most one pmacro target and cannot also declare `[lib]`. The target accepts
 `module`, `sources`, `source-groups`, and `when` with the same source ownership rules as a C++
 library. It does not accept output names, linker options, install fields, or runtime resources.
@@ -667,9 +672,9 @@ can refer to later declarations in that block. It requires an enclosing namespac
 returned tokens precede its `AfterItem` emissions; emissions from a failed callback are discarded.
 These outputs enter the same compilation and do not write external files.
 
-Invocations use supported declaration positions and source spelling locations. Statement/expression/
-type-position macros, public mutable AST access, and arbitrary side files are not supported. The
-expansion depth is limited to 64 and generated output to 16 MiB per compilation.
+Use `pmacro::invoke` as a standalone declaration or a complete statement in a braced block.
+It cannot replace an expression or a type. Providers have no mutable AST access or arbitrary
+side-file output. The expansion depth is limited to 64 and generated output to 16 MiB per compilation.
 
 ## `[[bin]]`
 

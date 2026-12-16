@@ -11,6 +11,8 @@
   - [Dependencies and the lock file](guide/dependencies-and-lock.md)
   - [Profiles, features, and conditions](guide/profiles-features-and-conditions.md)
   - [Daily commands](guide/build-test-bench-format-and-doc.md)
+  - [Procedural macros](guide/procedural-macros.md)
+  - [Safety checks](guide/safety-checks.md)
   - [Generated sources and build tools](guide/generated-sources-and-build-tools.md)
   - [External dependencies](guide/external-dependencies.md)
   - [Install and runtime resources](guide/install-and-runtime-resources.md)
