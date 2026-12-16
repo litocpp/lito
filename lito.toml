@@ -4,7 +4,7 @@ members = ["third-party/zstd", "frontend", "core", "pack", "cpp", "tools", "tool
 default-members = ["cli"]
 
 [workspace.package]
-version = "0.8.20"
+version = "0.8.21"
 license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
@@ -19,15 +19,15 @@ lito-zstd = { path = "third-party/zstd" }
 licrypto = "0.2.2"
 liresto = "0.1.1"
 ligraph = "0.1.1"
-rstd-std = "0.1.17"
-rstd-nostd = "0.1.17"
-rstd-json = "0.1.17"
-rstd-serde = "0.1.17"
-rstd-bench = "0.1.17"
-rstd-toml = "0.1.17"
-rstd-argparse = "0.1.17"
-rstd-parse = "0.1.17"
-rstd-test = "0.1.17"
+rstd-std = "0.1.22"
+rstd-nostd = "0.1.22"
+rstd-json = "0.1.22"
+rstd-serde = "0.1.22"
+rstd-bench = "0.1.22"
+rstd-toml = "0.1.22"
+rstd-argparse = "0.1.22"
+rstd-parse = "0.1.22"
+rstd-test = "0.1.22"
 luato = "0.1.4"
 
 [workspace.external-sources.zstd]

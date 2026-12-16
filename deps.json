@@ -2,8 +2,8 @@
   "rstd": {
     "owner": "litocpp",
     "repo": "rstd",
-    "rev": "da57277fad164d0d21f8f3b1e02d6f25cb620aa0",
-    "narHash": "sha256-vhA6SElIZmZh+cSypWdsYwxnms3/e6n2msgcVCoR4Lw="
+    "rev": "1fa23d3865908894d1908d99571817a192a73f67",
+    "narHash": "sha256-lnhO85nq2ADl30G14HxTQKvOabJA485PltgKnHpm16U="
   },
   "ligraph": {
     "owner": "litocpp",
@@ -20,8 +20,8 @@
   "licrypto": {
     "owner": "litocpp",
     "repo": "licrypto",
-    "rev": "d02b90582663f2e1962714ae53fab2d3bc704571",
-    "narHash": "sha256-Qiqe5ijFx6dNmEToaF8Il4CAL9YW6XDfo5XjfclepZQ="
+    "rev": "678884350d35206b5a80a1fc1262168c18da6161",
+    "narHash": "sha256-F8PjL+GzZCZ0hn/pEbLu3WV7pAbQ+fhthErvanBOv6A="
   },
   "liresto": {
     "owner": "litocpp",

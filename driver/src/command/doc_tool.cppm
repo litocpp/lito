@@ -29,7 +29,7 @@ namespace lito
 {
 
 inline constexpr auto LITODOC_REPOSITORY = "https://github.com/litocpp/litodoc.git"_str;
-inline constexpr auto LITODOC_COMMIT     = "bafc796cd835ffcc5b313f6cea9445e212d32284"_str;
+inline constexpr auto LITODOC_COMMIT     = "e5b4d9c6cbb4c44aacf9c2113ffca826d83ad5b1"_str;
 
 auto json_protocol_contains(const Json& value, ref<str> key, u64 expected) -> bool {
     auto member = value.get(key);

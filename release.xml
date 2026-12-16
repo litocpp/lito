@@ -1,3 +1,15 @@
+<release version="0.8.21" date="2026-12-16">
+  <description>
+    <ul>
+      <li>Declare standalone npm packages at exact versions in [npm-dependencies] and pin their tarball URLs and SHA-512 digests in lito.lock.</li>
+      <li>Share verified npm archives and extracted files across projects and include the archives in offline source bundles.</li>
+      <li>Use lito.npm_dependencies in build scripts to bundle JavaScript with esbuild and copy files from npm packages without installing Node.js.</li>
+      <li>Evaluate host dependency conditions consistently in lito fetch and lito build.</li>
+      <li>Use rstd 0.1.22 comparison traits for package identities, semantic versions, and build actions.</li>
+      <li>Use Litodoc 0.3.1 for lito doc and bundle highlight.js from npm.</li>
+    </ul>
+  </description>
+</release>
 <release version="0.8.20" date="2026-12-15">
   <description>
     <ul>
