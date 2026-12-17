@@ -45,7 +45,7 @@ TEST_F(BuildEnvironment, HostProjectionKeepsPackageIndicesAndIndependentActiveIn
         "codegen"_Str,
         lito::manifest::TargetSourceManifest {},
         false,
-        true,
+        lito::manifest::BinaryRole::HostTool,
         Vec<String>::make(),
         Vec<lito::manifest::RuntimeResourceManifest>::make(),
         Option<lito::system::TargetPredicate> {}));
@@ -136,6 +136,10 @@ TEST_F(BuildEnvironment, HostPlacementKeepsWholeClosuresInTwoEnvironments) {
     EXPECT_TRUE(project.graph.packages[usize {}].host_view);
     EXPECT_FALSE(project.graph.packages[usize(2)].host_view);
     EXPECT_TRUE(project.selected_targets.is_empty());
+    ASSERT_EQ(project.host_tool_targets.len(), usize(1));
+    EXPECT_EQ(project.host_tool_targets[usize {}].package.as_str(), "shared-tool"_str);
+    ASSERT_EQ(host.host_tool_targets.len(), usize(1));
+    EXPECT_EQ(host.host_tool_targets[usize {}].package.as_str(), "isolated-tool"_str);
     ASSERT_EQ(host.selected_targets.len(), usize(1));
     EXPECT_EQ(host.selected_targets[usize {}].package.as_str(), "isolated-tool"_str);
     ASSERT_EQ(host.selected_package_names.len(), usize(2));

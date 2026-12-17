@@ -108,7 +108,7 @@ auto project_host_targets(const Vec<PackageTargetManifest>& targets) -> Vec<Pack
                 tool.name.clone(),
                 project_target_source(tool.source),
                 tool.link_stdlib,
-                tool.host_tool,
+                tool.role,
                 tool.required_features.clone(),
                 project_entries(tool.resources,
                                 [](const auto& resource) {

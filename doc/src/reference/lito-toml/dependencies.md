@@ -97,7 +97,8 @@ version = "1.0.0"
 usage = "tool"
 ```
 
-The provider must expose a `[[bin]]` with `host-tool = true`. Lito builds it and its library
+The provider must expose a [binary](targets-and-sources.md#bin) with `host-tool = true`
+or `host-tool = "both"`. Lito builds the tool and its library
 dependencies for the host, including during cross-compilation. Tool consumption contributes no
 target headers, modules, definitions, or link inputs, even when the provider also exposes a library.
 Combine `tool` with `compile` and/or `link` to also consume the provider's library:

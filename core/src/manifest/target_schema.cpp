@@ -811,21 +811,21 @@ auto parse_runnable_targets_impl(Option<Vec<T>>                   value,
                                                       link_stdlib,
                                                       rstd::move(predicate)));
         } else if (kind == lito::package::PackageTargetKind::Binary) {
-            auto host_tool = wire.host_tool;
+            const auto role = wire.binary_role;
             if (wire.required_features.is_some() && wire.required_features->is_empty()) {
                 return Err(ManifestSchemaError::Domain(
                     rstd::format("{}.required-features must not be empty", context.as_str())));
             }
             auto required  = rstd::move(wire.required_features).unwrap_or(Vec<String>::make());
             auto resources = rstd_try(parse_runtime_resources(rstd::move(wire.resources), path));
-            if (host_tool && ! resources.is_empty()) {
+            if (role != BinaryRole::Target && ! resources.is_empty()) {
                 return Err(ManifestSchemaError::Domain(rstd::format(
                     "{}.resources are not allowed for a host-tool binary", context.as_str())));
             }
             result.push(PackageTargetManifest::Binary(rstd::move(name),
                                                       rstd::move(source),
                                                       link_stdlib,
-                                                      host_tool,
+                                                      role,
                                                       rstd::move(required),
                                                       rstd::move(resources),
                                                       rstd::move(predicate)));

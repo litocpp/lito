@@ -681,6 +681,10 @@ side-file output. The expansion depth is limited to 64 and generated output to 1
 A package can declare multiple binaries.
 
 - `name` is required.
+- `host-tool` defaults to `false` for ordinary binaries. Use `true` for a tool available only to
+  build scripts. Use `"both"` to also build, run and install the same binary as an ordinary target.
+  Both tool modes exclude `resources`. A tool dependency always runs on the host. Lito can reuse
+  the same executable when the target and host build environments match.
 - `required-features` is an optional non-empty array of distinct features declared by this package.
   All listed features must be enabled after feature resolution. Listing a feature does not enable it.
   Lito skips disabled binaries during builds, host-tool discovery and installation. Selecting a

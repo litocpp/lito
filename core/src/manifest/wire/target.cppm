@@ -5,6 +5,7 @@ export module lito.core:manifest.wire.target;
 
 import rstd;
 import rstd.serde;
+import :manifest.target;
 import :manifest.wire;
 import :manifest.wire.common;
 
@@ -49,7 +50,7 @@ struct TargetFields : TargetSource {
     Option<String>                artifact;
     Vec<String>                   linker_options;
     bool                          link_stdlib { true };
-    bool                          host_tool {};
+    BinaryRole                    binary_role { BinaryRole::Target };
     Option<Vec<String>>           required_features;
     bool                          llvm_dev {};
     bool                          attribute_only {};
@@ -76,6 +77,20 @@ using BenchmarkTarget = Target<TargetKind::Benchmark>;
 
 export namespace rstd
 {
+
+template<>
+struct Impl<serde::Deserialize, lito::manifest::BinaryRole> {
+    template<typename D>
+    static auto deserialize(D& d) -> Result<lito::manifest::BinaryRole, typename D::error_type> {
+        using lito::manifest::BinaryRole;
+        if (d.kind() == serde::ValueKind::Boolean) {
+            if (rstd_try(d.deserialize_bool())) return Ok(BinaryRole::HostTool);
+            return Ok(BinaryRole::Target);
+        }
+        if (rstd_try(d.deserialize_string()) == "both"_str) return Ok(BinaryRole::Both);
+        return Err(d.invalid_value("expected a boolean or 'both'"_str));
+    }
+};
 
 template<>
 struct Impl<serde::Deserialize, lito::manifest::wire::PluginOutput> {
@@ -147,14 +162,15 @@ struct Impl<serde::Deserialize, lito::manifest::wire::Target<Kind>> {
             auto link_stdlib = serde::DefaultedField<bool>("link-stdlib"_str, true);
             if constexpr (Kind == TargetKind::Binary) {
                 auto target = serde::OptionalField<lito::manifest::wire::Predicate>("target"_str);
-                auto host_tool = serde::DefaultedField<bool>("host-tool"_str, false);
+                auto host_tool = serde::DefaultedField<lito::manifest::BinaryRole>(
+                    "host-tool"_str, lito::manifest::BinaryRole::Target);
                 auto resources = serde::OptionalField<Vec<lito::manifest::wire::RuntimeResource>>(
                     "resources"_str);
                 auto required = serde::OptionalField<Vec<String>>("required-features"_str);
                 rstd_try(read(name, link_stdlib, target, host_tool, resources, required));
                 result.required_features = required.take();
                 result.target            = target.take();
-                result.host_tool         = host_tool.take();
+                result.binary_role       = host_tool.take();
                 result.resources         = resources.take();
             } else if constexpr (Kind == TargetKind::Cdylib) {
                 auto target   = serde::OptionalField<lito::manifest::wire::Predicate>("target"_str);

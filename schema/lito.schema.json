@@ -651,7 +651,8 @@
           "$ref": "#/definitions/targetPredicate"
         },
         "host-tool": {
-          "type": "boolean",
+          "oneOf": [{ "type": "boolean" }, { "enum": ["both"] }],
+          "description": "Use true for a host tool only or 'both' for a regular binary that also provides a host tool.",
           "default": false
         },
         "required-features": {

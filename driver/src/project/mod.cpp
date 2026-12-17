@@ -938,7 +938,8 @@ auto resolve_project_metadata(ResolvedProjectSession         session,
                                                       rstd::move(external_usage.usage),
                                                       rstd::move(external_usage.sources),
                                                       toolchain.argument_parser(),
-                                                      project.documentation_targets.as_slice());
+                                                      project.documentation_targets.as_slice(),
+                                                      project.host_tool_targets.as_slice());
     if (metadata.is_err()) {
         return Err(rstd::into<ProjectError>(rstd::move(metadata).unwrap_err()));
     }

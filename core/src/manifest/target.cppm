@@ -92,6 +92,13 @@ class LibraryOutput {
     RSTD_ENUM(LibraryOutput, (Static, (String artifact;)), (Shared, (String artifact;)))
 };
 
+enum class BinaryRole
+{
+    Target,
+    HostTool,
+    Both,
+};
+
 class PackageTargetManifest {
     RSTD_ENUM(PackageTargetManifest,
               (Library,
@@ -103,7 +110,7 @@ class PackageTargetManifest {
                 Vec<PluginOutputManifest>                      outputs;)),
               (ProcMacro, (String name; TargetSourceManifest source;)),
               (Binary,
-               (String name; TargetSourceManifest source; bool link_stdlib; bool host_tool;
+               (String name; TargetSourceManifest source; bool link_stdlib; BinaryRole role;
                 Vec<String> required_features;
                 Vec<RuntimeResourceManifest>                                     resources;
                 Option<TargetPredicate>                                          target;)),
@@ -221,7 +228,11 @@ auto package_target_links_stdlib(const PackageTargetManifest& target) noexcept -
 }
 
 auto package_target_is_host_tool(const PackageTargetManifest& target) noexcept -> bool {
-    return target.is_Binary() && target.as_Binary().host_tool;
+    return target.is_Binary() && target.as_Binary().role != BinaryRole::Target;
+}
+
+auto package_target_is_host_only(const PackageTargetManifest& target) noexcept -> bool {
+    return target.is_Binary() && target.as_Binary().role == BinaryRole::HostTool;
 }
 
 auto package_target_attachments(const PackageTargetManifest& target) noexcept

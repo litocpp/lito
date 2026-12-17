@@ -69,6 +69,7 @@ struct ResolvedPackageSelection {
     Vec<PackageTargetId>          selected_targets;
     Vec<PackageTargetId>          documentation_targets;
     Vec<PackageTargetId>          effective_targets;
+    Vec<PackageTargetId>          host_tool_targets;
     Vec<UnavailablePackageTarget> unavailable_targets;
     EffectiveLanguageStandards    standards;
 };
@@ -148,7 +149,7 @@ auto append_selected_targets(Vec<PackageTargetId>&          output,
                              PackageRootSelection mode = PackageRootSelection::Targets) -> bool {
     auto selected = false;
     for (const auto& target : package.manifest.targets) {
-        if (lito::manifest::package_target_is_host_tool(target)) continue;
+        if (lito::manifest::package_target_is_host_only(target)) continue;
         const auto kind                   = lito::manifest::package_target_kind(target);
         const auto native_install_library = purpose == PackageSelectionPurpose::Install &&
                                             role != ProjectRootRole::AssociatedTest &&
@@ -430,7 +431,7 @@ auto select_resolved_packages(ResolvedPackageGraph               graph,
     const auto unavailable_start = unavailable_targets.len();
     for (const auto& package : graph.packages) {
         for (const auto& candidate : package.manifest.targets) {
-            if (! candidate.is_Binary() || lito::manifest::package_target_is_host_tool(candidate))
+            if (! candidate.is_Binary() || lito::manifest::package_target_is_host_only(candidate))
                 continue;
             auto missing = missing_target_feature(candidate, package.features);
             if (missing.is_none()) continue;
@@ -910,7 +911,12 @@ auto merge_host_build_selection(ResolvedPackageSelection& project,
         auto& names = placements[index].shared ? shared_packages : isolated_packages;
         for (auto package : closures[index])
             names.insert(host.graph.packages[package].manifest.name.clone(), empty {});
-        if (! placements[index].shared) isolated_targets.push(placements[index].target.clone());
+        const auto& placement = placements[index];
+        if (placement.target.kind == PackageTargetKind::Binary) {
+            auto& owner = placement.shared ? project : host;
+            owner.host_tool_targets.push(placement.target.clone());
+        }
+        if (! placement.shared) isolated_targets.push(placement.target.clone());
     }
     for (const auto& name : host.selected_package_names) {
         if (! shared_packages.contains_key(name.as_str())) continue;

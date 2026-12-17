@@ -76,7 +76,8 @@ auto adapt_package_graph_metadata(lito::package::ResolvedPackageGraph        gra
                                   ExternalUsageCatalog                       external_usage,
                                   ExternalSourceRootCatalog                  external_sources,
                                   const CppArgumentParser&                   argument_parser,
-                                  slice<lito::package::PackageTargetId>      metadata_targets = {})
+                                  slice<lito::package::PackageTargetId>      metadata_targets  = {},
+                                  slice<lito::package::PackageTargetId>      host_tool_targets = {})
     -> lito::package::PackageResult<PackageMetadata>;
 
 auto append_package_sources(PackageSpec& package, Vec<ResolvedTargetSources> source_sets)

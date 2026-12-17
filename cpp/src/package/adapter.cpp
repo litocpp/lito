@@ -927,11 +927,11 @@ auto library_targets(const lito::package::ResolvedPackageGraph& graph)
     return result;
 }
 
-auto selected_target(const Vec<lito::package::PackageTargetId>& selected,
-                     const lito::package::PackageTargetId&      target) -> bool {
-    return selected.iter().any([&](auto candidate) {
-        return (*candidate) == target;
-    });
+auto selected_target(slice<lito::package::PackageTargetId> selected,
+                     const lito::package::PackageTargetId& target) -> bool {
+    for (const auto& candidate : selected)
+        if (candidate == target) return true;
+    return false;
 }
 
 auto resolve_source_groups(usize                                       package_index,
@@ -1101,7 +1101,8 @@ auto adapt_package_graph_metadata(lito::package::ResolvedPackageGraph        gra
                                   ExternalUsageCatalog                       external_usage,
                                   ExternalSourceRootCatalog                  external_sources,
                                   const CppArgumentParser&                   argument_parser,
-                                  slice<lito::package::PackageTargetId>      metadata_targets)
+                                  slice<lito::package::PackageTargetId>      metadata_targets,
+                                  slice<lito::package::PackageTargetId>      host_tool_targets)
     -> lito::package::PackageResult<PackageMetadata> {
     if (! is_supported_cpp_standard(configuration.language_standard.as_str()) ||
         configuration.toolchain.cxx.is_empty() || configuration.toolchain.ld.is_empty() ||
@@ -1376,7 +1377,7 @@ auto adapt_package_graph_metadata(lito::package::ResolvedPackageGraph        gra
                 .name    = String::make(lito::manifest::package_target_name(manifest_target)),
             };
             if (lito::manifest::package_target_is_conditional(manifest_target) &&
-                ! selected_target(available_targets, id)) {
+                ! selected_target(available_targets.as_slice(), id)) {
                 continue;
             }
             auto& source = lito::manifest::package_target_source(manifest_target);
@@ -1430,6 +1431,8 @@ auto adapt_package_graph_metadata(lito::package::ResolvedPackageGraph        gra
             // A selected Wasm archive also produces a standalone module linked with -nostdlib.
             const bool wasm_archive = format == lito::artifact::Format::WebAssembly &&
                                       artifact_kind == ArtifactKind::StaticLibrary;
+            const bool host_tool    = kind == lito::package::PackageTargetKind::Binary &&
+                                      selected_target(host_tool_targets, id);
             targets.push(ResolvedTarget {
                 .id                      = rstd::move(id),
                 .package_source_identity = package.source_identity.clone(),
@@ -1439,7 +1442,7 @@ auto adapt_package_graph_metadata(lito::package::ResolvedPackageGraph        gra
                     String::make(lito::manifest::package_target_artifact_name(manifest_target)),
                 .link_stdlib =
                     ! wasm_archive && lito::manifest::package_target_links_stdlib(manifest_target),
-                .host_tool = lito::manifest::package_target_is_host_tool(manifest_target),
+                .host_tool = host_tool,
                 .llvm_dev = manifest_target.is_Plugin() ||
                             (manifest_target.is_Library() && manifest_target.as_Library().llvm_dev),
                 .source   = rstd::move(source),
@@ -1525,7 +1528,7 @@ auto adapt_package_graph_metadata(lito::package::ResolvedPackageGraph        gra
         const auto& consumer = targets[consumer_index];
         if ((consumer.artifact_kind != ArtifactKind::TestExecutable &&
              consumer.artifact_kind != ArtifactKind::BenchmarkExecutable) ||
-            ! selected_target(selected_targets, consumer.id)) {
+            ! selected_target(selected_targets.as_slice(), consumer.id)) {
             continue;
         }
         for (const auto& declaration : consumer.attachments) {

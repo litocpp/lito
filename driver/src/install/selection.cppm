@@ -199,7 +199,7 @@ auto resolve_install_targets(const lito::manifest::PackageManifest&     package,
             continue;
         auto predicate = lito::manifest::package_target_predicate(candidate);
         if (predicate.is_some() && ! (*predicate)->matches(target)) continue;
-        if (lito::manifest::package_target_is_host_tool(candidate) ||
+        if (lito::manifest::package_target_is_host_only(candidate) ||
             lito::package::missing_target_feature(candidate, features).is_some())
             continue;
         const auto product = kind == lito::package::PackageTargetKind::Binary
