@@ -50,6 +50,11 @@ struct NamedRegistryConfig {
     lito::registry::RegistryFixedEndpoint         api;
     Option<lito::registry::RegistryDataEndpoints> mirror;
     Option<RegistryBearerToken>                   token;
+    Option<String>                                prefix_map_name;
+
+    auto effective_prefix_map_name() const noexcept -> ref<str> {
+        return prefix_map_name.is_some() ? prefix_map_name->as_str() : name.as_str();
+    }
 
     auto clone() const -> NamedRegistryConfig {
         return NamedRegistryConfig {
@@ -60,6 +65,7 @@ struct NamedRegistryConfig {
             .mirror    = mirror.is_some() ? Some(mirror->clone())
                                           : Option<lito::registry::RegistryDataEndpoints> {},
             .token     = token.is_some() ? Some(token->clone()) : Option<RegistryBearerToken> {},
+            .prefix_map_name = as<Clone>(prefix_map_name).clone(),
         };
     }
 
@@ -268,10 +274,24 @@ auto parse_named_registry(ref<str> name, const Toml& value)
     }
     auto context     = rstd::format("registries.{}", name);
     auto value_table = rstd_try(table(value, context.as_str()));
-    rstd_try(reject_unknown(
-        *value_table,
-        context.as_str(),
-        { "identity"_str, "index"_str, "download"_str, "api"_str, "mirror"_str, "token"_str }));
+    rstd_try(reject_unknown(*value_table,
+                            context.as_str(),
+                            { "identity"_str,
+                              "index"_str,
+                              "download"_str,
+                              "api"_str,
+                              "mirror"_str,
+                              "token"_str,
+                              "prefix-map-name"_str }));
+    auto prefix = Option<String> {};
+    if (value.get("prefix-map-name"_str).is_some()) {
+        auto text = rstd_try(required_string(value, "prefix-map-name"_str, context.as_str()));
+        if (! valid_registry_config_name(text))
+            return Err(lito::config::ConfigError::Schema(rstd::format(
+                "{}.prefix-map-name must use 1 to 64 lowercase ASCII letters, digits, '-' or '_'",
+                context)));
+        prefix = Some(String::make(text));
+    }
     auto identity_field = rstd::format("{}.identity", context);
     auto identity       = parse_registry_value<lito::registry::RegistryId>(
         rstd_try(required_string(value, "identity"_str, context.as_str())),
@@ -289,12 +309,13 @@ auto parse_named_registry(ref<str> name, const Toml& value)
         mirror = Some(rstd_try(parse_data_endpoints(**mirror_value, mirror_context.as_str())));
     }
     return Ok(lito::config::NamedRegistryConfig {
-        .name      = String::make(name),
-        .identity  = rstd_try(rstd::move(identity)),
-        .endpoints = rstd_try(parse_data_endpoints(value, context.as_str())),
-        .api       = rstd_try(parse_fixed_endpoint(value, "api"_str, context.as_str())),
-        .mirror    = rstd::move(mirror),
-        .token     = rstd_try(parse_bearer_token(value, context.as_str())),
+        .name            = String::make(name),
+        .identity        = rstd_try(rstd::move(identity)),
+        .endpoints       = rstd_try(parse_data_endpoints(value, context.as_str())),
+        .api             = rstd_try(parse_fixed_endpoint(value, "api"_str, context.as_str())),
+        .mirror          = rstd::move(mirror),
+        .token           = rstd_try(parse_bearer_token(value, context.as_str())),
+        .prefix_map_name = rstd::move(prefix),
     });
 }
 

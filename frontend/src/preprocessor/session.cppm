@@ -467,6 +467,16 @@ private:
         return token.clone();
     }
 
+    auto current_presumed_path(SourceId source) const -> Option<rstd::path::PathBuf> {
+        auto cursor = line_mappings_.len();
+        while (cursor > usize {}) {
+            const auto& mapping = line_mappings_[--cursor];
+            if (mapping.source == source && mapping.path.is_some())
+                return Some(mapping.path->clone());
+        }
+        return None();
+    }
+
     auto materialize_source_token(const ScanFileStorage& storage, SourceId source, usize index)
         -> Token {
         ++raw_statistics_.token_clones;
@@ -914,7 +924,11 @@ private:
             index = operation.kind == MacroReplacementOperationKind::VaOpt ? operation.end
                                                                            : index + usize(1);
         }
-        for (auto& token : result) token.expansion = origin.expansion;
+        for (auto& token : result) {
+            token.expansion = origin.expansion;
+            if (origin.presumed_path.is_some() || token.presumed_path.is_some())
+                token.presumed_path = as<Clone>(origin.presumed_path).clone();
+        }
         return Ok(rstd::move(result));
     }
 
@@ -995,39 +1009,19 @@ private:
         return as<BuiltinProvider>(builtin_provider_).evaluate(key);
     }
 
-    auto include_query(const Token& origin, bool include_next, const ScratchTokenVec& argument)
-        -> Result<bool> {
-        for (const auto& token : argument) {
-            if (token.text.utf8().is_err())
-                return Err(failure("header name requires UTF-8 text"_str, token.expansion));
-        }
+    auto include_query(const Token&    origin,
+                       bool            include_next,
+                       ScratchTokenVec argument,
+                       DisabledMacros& disabled) -> Result<bool> {
         if (include_stack_.is_empty()) {
             return Err(failure("include query has no current source"_str, origin.expansion));
         }
         auto kind   = include_next ? IncludeKind::NextQuoted : IncludeKind::Quoted;
-        auto header = String::make();
-        if (argument.len() == usize(1) && argument[usize {}].kind == TokenKind::StringLiteral) {
-            auto text  = argument[usize {}].text.utf8().unwrap();
-            auto bytes = text.as_bytes();
-            if (bytes.len() < usize(2))
-                return Err(failure("invalid include query"_str, origin.expansion));
-            auto inside = text.get(usize(1), text.len() - usize(1));
-            if (inside.is_none())
-                return Err(failure("invalid include query"_str, origin.expansion));
-            header = String::make(*inside);
-        } else if (argument.len() >= usize(2) && argument[usize {}].text == "<"_str &&
-                   argument[argument.len() - usize(1)].text == ">"_str) {
-            kind = include_next ? IncludeKind::NextAngled : IncludeKind::Angled;
-            for (auto index = usize(1); index + usize(1) < argument.len(); ++index) {
-                header.push_str(argument[index].text.utf8().unwrap());
-            }
-        } else {
-            return Err(
-                failure("include query requires a quoted or angled header"_str, origin.expansion));
-        }
+        auto header = expanded_include_name(rstd::move(argument), disabled, kind, origin.expansion);
+        if (header.is_err()) return Err(rstd::move(header).unwrap_err());
         const auto& frame   = include_stack_[include_stack_.len() - usize(1)];
         auto        request = IncludeRequest {
-            .name                  = rstd::move(header),
+            .name                  = rstd::move(header).unwrap(),
             .kind                  = kind,
             .including_path        = rstd::path::PathBuf::from(sources_.path(frame.source)),
             .previous_search_index = frame.search_index,
@@ -1117,20 +1111,18 @@ private:
                 if (file || file_name || base_file) {
                     auto source =
                         base_file ? include_stack_[usize {}].source : token.expansion.source;
-                    auto path = ! base_file && token.presumed_path.is_some()
-                                    ? token.presumed_path->as_path()
-                                    : sources_.path(source);
-                    if (file_name && path.file_name().is_some()) {
-                        auto text = (*path.file_name()).to_str();
-                        if (text.is_some()) {
-                            output.push(string_token(*text, token));
-                            continue;
-                        }
-                    }
-                    auto text = path.to_str();
+                    auto        base_path = base_file && source != token.expansion.source
+                                                ? current_presumed_path(source)
+                                                : Option<rstd::path::PathBuf> {};
+                    const auto& presumed =
+                        source == token.expansion.source ? token.presumed_path : base_path;
+                    auto path = presumed.is_some() ? presumed->as_path() : sources_.path(source);
+                    auto text = file_name && path.file_name().is_some() ? path.file_name()->to_str()
+                                                                        : path.to_str();
                     if (text.is_none())
                         return Err(failure("source path is not valid UTF-8"_str, token.expansion));
-                    output.push(string_token(*text, token));
+                    auto mapped = as<BuiltinProvider>(builtin_provider_).file_path(*text);
+                    output.push(string_token(mapped.is_some() ? mapped->as_str() : *text, token));
                     continue;
                 }
                 auto date = token.text.matches<DateBuiltin>();
@@ -1195,7 +1187,8 @@ private:
                     }
                     auto value = Result<i64>(Ok(i64 {}));
                     if (include_builtin) {
-                        auto included = include_query(token, include_next, arguments[usize {}]);
+                        auto included = include_query(
+                            token, include_next, rstd::move(arguments[usize {}]), disabled);
                         if (included.is_err()) return Err(rstd::move(included).unwrap_err());
                         value = Ok(i64(*included));
                     } else if (embed_builtin) {
@@ -1638,6 +1631,19 @@ private:
         return as<PreprocessedTokenConsumer>(consumer_).consume(output.as_slice());
     }
 
+    auto expanded_include_name(ScratchTokenVec line,
+                               DisabledMacros& disabled,
+                               IncludeKind&    kind,
+                               SourceLocation  location) -> Result<String> {
+        if ((line.len() == usize(1) && line[usize {}].kind == TokenKind::StringLiteral) ||
+            (line.len() >= usize(2) && line[usize {}].text == "<"_str &&
+             line[line.len() - usize(1)].text == ">"_str))
+            return include_name(line.as_slice(), kind, location);
+        auto expanded = expand(rstd::move(line), disabled);
+        if (expanded.is_err()) return Err(rstd::move(expanded).unwrap_err());
+        return include_name(expanded->as_slice(), kind, location);
+    }
+
     auto include_name(slice<Token> line, IncludeKind& kind, SourceLocation location)
         -> Result<String> {
         for (const auto& token : line) {
@@ -1712,21 +1718,9 @@ private:
                         bool            next,
                         SourceLocation  location,
                         bool            import_once = false) -> Result<empty> {
-        auto direct_header =
-            line.len() == usize(1) && line[usize {}].kind == TokenKind::StringLiteral;
-        direct_header =
-            direct_header || (line.len() >= usize(2) && line[usize {}].text == "<"_str &&
-                              line[line.len() - usize(1)].text == ">"_str);
-        auto expanded = Result<ScratchTokenVec>(Ok(scratch_tokens()));
-        if (! direct_header) {
-            auto disabled = disabled_macros();
-            expanded      = expand(rstd::move(line), disabled);
-            if (expanded.is_err()) return Err(rstd::move(expanded).unwrap_err());
-        } else {
-            expanded = Ok(rstd::move(line));
-        }
-        auto kind = next ? IncludeKind::NextQuoted : IncludeKind::Quoted;
-        auto name = include_name(expanded->as_slice(), kind, location);
+        auto disabled = disabled_macros();
+        auto kind     = next ? IncludeKind::NextQuoted : IncludeKind::Quoted;
+        auto name     = expanded_include_name(rstd::move(line), disabled, kind, location);
         if (name.is_err()) return Err(rstd::move(name).unwrap_err());
         const auto& frame = include_stack_[include_stack_.len() - usize(1)];
         auto        resolved =
@@ -2136,15 +2130,7 @@ private:
                     }
                     presumed = Some(rstd::path::PathBuf::from(*inner));
                 } else {
-                    auto mapping_cursor = line_mappings_.len();
-                    while (mapping_cursor > usize {}) {
-                        --mapping_cursor;
-                        const auto& mapping = line_mappings_[mapping_cursor];
-                        if (mapping.source == source && mapping.path.is_some()) {
-                            presumed = Some(rstd::path::PathBuf::from(mapping.path->as_path()));
-                            break;
-                        }
-                    }
+                    presumed = current_presumed_path(source);
                 }
                 auto physical  = end < (*loaded)->tokens.len()
                                      ? (*loaded)->token(source, end).location().line + usize(1)

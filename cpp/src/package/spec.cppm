@@ -93,6 +93,7 @@ struct CSourceCompileContext : DefaultInClass<CSourceCompileContext, Clone> {
 struct CompileContext {
     String                        id;
     String                        scan_id;
+    String                        standard_library_id;
     LanguageCompileContext        language;
     Option<CSourceCompileContext> c_source;
     Vec<String>                   external_identities;
@@ -102,10 +103,17 @@ struct CompileContext {
         return accepts_build_plugin && language.is_Cpp();
     }
 
+    auto standard_library_identity() const noexcept -> ref<str> {
+        return standard_library_id.is_empty() ? id.as_str() : standard_library_id.as_str();
+    }
+
+    auto for_standard_library() const -> CompileContext;
+
     auto clone() const -> CompileContext {
         return CompileContext {
             .id                   = id.clone(),
             .scan_id              = scan_id.clone(),
+            .standard_library_id  = standard_library_id.clone(),
             .language             = as<Clone>(language).clone(),
             .c_source             = as<Clone>(c_source).clone(),
             .external_identities  = as<Clone>(external_identities).clone(),

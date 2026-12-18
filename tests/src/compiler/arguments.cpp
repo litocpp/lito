@@ -254,6 +254,50 @@ TEST(CompilerArguments, ReportsMissingAndEmptyValuesAtTheParserBoundary) {
     EXPECT_TRUE(empty_error.as_Argument().source.is_EmptyValue());
 }
 
+TEST(CompilerArguments, ParsesOrderedPathMappingsForBothLanguages) {
+    auto parser = make_clang_cpp_argument_parser();
+    ASSERT_TRUE(parser.is_ok());
+    auto flags  = strings("-fdebug-prefix-map=/checkout=/virtual=root"_str,
+                          "-ffile-prefix-map=/checkout/="_str,
+                          "-fmacro-prefix-map==src/"_str,
+                          "-fmacro-prefix-map==second/"_str,
+                          "-ffile-reproducible"_str,
+                          "-fno-file-reproducible"_str);
+    auto parsed = parser->parse(flags, "CXXFLAGS"_str);
+    auto direct = parser->parse_c(flags, "CFLAGS"_str);
+    ASSERT_TRUE(parsed.is_ok() && direct.is_ok());
+    auto projected = c::CArgumentLayer {};
+    for (const auto& occurrence : parsed->occurrences) {
+        auto item = cpp::project_cpp_compiler_argument_to_c(occurrence);
+        ASSERT_TRUE(item.is_some());
+        projected.occurrences.push(rstd::move(item).unwrap());
+    }
+    auto base   = c::make_c_options({}, manifest::CStandard::C17);
+    auto first  = c::apply_c_option_layer(base.clone(), rstd::move(direct).unwrap());
+    auto second = c::apply_c_option_layer(base.clone(), rstd::move(projected));
+    ASSERT_TRUE(first.is_ok() && second.is_ok());
+    EXPECT_EQ(c::c_compile_identity(*first).as_str(), c::c_compile_identity(*second).as_str());
+    EXPECT_TRUE(first->vendor.is_empty());
+    auto common = first->common.clone();
+    EXPECT_EQ(common.file_reproducible, Some(false));
+    ASSERT_EQ(common.prefix_maps.len(), usize(4));
+    EXPECT_EQ(common.prefix_maps[usize {}].kind, compiler::PrefixMapKind::Debug);
+    EXPECT_EQ(common.prefix_maps[usize {}].to.as_str(), "/virtual=root"_str);
+    EXPECT_EQ(common.prefix_maps[usize(1)].kind, compiler::PrefixMapKind::File);
+    EXPECT_TRUE(common.prefix_maps[usize(1)].to.is_empty());
+    EXPECT_TRUE(common.prefix_maps[usize(2)].from.is_empty());
+    EXPECT_EQ(common.prefix_maps[usize(2)].to.as_str(), "src/"_str);
+    EXPECT_EQ(common.prefix_maps[usize(3)].to.as_str(), "second/"_str);
+
+    auto invalid = parser->parse(strings("-ffile-prefix-map=bad"_str), "CXXFLAGS"_str);
+    ASSERT_TRUE(invalid.is_err());
+    auto error = rstd::move(invalid).unwrap_err();
+    ASSERT_TRUE(error.is_Message());
+    EXPECT_TRUE(error.as_Message().message.as_str().contains("CXXFLAGS"_str));
+    EXPECT_TRUE(error.as_Message().message.as_str().contains("OLD=NEW"_str));
+    EXPECT_TRUE(parser->parse_c(strings("-fmacro-prefix-map=bad"_str), "CFLAGS"_str).is_err());
+}
+
 TEST(CompilerArguments, DecodesFiniteVisibilityValuesAtTheBindingBoundary) {
     auto parser = make_clang_cpp_argument_parser();
     ASSERT_TRUE(parser.is_ok());

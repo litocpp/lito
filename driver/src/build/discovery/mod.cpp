@@ -925,7 +925,7 @@ auto discover_sources(const cpp::PackageMetadata&    package,
                 graph.register_project_unit(candidate.target,
                                             candidate.source.canonical_path.as_path(),
                                             context.scan_id.as_str(),
-                                            context.id.as_str());
+                                            context.standard_library_identity());
             if (candidate.source.scan_artifact.is_none() && ! provisional_scans.is_empty()) {
                 auto key = provisional_scan_key(candidate.target, candidate.source, context);
                 candidate.source.scan_artifact = provisional_scans.remove(key.as_str());
@@ -1168,7 +1168,7 @@ auto discover_sources(const cpp::PackageMetadata&    package,
                 graph.register_project_unit(candidate.target,
                                             candidate.source.canonical_path.as_path(),
                                             context.scan_id.as_str(),
-                                            context.id.as_str());
+                                            context.standard_library_identity());
         }
         progress.advance(graph);
         if (finish) {

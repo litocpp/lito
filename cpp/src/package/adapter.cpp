@@ -458,9 +458,40 @@ auto validate_package_metadata_arguments(const lito::manifest::PackageManifest& 
     return Ok(empty {});
 }
 
-auto package_compile_metadata(const lito::package::ResolvedPackage& package)
+auto package_macro_path(const lito::package::ResolvedPackage& package,
+                        slice<RegistryPrefixName>             registry_prefixes)
+    -> Option<compiler::PathPrefixMap> {
+    auto root = package.manifest.root.as_path().to_str();
+    // Clang splits the mapping at the first '=' and has no escape for it.
+    if (root.is_none() || root->is_empty() || root->contains("="_str)) return None();
+    auto from = String::make(*root);
+    if (! root->ends_with("/"_str) && ! root->ends_with("\\"_str)) from.push_str("/"_str);
+    auto prefix = "local"_str;
+    auto name   = package.manifest.name.as_str();
+    if (package.source.registry.is_some()) {
+        const auto& id = package.source.registry->release.package;
+        prefix         = "registry"_str;
+        name           = id.name.as_str();
+        for (const auto& entry : registry_prefixes) {
+            if (*entry.identity == id.registry) {
+                prefix = entry.name;
+                break;
+            }
+        }
+    }
+    return Some(compiler::PathPrefixMap {
+        .kind            = compiler::PrefixMapKind::Macro,
+        .from            = rstd::move(from),
+        .to              = rstd::format("/{}/{}/", prefix, name),
+        .package_default = true,
+    });
+}
+
+auto package_compile_metadata(const lito::package::ResolvedPackage& package,
+                              slice<RegistryPrefixName>             registry_prefixes)
     -> PackageCompileMetadata {
-    auto result = PackageCompileMetadata {};
+    auto result       = PackageCompileMetadata {};
+    result.macro_path = package_macro_path(package, registry_prefixes);
     if (package.manifest.version.value.is_some()) {
         result.version = Some(package.manifest.version.value->clone());
     }
@@ -1069,7 +1100,8 @@ auto adapt_package_graph_metadata(lito::package::ResolvedPackageGraph        gra
                                   ExternalSourceRootCatalog                  external_sources,
                                   const CppArgumentParser&                   argument_parser,
                                   slice<lito::package::PackageTargetId>      metadata_targets,
-                                  slice<lito::package::PackageTargetId>      host_tool_targets)
+                                  slice<lito::package::PackageTargetId>      host_tool_targets,
+                                  slice<RegistryPrefixName>                  registry_prefixes)
     -> lito::package::PackageResult<PackageMetadata> {
     if (! is_supported_cpp_standard(configuration.language_standard.as_str()) ||
         configuration.toolchain.cxx.is_empty() || configuration.toolchain.ld.is_empty() ||
@@ -1203,7 +1235,7 @@ auto adapt_package_graph_metadata(lito::package::ResolvedPackageGraph        gra
         }
         auto interface_arguments = promoted_arguments(arguments);
         auto link             = rstd_try(resolve_usage_link(package.manifest, arguments, format));
-        auto compile_metadata = package_compile_metadata(package);
+        auto compile_metadata = package_compile_metadata(package, registry_prefixes);
         auto compile_tests =
             Vec<ResolvedCompileTestCase>::with_capacity(package.manifest.compile_tests.len());
         for (const auto& test : package.manifest.compile_tests) {

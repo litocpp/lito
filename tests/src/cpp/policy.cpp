@@ -132,6 +132,77 @@ TEST(Cpp, PreservesTargetInstrumentationAndDiagnosticOrder) {
     EXPECT_EQ(merged->codegen.instrumentation, first.codegen.instrumentation);
 }
 
+TEST(Cpp, ExplicitMacroMapsOverridePackageDefaultsAcrossLayers) {
+    auto       configured  = cpp_options("c++20"_str,
+                                         manifest::Optimization::None,
+                                         manifest::DebugInfo::None,
+                                         strings("-fdebug-prefix-map=/work=/debug"_str));
+    auto&      common      = configured.common;
+    const auto add_package = [&](ref<str> root, ref<str> name) {
+        common.append_prefix_map(compiler::PathPrefixMap {
+            .kind            = compiler::PrefixMapKind::Macro,
+            .from            = String::make(root),
+            .to              = String::make(name),
+            .package_default = true,
+        });
+    };
+    add_package("/work/app/"_str, "/local/app/"_str);
+    add_package("/work/app/"_str, "/local/app/"_str);
+    add_package("/work/app/core/"_str, "/local/core/"_str);
+    add_package("/work/app2/"_str, "/local/app2/"_str);
+    ASSERT_EQ(common.prefix_maps.len(), usize(4));
+    auto other  = cpp_options("c++20"_str,
+                              manifest::Optimization::None,
+                              manifest::DebugInfo::None,
+                              strings("-ffile-prefix-map=/work/app/=/override/"_str));
+    auto merged = cpp::merge_cpp_options(configured.clone(), other);
+    ASSERT_TRUE(merged.is_ok());
+    ASSERT_EQ(merged->common.prefix_maps.len(), usize(3));
+    EXPECT_EQ(merged->common.prefix_maps[usize(1)].to.as_str(), "/local/app2/"_str);
+    EXPECT_EQ(merged->common.prefix_maps[usize(2)].to.as_str(), "/override/"_str);
+    auto reversed = cpp::merge_cpp_options(other.clone(), configured);
+    ASSERT_TRUE(reversed.is_ok());
+    ASSERT_EQ(reversed->common.prefix_maps.len(), usize(3));
+    EXPECT_EQ(reversed->common.prefix_maps[usize(2)].to.as_str(), "/local/app2/"_str);
+}
+
+TEST(Cpp, SeparatesDebugAndMacroPathIdentities) {
+    auto parser = make_clang_cpp_argument_parser();
+    ASSERT_TRUE(parser.is_ok());
+    auto base  = cpp_options("c++20"_str, manifest::Optimization::None, manifest::DebugInfo::None);
+    auto plain = c::make_c_options({}, manifest::CStandard::C17);
+    const auto check = [&](ref<str> flag, bool affects_scan) {
+        auto configured = cpp_options(
+            "c++20"_str, manifest::Optimization::None, manifest::DebugInfo::None, strings(flag));
+        EXPECT_TRUE(configured.vendor.is_empty());
+        EXPECT_NE(cpp::cpp_compile_identity(base).as_str(),
+                  cpp::cpp_compile_identity(configured).as_str());
+        EXPECT_EQ(cpp::cpp_scan_identity(base).as_str() !=
+                      cpp::cpp_scan_identity(configured).as_str(),
+                  affects_scan);
+        auto merged = cpp::merge_cpp_options(base.clone(), configured);
+        ASSERT_TRUE(merged.is_ok());
+        EXPECT_EQ(merged->common.file_reproducible, configured.common.file_reproducible);
+        ASSERT_EQ(merged->common.prefix_maps.len(), configured.common.prefix_maps.len());
+        for (const auto& mapping : merged->common.prefix_maps) {
+            EXPECT_EQ(mapping.kind, configured.common.prefix_maps[usize {}].kind);
+            EXPECT_EQ(mapping.from.as_str(), "/old"_str);
+            EXPECT_EQ(mapping.to.as_str(), "/new"_str);
+        }
+        auto layer = parser->parse_c(strings(flag), "CFLAGS"_str);
+        ASSERT_TRUE(layer.is_ok());
+        auto applied = c::apply_c_option_layer(plain.clone(), rstd::move(layer).unwrap());
+        ASSERT_TRUE(applied.is_ok());
+        EXPECT_NE(c::c_compile_identity(plain).as_str(), c::c_compile_identity(*applied).as_str());
+        EXPECT_EQ(c::c_scan_identity(plain).as_str() != c::c_scan_identity(*applied).as_str(),
+                  affects_scan);
+    };
+    check("-fdebug-prefix-map=/old=/new"_str, false);
+    check("-ffile-prefix-map=/old=/new"_str, true);
+    check("-fmacro-prefix-map=/old=/new"_str, true);
+    check("-fno-file-reproducible"_str, true);
+}
+
 TEST(Cpp, SeparatesDriverOptionsByEffect) {
     auto base   = cpp_options("c++20"_str, manifest::Optimization::None, manifest::DebugInfo::None);
     auto parser = make_clang_cpp_argument_parser();

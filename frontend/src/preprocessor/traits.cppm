@@ -216,10 +216,12 @@ struct BuiltinProvider {
         auto text(BuiltinTextKind kind) -> Result<String> {
             return rstd::trait_call<2>(this, kind);
         }
+
+        auto file_path(ref<str> path) -> Option<String> { return rstd::trait_call<3>(this, path); }
     };
 
     template<typename T>
-    using Funcs = TraitFuncs<&T::predefined_macros, &T::evaluate, &T::text>;
+    using Funcs = TraitFuncs<&T::predefined_macros, &T::evaluate, &T::text, &T::file_path>;
 };
 
 struct ExternalMacroResolution {

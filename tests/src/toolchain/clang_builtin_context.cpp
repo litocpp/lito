@@ -140,6 +140,50 @@ TEST(ClangBuiltinContext, RelevantOptionsOnly) {
     EXPECT_EQ(run_clang_builtin_context_test(), 0);
 }
 
+TEST(ClangBuiltinContext, NormalizesMappedMacroPathsForTheTarget) {
+    auto context = context_with(options("-ffile-prefix-map=old/=src/./"_str));
+    ASSERT_TRUE(context.language.is_Cpp());
+    auto common = context.language.as_Cpp().options.common.clone();
+    auto target = lito::system::TargetInfo { .family = lito::system::TargetFamily::Unix };
+    auto paths  = toolchain::MacroFilePaths::make(common, target);
+    auto posix  = paths.remap("old/lib//../main.cpp"_str);
+    ASSERT_TRUE(posix.is_some());
+    EXPECT_EQ(posix->as_str(), "src/lib/../main.cpp"_str);
+    auto unmapped = paths.remap("other//./main.cpp"_str);
+    ASSERT_TRUE(unmapped.is_some());
+    EXPECT_EQ(unmapped->as_str(), "other/main.cpp"_str);
+    target.family = lito::system::TargetFamily::Windows;
+    auto windows  = toolchain::MacroFilePaths::make(common, target).remap("old/lib/main.cpp"_str);
+    ASSERT_TRUE(windows.is_some());
+    EXPECT_EQ(windows->as_str(), "src\\lib\\main.cpp"_str);
+    common.file_reproducible = Some(false);
+    auto literal = toolchain::MacroFilePaths::make(common, target).remap("old/lib//file.cpp"_str);
+    ASSERT_TRUE(literal.is_some());
+    EXPECT_EQ(literal->as_str(), "src/./lib//file.cpp"_str);
+}
+
+TEST(ClangBuiltinContext, StandardLibraryIgnoresOnlyAutomaticPackageMaps) {
+    auto base = context_with(options("-fmacro-prefix-map=/work/sdk=/sdk"_str));
+    cpp::refresh_compile_context_identity(base);
+    auto package = base.clone();
+    package.language.as_Cpp().options.common.append_prefix_map(compiler::PathPrefixMap {
+        .kind            = compiler::PrefixMapKind::Macro,
+        .from            = "/work/app/"_Str,
+        .to              = "/local/app/"_Str,
+        .package_default = true,
+    });
+    cpp::refresh_compile_context_identity(package);
+    EXPECT_NE(base.id.as_str(), package.id.as_str());
+    EXPECT_NE(base.scan_id.as_str(), package.scan_id.as_str());
+    EXPECT_EQ(base.standard_library_identity(), package.standard_library_identity());
+    auto standard = package.for_standard_library();
+    EXPECT_EQ(standard.id.as_str(), package.standard_library_identity());
+    EXPECT_FALSE(standard.allows_build_plugin());
+    const auto& maps = standard.language.as_Cpp().options.common.prefix_maps;
+    ASSERT_EQ(maps.len(), usize(1));
+    EXPECT_EQ(maps[usize {}].to.as_str(), "/sdk"_str);
+}
+
 TEST(ClangBuiltinContext, ProjectsOrderedDriverOptionsForCAndCpp) {
     auto created = ClangToolchain::create(lito::config::ToolchainSpec {
         .cxx = PathBuf::from("clang++"_str),
@@ -154,7 +198,10 @@ TEST(ClangBuiltinContext, ProjectsOrderedDriverOptionsForCAndCpp) {
         }
         return index == values.len();
     };
-    auto flags = options("-ffunction-sections"_str,
+    auto flags = options("-fmacro-prefix-map=/old=/one"_str,
+                         "-fdebug-prefix-map=/old=/two"_str,
+                         "-ffile-prefix-map=/old=/three"_str,
+                         "-ffunction-sections"_str,
                          "-fdata-sections"_str,
                          "-fstack-protector-strong"_str,
                          "-fcf-protection=full"_str,
@@ -182,7 +229,12 @@ TEST(ClangBuiltinContext, ProjectsOrderedDriverOptionsForCAndCpp) {
     const auto check       = [&](const cpp::CompileContext& context, usize default_warnings) {
         auto builtin = toolchain.builtin_context(context);
         ASSERT_TRUE(builtin.is_ok());
-        EXPECT_EQ(builtin->ignored_options, default_warnings + usize(5));
+        EXPECT_EQ(builtin->ignored_options, default_warnings + usize(6));
+        EXPECT_TRUE(contains_ordered(
+            builtin->query_command,
+            options("-fmacro-prefix-map=/old=/one"_str, "-ffile-prefix-map=/old=/three"_str)));
+        EXPECT_FALSE(
+            contains_ordered(builtin->query_command, options("-fdebug-prefix-map=/old=/two"_str)));
         EXPECT_TRUE(contains_ordered(builtin->query_command,
                                      options("-fstack-protector-strong"_str,
                                              "-fcf-protection=full"_str,
@@ -221,6 +273,24 @@ TEST(ClangBuiltinContext, ProjectsOrderedDriverOptionsForCAndCpp) {
     auto configured       = toolchain.prepare_compile(prepared, cpp::ScanResult {}, {});
     ASSERT_TRUE(configured.is_ok());
     EXPECT_EQ(original->supports_shared_cache, configured->supports_shared_cache);
+    auto mapped           = context_with(options("-fdebug-prefix-map=/old=/new"_str));
+    prepared.unit.context = rstd::addressof(mapped);
+    auto remapped         = toolchain.prepare_compile(prepared, cpp::ScanResult {}, {});
+    ASSERT_TRUE(remapped.is_ok());
+    EXPECT_FALSE(remapped->supports_shared_cache);
+    auto package = context_with(options());
+    package.language.as_Cpp().options.common.append_prefix_map(compiler::PathPrefixMap {
+        .kind            = compiler::PrefixMapKind::Macro,
+        .from            = "/work/app/"_Str,
+        .to              = "/local/app/"_Str,
+        .package_default = true,
+    });
+    prepared.unit.context = rstd::addressof(package);
+    auto automatic        = toolchain.prepare_compile(prepared, cpp::ScanResult {}, {});
+    ASSERT_TRUE(automatic.is_ok());
+    EXPECT_EQ(original->supports_shared_cache, automatic->supports_shared_cache);
+    EXPECT_NE(original->shared_cache_identity().as_str(),
+              automatic->shared_cache_identity().as_str());
     EXPECT_NE(original->shared_cache_identity().as_str(),
               configured->shared_cache_identity().as_str());
 }

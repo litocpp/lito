@@ -137,8 +137,9 @@ auto prepare_standard_library_modules(PreparedBuildUnits&      prepared,
                 prepared.units, request.logical_name.as_str(), request.context_identity.as_str())) {
             continue;
         }
-        auto resolved_catalog =
-            toolchain.resolve_standard_library_modules(request.context->language.as_Cpp().options);
+        auto  context          = request.context->for_standard_library();
+        auto& cpp_context      = context.language.as_Cpp();
+        auto  resolved_catalog = toolchain.resolve_standard_library_modules(cpp_context.options);
         if (resolved_catalog.is_err()) {
             return Err(rstd::into<BuildError>(rstd::move(resolved_catalog).unwrap_err()));
         }
@@ -148,9 +149,6 @@ auto prepare_standard_library_modules(PreparedBuildUnits&      prepared,
             return Err(rstd::into<BuildError>(cpp::StandardLibraryError::MissingProvider(
                 catalog.manifest.clone(), request.logical_name.clone())));
         }
-        auto context                 = request.context->clone();
-        context.accepts_build_plugin = false;
-        auto& cpp_context            = context.language.as_Cpp();
         for (const auto& include : (*entry)->system_include_directories) {
             append_unique_system_include(cpp_context.options, include.as_path());
         }

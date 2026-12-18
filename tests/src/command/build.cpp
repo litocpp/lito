@@ -355,7 +355,7 @@ int fixed_c_value(void) { return GROUP_HEADER_VALUE; }
 extern "C" int fixed_cpp_value() { return GROUP_HEADER_VALUE + 1; }
 )cpp"_str },
         { "main.cpp"_str,
-          "import fixed.groups; int main() { return answer() == 42 ? 0 : 1; }\n"_str },
+          "import fixed.groups;\nint main() { return answer() == 42 ? 0 : 1; }\n"_str },
         { "raise-c/lito.toml"_str, R"toml([package]
 name = "raise-c"
 version = "0.1.0"
@@ -380,7 +380,7 @@ module = "raised.cpp"
 archive = "raise-cpp"
 )toml"_str },
         { "raise-cpp/src/lib.cppm"_str,
-          "export module raised.cpp; export int raised_cpp_value() { return 18; }\n"_str },
+          "export module raised.cpp;\nexport int raised_cpp_value() { return 18; }\n"_str },
     };
     auto project = materialize("fixed-group-standards"_str, files);
     ASSERT_TRUE(project.is_ok());
@@ -408,19 +408,25 @@ archive = "raise-cpp"
     auto commands = rstd::fs::read_to_string(built->compilation_database.as_path()).unwrap();
     auto database = rstd::json::from_str(commands.as_str()).unwrap();
     for (const auto& entry : *database.as_array().unwrap()) {
-        auto source    = entry["file"_str].as_str().unwrap();
-        auto expected  = source.ends_with("value.c"_str)     ? "-std=c99"_str
-                         : source.ends_with("value.cpp"_str) ? "-std=c++20"_str
-                         : source.ends_with("raised.c"_str)  ? "-std=c23"_str
-                                                             : "-std=c++26"_str;
-        auto standards = usize {};
+        auto source      = entry["file"_str].as_str().unwrap();
+        auto expected    = source.ends_with("value.c"_str)     ? "-std=c99"_str
+                           : source.ends_with("value.cpp"_str) ? "-std=c++20"_str
+                           : source.ends_with("raised.c"_str)  ? "-std=c23"_str
+                                                               : "-std=c++26"_str;
+        auto standards   = usize {};
+        auto package_map = false;
         for (const auto& argument : *entry["arguments"_str].as_array().unwrap()) {
             auto text = argument.as_str().unwrap();
+            if (text.starts_with("-fmacro-prefix-map="_str) &&
+                text.ends_with("=/local/fixed-group-standards/"_str))
+                package_map = true;
             if (! text.starts_with("-std="_str)) continue;
             EXPECT_EQ(text, expected);
             ++standards;
         }
         EXPECT_EQ(standards, usize(1));
+        if (source.ends_with("value.c"_str) || source.ends_with("value.cpp"_str))
+            EXPECT_TRUE(package_map);
     }
     auto warm = lito::build(request);
     ASSERT_TRUE(warm.is_ok());
@@ -1254,6 +1260,7 @@ sources = ["src/main.cpp"]
         auto output = entry["output"_str].as_str().unwrap();
         EXPECT_EQ(output, arguments[arguments.len() - usize(1)].as_str().unwrap());
         for (const auto& argument : arguments) {
+            EXPECT_FALSE(argument.as_str().unwrap().starts_with("-fmacro-prefix-map="_str));
             if (argument.as_str().unwrap() == "--precompile-reduced-bmi"_str)
                 EXPECT_TRUE(output.ends_with(".pcm.lito-building"_str));
         }
@@ -1570,15 +1577,23 @@ int main() {
     auto database = rstd::json::from_str(commands.as_str()).unwrap();
     EXPECT_EQ(database.as_array().unwrap()->len(), usize(2));
     for (const auto& entry : *database.as_array().unwrap()) {
-        auto c_source = entry["file"_str].as_str().unwrap().ends_with("value.c"_str);
-        auto c_flag   = false;
-        auto cpp_flag = false;
+        auto c_source      = entry["file"_str].as_str().unwrap().ends_with("value.c"_str);
+        auto c_flag        = false;
+        auto cpp_flag      = false;
+        auto library_maps  = usize {};
+        auto consumer_maps = usize {};
         for (const auto& argument : *entry["arguments"_str].as_array().unwrap()) {
             if (argument.as_str().unwrap() == "-DLITO_C_GLOBAL=1"_str) c_flag = true;
             if (argument.as_str().unwrap() == "-DLITO_CPP_GLOBAL=1"_str) cpp_flag = true;
+            auto flag = argument.as_str().unwrap();
+            if (! flag.starts_with("-fmacro-prefix-map="_str)) continue;
+            if (flag.ends_with("=/local/fixture-c-lib/"_str)) ++library_maps;
+            if (flag.ends_with("=/local/fixture-cpp-consumer/"_str)) ++consumer_maps;
         }
         EXPECT_EQ(c_flag, c_source);
         EXPECT_EQ(cpp_flag, ! c_source);
+        EXPECT_EQ(library_maps, usize(1));
+        EXPECT_EQ(consumer_maps, c_source ? usize {} : usize(1));
     }
 
     auto& options                      = request.configuration.global_options;
@@ -3524,9 +3539,9 @@ static_assert(SCRIPT_OPTIONAL == 0);
 #ifndef FIXTURE_FEATURE_CONDITION
 #error feature condition did not contribute to the scan context
 #endif
+#endif
 
 export module fixture.feature:optional;
-#endif
 )cpp"_str },
     };
     auto project = materialize("feature-build"_str, files);

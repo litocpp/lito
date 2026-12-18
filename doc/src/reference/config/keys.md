@@ -4,13 +4,26 @@
 
 The global `config.toml` accepts `default` and `registries`. `default` names the Registry used when
 a command does not pass `--registry`. Each `registries.<name>` table accepts `identity`, `index`,
-`blob`, `api`, `mirror`, and `token`. The built-in `litocpp` entry is selected by default and
-supplies every field except the publish token, so the minimal configuration is:
+`download`, `api`, `mirror`, `token`, and `prefix-map-name`. Lito selects the built-in `litocpp`
+entry by default. To publish to it, supply your token.
 
 ```toml
 [registries.litocpp]
 token = "..."
 ```
+
+`prefix-map-name` sets the first directory in source file macros for packages from this
+Registry. It defaults to the Registry configuration name and accepts 1 to 64 lowercase ASCII
+letters, digits, hyphens or underscores. For example, the following global configuration changes
+`/litocpp/rstd-basic/src/lib.cppm` to `/team/rstd-basic/src/lib.cppm`.
+
+```toml
+[registries.litocpp]
+prefix-map-name = "team"
+```
+
+This affects compilation of the package and targets that can include its headers. The Registry
+identity, lock file and download URLs stay the same.
 
 `mirror` may override only the immutable index and blob endpoints. Publish requests continue to use
 `api`. The `identity` remains the package provenance written to `lito.lock`; changing a mirror does
@@ -254,6 +267,62 @@ The native scanner follows Clang's header search order, including quote-only dir
 unchanged. Clang applies `-D` and `-U` forwarded by `-Wp,` or `-Xpreprocessor` after ordinary
 definitions and undefinitions. Lito uses this order for scanning and compilation. Other
 preprocessor forwarding and direct `-Xclang` arguments are unsupported.
+
+Lito passes `-fmacro-prefix-map` by default for C and C++ package sources and headers.
+File macros such as `__FILE__` and `__BASE_FILE__` use `/<prefix>/<package>/<relative-path>`.
+The path stays stable across package upgrades. Debug information keeps local paths, so GDB
+can open the original sources.
+
+| Source | Example macro value |
+| --- | --- |
+| Built-in Registry | `/litocpp/rstd-basic/src/lib.cppm` |
+| Registry with `prefix-map-name = "team"` | `/team/util/include/util.h` |
+| Local package, path override or other non-Registry source | `/local/fern/src/main.cpp` |
+
+The compiler receives a map for the current package and each dependency visible during
+compilation. A dependency header therefore keeps its own package prefix. Lito omits automatic
+package maps when compiling `std` and `std.compat` so packages with compatible options can
+share the standard library modules. Clang uses the target's path separators. Lito skips
+automatic mapping for a package directory containing `=`, which Clang treats as the separator
+between the old and new prefixes.
+
+To customize paths, use `build.options` for C++ and `build.c.options` for C, or pass flags
+through the corresponding environment variables with `--use-env-flags`. An explicit macro or
+file map covering the package directory replaces its default. A debug map leaves it in place.
+
+Code that opens `__FILE__` or uses `#include __FILE__` may require a physical path.
+To keep one package's on-disk name, map its directory to itself, for example
+`-fmacro-prefix-map=/home/me/fern/=/home/me/fern/`.
+
+| Option | Effect |
+| --- | --- |
+| `-fmacro-prefix-map=OLD=NEW` | Changes file macros such as `__FILE__` while keeping local debug paths. |
+| `-fdebug-prefix-map=OLD=NEW` | Changes debug paths while keeping file macros unchanged. |
+| `-ffile-prefix-map=OLD=NEW` | Applies to both, and to Clang coverage paths. |
+
+For example, run this from the project root to record `src/main.cpp` as
+`/sources/fern/src/main.cpp` in both `__FILE__` and debug information.
+
+```sh
+map="-ffile-prefix-map=$(pwd -P)=/sources/fern"
+CFLAGS="\"$map\"" CXXFLAGS="\"$map\"" lito build --profile debug --use-env-flags
+```
+
+To view the corresponding checkout in
+[GDB](https://sourceware.org/gdb/current/onlinedocs/gdb.html/Source-Path.html), substitute the
+recorded directory with the local one.
+
+```gdb
+set substitute-path /sources/fern /home/me/fern
+list main
+```
+
+Lito preserves the order of the maps. Clang matches textual prefixes, so `/work/app` can
+also match `/work/app2`. Use a trailing slash on both sides to match only files below a
+directory. The native scanner applies macro and file maps when expanding file macros, including
+those used in `#include`. Header search directories and dependency records retain their physical
+paths. Changing only a debug map can reuse the scan. Automatic maps preserve shared cache
+eligibility. Explicit maps currently disable cross-project artifact sharing for the affected units.
 
 Put `-Wl,` and `-Xlinker` in the link stream. When they appear in a compiler stream, Lito warns
 once per input and keeps them on the compile command. Ordered linker groups and repeated libraries

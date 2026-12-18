@@ -1462,6 +1462,8 @@ auto ClangToolchain::prepare_compile(const cpp::PreparedUnit&                  p
             .supports_project_cache     = compiler_identity_.c_verified_driver,
             .supports_shared_cache =
                 compiler_identity_.c_verified_driver && prepared.unit.source_overlay.is_none() &&
+                ! prepared.unit.context->language.as_C()
+                      .options.common.has_explicit_path_mapping() &&
                 prepared.unit.context->language.as_C().options.vendor.is_empty(),
         });
     }
@@ -1476,6 +1478,7 @@ auto ClangToolchain::prepare_compile(const cpp::PreparedUnit&                  p
     const auto  supports_shared_cache = compiler_identity_.verified_driver &&
                                         prepared.unit.source_overlay.is_none() &&
                                         cpp_context.options.vendor.is_empty() &&
+                                        ! cpp_context.options.common.has_explicit_path_mapping() &&
                                         cpp_context.options.codegen.instrumentation.is_empty();
 #if defined(__linux__) && defined(__x86_64__)
     auto       version             = compiler_identity_.version.as_str();
@@ -2253,6 +2256,9 @@ auto ClangToolchain::make_builtin_context(const cpp::CompileContext&      contex
         for (const auto& option : options.common.driver_options) {
             if (! option.affects_scan()) ++count;
         }
+        for (const auto& mapping : options.common.prefix_maps) {
+            if (! mapping.affects_scan()) ++count;
+        }
         return count;
     };
     if (context.language.is_C()) {
@@ -2285,6 +2291,7 @@ auto ClangToolchain::make_builtin_context(const cpp::CompileContext&      contex
             .semantic =
                 toolchain::BuiltinSemanticContext {
                     .language_standard = String::make(lito::manifest::c_standard_name(c.standard)),
+                    .file_paths = toolchain::MacroFilePaths::make(c.common, compile_target_.info),
                 },
             .key             = rstd::move(key),
             .language        = toolchain::PreprocessorLanguage::C,
@@ -2344,6 +2351,8 @@ auto ClangToolchain::make_builtin_context(const cpp::CompileContext&      contex
                 .language_standard = cpp_options.language.standard.clone(),
                 .rtti              = cpp_options.language.rtti,
                 .exceptions        = cpp_options.language.exceptions,
+                .file_paths =
+                    toolchain::MacroFilePaths::make(cpp_options.common, compile_target_.info),
             },
         .key             = rstd::move(key),
         .language        = language,

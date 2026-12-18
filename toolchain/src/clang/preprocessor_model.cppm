@@ -33,10 +33,85 @@ struct IncludeSearchEntry {
     bool    configured { false };
 };
 
+class MacroFilePaths {
+public:
+    static auto make(const compiler::CommonCompileOptions& options, const TargetInfo& target)
+        -> MacroFilePaths {
+        auto result = MacroFilePaths {};
+        for (const auto& mapping : options.prefix_maps) {
+            if (mapping.affects_scan()) result.maps_.push(mapping.clone());
+        }
+        result.reproducible_ = options.file_reproducible.is_some() ? *options.file_reproducible
+                                                                   : ! result.maps_.is_empty();
+        result.windows_      = target.family == TargetFamily::Windows;
+        return result;
+    }
+
+    auto remap(ref<str> path) const -> Option<String> {
+        // Clang uses a reverse-ordered map with first insertion winning for duplicate keys.
+        const compiler::PathPrefixMap* selected = nullptr;
+        for (const auto& mapping : maps_) {
+            auto prefix = mapping.from.as_str();
+            if (selected != nullptr && prefix <= selected->from.as_str()) continue;
+            if (mapping.matches(path)) selected = &mapping;
+        }
+        if (selected == nullptr) {
+            if (! reproducible_) return None();
+            return Some(normalize(path));
+        }
+        auto value = selected->to.clone();
+        value.push_str(*path.get(selected->from.len(), path.len()));
+        if (reproducible_) return Some(normalize(value.as_str()));
+        return Some(rstd::move(value));
+    }
+
+private:
+    auto normalize(ref<str> path) const -> String {
+        // Use target separators and remove "." while keeping ".." in logical file names.
+        auto       result    = String::with_capacity(path.len());
+        auto       bytes     = path.as_bytes();
+        auto       separator = windows_ ? "\\"_str : "/"_str;
+        const auto slash     = [&](usize i) {
+            return i < bytes.len() && (bytes[i] == u8('/') || (windows_ && bytes[i] == u8('\\')));
+        };
+        auto cursor = usize {};
+        if (windows_ && bytes.len() >= usize(2) && bytes[usize(1)] == u8(':')) {
+            cursor = usize(2);
+            result.push_str(*path.get(usize {}, cursor));
+        }
+        if (slash(cursor)) {
+            result.push_str(separator);
+            ++cursor;
+            if (cursor == usize(1) && slash(cursor) && bytes.len() > usize(2) &&
+                ! slash(usize(2))) {
+                result.push_str(separator);
+                ++cursor;
+            }
+        }
+        bool needs_separator = false;
+        while (cursor < bytes.len()) {
+            auto begin = cursor;
+            while (cursor < bytes.len() && ! slash(cursor)) ++cursor;
+            auto component = *path.get(begin, cursor);
+            if (cursor < bytes.len()) ++cursor;
+            if (component.is_empty() || component == "."_str) continue;
+            if (needs_separator) result.push_str(separator);
+            result.push_str(component);
+            needs_separator = true;
+        }
+        return result;
+    }
+
+    Vec<compiler::PathPrefixMap> maps_;
+    bool                         reproducible_ { false };
+    bool                         windows_ { false };
+};
+
 struct BuiltinSemanticContext {
-    String language_standard;
-    bool   rtti { false };
-    bool   exceptions { false };
+    String         language_standard;
+    bool           rtti { false };
+    bool           exceptions { false };
+    MacroFilePaths file_paths;
 };
 
 enum class PreprocessorLanguage

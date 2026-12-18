@@ -368,6 +368,10 @@ public:
         return Ok(i64 {});
     }
 
+    auto file_path(ref<str> path) -> Option<String> {
+        return environment_.semantic_context.file_paths.remap(path);
+    }
+
     auto text(preprocessor::BuiltinTextKind kind) -> preprocessor::Result<String> {
         const auto& value =
             kind == preprocessor::BuiltinTextKind::Date ? environment_.date : environment_.time;

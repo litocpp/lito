@@ -1702,9 +1702,11 @@ TEST(RegistryCommands, BuildAndFetchPreserveLockWithOlderIndexCache) {
     auto owner = rstd::move(temporary).unwrap();
     auto data_guard =
         lito_test::EnvironmentVariableGuard("XDG_DATA_HOME"_str, owner.path().as_os_str());
-    auto cache     = PathBuf::from(owner.path()).join(PathBuf::from("lito"_str).as_path());
-    auto config    = registry_test_config();
-    auto bootstrap = [&]() {
+    auto cache  = PathBuf::from(owner.path()).join(PathBuf::from("lito"_str).as_path());
+    auto config = registry_test_config();
+    EXPECT_EQ(config.effective_prefix_map_name(), "fixture"_str);
+    config.prefix_map_name = Some("upstream"_Str);
+    auto bootstrap         = [&]() {
         auto registries = Vec<lito::config::NamedRegistryConfig>::make();
         registries.push(config.clone());
         return lito::config::LitoBootstrapConfig(rstd::move(registries), Some("fixture"_Str));
@@ -1725,7 +1727,7 @@ archive = "sample"
                     .is_ok());
     ASSERT_TRUE(tree.add_text("README.md"_str, "# Sample\n"_str).is_ok());
     ASSERT_TRUE(tree.add_text("src/lib.cppm"_str,
-                              "export module sample; export int answer() { return 0; }\n"_str)
+                              "export module sample;\nexport int answer() { return 0; }\n"_str)
                     .is_ok());
     auto package = registry_package("sample"_str);
     auto version = registry_version("0.1.4"_str);
@@ -1778,7 +1780,7 @@ sample = "0.1.0"
                     .is_ok());
     ASSERT_TRUE(
         project_tree
-            .add_text("main.cpp"_str, "import sample; int main() { return answer(); }\n"_str)
+            .add_text("main.cpp"_str, "import sample;\nint main() { return answer(); }\n"_str)
             .is_ok());
     ASSERT_TRUE(project_tree.add_text("index.json"_str, new_index.as_str()).is_ok());
     ASSERT_TRUE(project_tree
@@ -1842,6 +1844,9 @@ printf '\nLITO_REGISTRY_HTTP_V1\n200\n"test-etag"'
         rstd::test::fail_current(message.as_str(), __FILE__, __LINE__, true);
         return;
     }
+    auto commands = rstd::fs::read_to_string(compiled->compilation_database.as_path()).unwrap();
+    EXPECT_TRUE(commands.as_str().contains("=/upstream/sample/\""_str));
+    EXPECT_TRUE(commands.as_str().contains("=/local/locked-app/\""_str));
     EXPECT_EQ(rstd::fs::read_to_string(lock_path.as_path()).unwrap(), lock_text);
     auto requests = root.join(PathBuf::from("requests"_str).as_path());
     EXPECT_EQ(rstd::fs::read_to_string(requests.as_path()).unwrap().as_str(), "xxx"_str);

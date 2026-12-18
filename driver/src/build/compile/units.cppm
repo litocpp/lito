@@ -160,7 +160,8 @@ auto append_build_units(PreparedBuildUnits&       result,
                     .context          = context,
                     .compile_metadata = rstd::addressof(target_spec.compile_metadata),
                     .compile_test     = compile_test,
-                    .standard_library_context_identity = context->id.clone(),
+                    .standard_library_context_identity =
+                        String::make(context->standard_library_identity()),
                 },
                 target_spec.source_root.as_path());
             if (prepared.is_err()) {

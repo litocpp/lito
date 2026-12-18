@@ -34,6 +34,7 @@ struct CppCompilerArgumentBinding {
     CompilerArgumentHandling    handling { CompilerArgumentHandling::Bind };
     String                      reason;
     Option<manifest::DebugInfo> debug_level;
+    compiler::PrefixMapKind     prefix_map_kind { compiler::PrefixMapKind::File };
 };
 
 auto project_cpp_compiler_argument_to_c(const CppCompilerArgumentOccurrence& occurrence)
@@ -302,6 +303,25 @@ auto canonical_argument(const CompilerArgumentMatch& matched) -> String {
     return result;
 }
 
+auto prefix_map_argument(compiler::PrefixMapKind      kind,
+                         const CompilerArgumentMatch& matched,
+                         ref<str>                     source)
+    -> CompilerOptionResult<compiler::CommonCompilerArgument> {
+    auto pair = compiler_argument_value(matched).as_str().split_once("="_str);
+    if (pair.is_none())
+        return Err(CompilerOptionError::Message(
+            rstd::format("{} arguments {}..{}: compiler option '{}' requires OLD=NEW",
+                         source,
+                         matched.range.begin,
+                         matched.range.end,
+                         matched.raw_tokens[usize {}].as_str())));
+    return Ok(compiler::CommonCompilerArgument::PrefixMap(compiler::PathPrefixMap {
+        .kind = kind,
+        .from = String::make(pair->get<0>()),
+        .to   = String::make(pair->get<1>()),
+    }));
+}
+
 auto driver_argument(CppCompilerArgumentKind kind, const CompilerArgumentMatch& matched)
     -> lito::compiler::CommonCompilerArgument {
     using Effect = lito::compiler::CompilerDriverOptionEffect;
@@ -354,6 +374,9 @@ auto make_cpp_compiler_argument(const CompilerArgumentMatch&      matched,
     case CppCompilerArgumentKind::QuoteIncludeDirectory:
     case CppCompilerArgumentKind::AfterIncludeDirectory:
         return Ok(CppCompilerArgument::IncludeDirectory(include_directory(matched, kind)));
+    case CppCompilerArgumentKind::PrefixMap:
+        return Ok(CppCompilerArgument::Common(
+            rstd_try(prefix_map_argument(binding->prefix_map_kind, matched, source))));
     case CppCompilerArgumentKind::DriverDebugFormat:
     case CppCompilerArgumentKind::DriverCodegen:
     case CppCompilerArgumentKind::DriverPreprocessor:
@@ -521,6 +544,9 @@ auto make_c_compiler_argument(const CompilerArgumentMatch&      matched,
     case CppCompilerArgumentKind::QuoteIncludeDirectory:
     case CppCompilerArgumentKind::AfterIncludeDirectory:
         return Ok(lito::c::CCompilerArgument::IncludeDirectory(include_directory(matched, kind)));
+    case CppCompilerArgumentKind::PrefixMap:
+        return Ok(lito::c::CCompilerArgument::Common(
+            rstd_try(prefix_map_argument(binding->prefix_map_kind, matched, source))));
     case CppCompilerArgumentKind::DriverDebugFormat:
     case CppCompilerArgumentKind::DriverCodegen:
     case CppCompilerArgumentKind::DriverPreprocessor:

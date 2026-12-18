@@ -30,6 +30,19 @@ inline constexpr auto DEFINE                = "-D"_str;
 inline constexpr auto INCLUDE               = "-I"_str;
 inline constexpr auto STANDARD_CPP_INCLUDES = "standard-cpp-includes"_str;
 
+constexpr auto prefix_map(compiler::PrefixMapKind kind) noexcept -> ref<str> {
+    switch (kind) {
+    case compiler::PrefixMapKind::Debug: return "-fdebug-prefix-map"_str;
+    case compiler::PrefixMapKind::Macro: return "-fmacro-prefix-map"_str;
+    case compiler::PrefixMapKind::File: return "-ffile-prefix-map"_str;
+    }
+    return {};
+}
+
+constexpr auto file_reproducible(bool enabled) noexcept -> ref<str> {
+    return enabled ? "-ffile-reproducible"_str : "-fno-file-reproducible"_str;
+}
+
 constexpr auto include_directory(compiler::IncludeDirectoryKind kind) noexcept -> ref<str> {
     switch (kind) {
     case compiler::IncludeDirectoryKind::User: return INCLUDE;

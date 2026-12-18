@@ -58,6 +58,60 @@ int main() { return 0; }
     EXPECT_TRUE(json->as_str().contains("selected.h"_str));
 }
 
+TEST_F(ScanCommand, MapsPresumedFileMacrosBeforeLookingUpHeaders) {
+    const ProjectFile files[] = {
+        { "lito.toml"_str, R"toml([package]
+name = "scan-paths"
+version = "0.1.0"
+
+[[bin]]
+name = "scan-paths"
+link-stdlib = false
+sources = ["main.cpp"]
+)toml"_str },
+        { "main.cpp"_str, R"cpp(#if !__has_include(__FILE__)
+#include "virtual-path.h"
+#endif
+#define CURRENT_FILE __FILE__
+#line 10 "root/sub/current.h"
+#include CURRENT_FILE
+#include __FILE_NAME__
+#line 20 "root/sub/base.h"
+#include "nested.h"
+int main() { return 0; }
+)cpp"_str },
+        { "virtual-path.h"_str, "#pragma once\n"_str },
+        { "nested.h"_str, "#include __BASE_FILE__\n"_str },
+        { "mapped-current.h"_str, "#pragma once\n"_str },
+        { "mapped-base.h"_str, "#pragma once\n"_str },
+        { "leaf.h"_str, "#pragma once\n"_str },
+    };
+    auto project = materialize("scan-paths"_str, files);
+    ASSERT_TRUE(project.is_ok());
+    auto request = lito::config::build_configuration_request(configuration());
+    request.global_options.cpp.push(lito::config::BuildOptionInput {
+        .arguments = strings("-fmacro-prefix-map=root/=wrong/"_str,
+                             "-fdebug-prefix-map=root/sub/=debug/"_str,
+                             "-ffile-prefix-map=root/sub/=mapped-"_str,
+                             "-fmacro-prefix-map=root/sub/=second-"_str,
+                             "-fmacro-prefix-map=mapped-=twice-"_str,
+                             "-fmacro-prefix-map=current.h=leaf.h"_str),
+        .source    = "CXXFLAGS"_Str,
+    });
+    auto scanned = lito::scan(lito::ScanRequest {
+        .selection     = lito::package::PackageSelection { .root = project->root.clone() },
+        .source        = PathBuf::from("main.cpp"_str),
+        .configuration = rstd::move(request),
+    });
+    ASSERT_TRUE(scanned.is_ok());
+    auto json = lito::scan_report_json(*scanned);
+    ASSERT_TRUE(json.is_ok());
+    EXPECT_TRUE(json->as_str().contains("virtual-path.h"_str));
+    EXPECT_TRUE(json->as_str().contains("mapped-current.h"_str));
+    EXPECT_TRUE(json->as_str().contains("mapped-base.h"_str));
+    EXPECT_TRUE(json->as_str().contains("leaf.h"_str));
+}
+
 auto scan_command_tree() -> lito::source::SourceTreeResult<lito::source::SourceTree> {
     const ProjectFile files[] = {
         { "lito.toml"_str, R"scan([workspace]

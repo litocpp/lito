@@ -906,28 +906,37 @@ auto resolve_project_metadata(ResolvedProjectSession         session,
     if (prepared_external_sources.is_err()) {
         return Err(rstd::into<ProjectError>(rstd::move(prepared_external_sources).unwrap_err()));
     }
-    auto external_usage = rstd_try(resolve_external_usage_catalog(project.graph,
-                                                                  project.selected_package_names,
-                                                                  *prepared_external_sources,
-                                                                  inputs.cargo,
-                                                                  inputs.pkg_config,
-                                                                  inputs.cmake,
-                                                                  resolved_configuration,
-                                                                  resolved_profile,
-                                                                  toolchain.linker_identity(),
-                                                                  *layout,
-                                                                  session.platform,
-                                                                  inputs.resolver,
-                                                                  environment,
-                                                                  inputs.jobs,
-                                                                  inputs.observer,
-                                                                  inputs.sources,
-                                                                  session.android_cmake,
-                                                                  cmake_find_install_prefix));
-    auto assets         = rstd::move(external_usage.assets);
-    auto provenance     = rstd::move(external_usage.provenance);
-    auto npm_sources    = rstd_try(npm::prepare_roots(
+    auto external_usage    = rstd_try(resolve_external_usage_catalog(project.graph,
+                                                                     project.selected_package_names,
+                                                                     *prepared_external_sources,
+                                                                     inputs.cargo,
+                                                                     inputs.pkg_config,
+                                                                     inputs.cmake,
+                                                                     resolved_configuration,
+                                                                     resolved_profile,
+                                                                     toolchain.linker_identity(),
+                                                                     *layout,
+                                                                     session.platform,
+                                                                     inputs.resolver,
+                                                                     environment,
+                                                                     inputs.jobs,
+                                                                     inputs.observer,
+                                                                     inputs.sources,
+                                                                     session.android_cmake,
+                                                                     cmake_find_install_prefix));
+    auto assets            = rstd::move(external_usage.assets);
+    auto provenance        = rstd::move(external_usage.provenance);
+    auto npm_sources       = rstd_try(npm::prepare_roots(
         project.graph, project.selected_package_names, inputs.resolver, inputs.sources));
+    auto registry_prefixes = Vec<cpp::RegistryPrefixName>::make();
+    if (inputs.registries != nullptr) {
+        for (const auto& registry : *inputs.registries->registries()) {
+            registry_prefixes.push(cpp::RegistryPrefixName {
+                .identity = ref<lito::registry::RegistryId>::from_raw_parts(&registry.identity),
+                .name     = registry.effective_prefix_map_name(),
+            });
+        }
+    }
     auto metadata = cpp::adapt_package_graph_metadata(rstd::move(project.graph),
                                                       project.selected_package_names,
                                                       project.selected_targets,
@@ -939,7 +948,8 @@ auto resolve_project_metadata(ResolvedProjectSession         session,
                                                       rstd::move(external_usage.sources),
                                                       toolchain.argument_parser(),
                                                       project.documentation_targets.as_slice(),
-                                                      project.host_tool_targets.as_slice());
+                                                      project.host_tool_targets.as_slice(),
+                                                      registry_prefixes.as_slice());
     if (metadata.is_err()) {
         return Err(rstd::into<ProjectError>(rstd::move(metadata).unwrap_err()));
     }

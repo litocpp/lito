@@ -101,6 +101,8 @@ public:
         return Ok(String::make(kind == BuiltinTextKind::Date ? "Aug  1 2026"_str : "00:00:00"_str));
     }
 
+    auto file_path(ref<str>) -> Option<String> { return None(); }
+
     usize          text_queries {};
     usize          query_count {};
     usize          typed_queries {};

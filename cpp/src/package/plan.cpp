@@ -484,11 +484,16 @@ auto attachment_context(const CompileContext&   library,
         rstd::move(result_cpp.public_requirements), consumer_cpp.public_requirements);
     append_unique(result.external_identities, consumer.external_identities);
     result.accepts_build_plugin = consumer.accepts_build_plugin;
-    result.id      = rstd::format("lito-attachment-context-v1\nconsumer:{}\nlibrary:{}\n{}",
-                                  target_text(attachment.consumer_target).as_str(),
-                                  target_text(attachment.library_target).as_str(),
-                                  context_id(result).as_str());
-    result.scan_id = scan_context_id(result);
+    refresh_compile_context_identity(result);
+    const auto attachment_id = [&](ref<str> identity) {
+        return rstd::format("lito-attachment-context-v1\nconsumer:{}\nlibrary:{}\n{}",
+                            target_text(attachment.consumer_target).as_str(),
+                            target_text(attachment.library_target).as_str(),
+                            identity);
+    };
+    result.id = attachment_id(result.id.as_str());
+    if (! result.standard_library_id.is_empty())
+        result.standard_library_id = attachment_id(result.standard_library_id.as_str());
     return Ok(rstd::move(result));
 }
 
@@ -497,9 +502,30 @@ auto attachment_context(const CompileContext&   library,
 namespace lito::cpp
 {
 
+auto CompileContext::for_standard_library() const -> CompileContext {
+    auto result = CompileContext {
+        .language             = as<Clone>(language).clone(),
+        .external_identities  = as<Clone>(external_identities).clone(),
+        .accepts_build_plugin = false,
+    };
+    result.language.as_Cpp().options.common.prefix_maps.retain(
+        [](const compiler::PathPrefixMap& mapping) {
+            return ! mapping.package_default;
+        });
+    result.id      = context_id(result);
+    result.scan_id = scan_context_id(result);
+    return result;
+}
+
 auto refresh_compile_context_identity(CompileContext& context) -> void {
-    context.id      = context_id(context);
-    context.scan_id = scan_context_id(context);
+    context.id                  = context_id(context);
+    context.scan_id             = scan_context_id(context);
+    context.standard_library_id = String::make();
+    if (context.language.is_Cpp() &&
+        context.language.as_Cpp().options.common.prefix_maps.iter().any([](auto mapping) {
+            return mapping->package_default;
+        }))
+        context.standard_library_id = context.for_standard_library().id;
 }
 
 auto source_compile_context(const CompileContext&                      base,
@@ -811,8 +837,7 @@ auto compile_test_context(const CompileContext& base, const ResolvedCompileTestC
             erase_error(rstd::move(applied).unwrap_err())));
     }
     context.language.as_Cpp().options = rstd::move(applied).unwrap();
-    context.id                        = context_id(context);
-    context.scan_id                   = scan_context_id(context);
+    refresh_compile_context_identity(context);
     return Ok(rstd::move(context));
 }
 
@@ -1449,8 +1474,17 @@ auto resolve_native_targets(const PackageMetadata& package, SourceTargetSelectio
             contexts[target].c_source->options.common.threading =
                 lito::compiler::ThreadingModel::Posix;
         }
-        contexts[target].id      = context_id(contexts[target]);
-        contexts[target].scan_id = scan_context_id(contexts[target]);
+        auto& context = contexts[target];
+        auto& common  = context.language.is_C() ? context.language.as_C().options.common
+                                                : context.language.as_Cpp().options.common;
+        for (auto provider : visible_targets[target]) {
+            const auto& mapping = package.targets[provider].compile_metadata.macro_path;
+            if (mapping.is_none()) continue;
+            common.append_prefix_map(mapping->clone());
+            if (context.c_source.is_some())
+                context.c_source->options.common.append_prefix_map(mapping->clone());
+        }
+        refresh_compile_context_identity(context);
     }
 
     auto expanded_target_order = Vec<TargetId>::with_capacity(package.targets.len());

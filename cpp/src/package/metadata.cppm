@@ -3,6 +3,7 @@ export module lito.cpp:package.metadata;
 import rstd;
 import lito.core;
 import :build.profile;
+import :compiler.common;
 import :package.target;
 import :usage;
 
@@ -26,8 +27,9 @@ struct PackageFeatureState {
 };
 
 struct PackageCompileMetadata {
-    Option<String>           version;
-    Vec<PackageFeatureState> features;
+    Option<String>                  version;
+    Vec<PackageFeatureState>        features;
+    Option<compiler::PathPrefixMap> macro_path;
 
     auto clone() const -> PackageCompileMetadata {
         auto copied_features = features.iter()
@@ -36,8 +38,9 @@ struct PackageCompileMetadata {
                                    })
                                    .collect<Vec<PackageFeatureState>>();
         return PackageCompileMetadata {
-            .version  = as<Clone>(version).clone(),
-            .features = rstd::move(copied_features),
+            .version    = as<Clone>(version).clone(),
+            .features   = rstd::move(copied_features),
+            .macro_path = as<Clone>(macro_path).clone(),
         };
     }
 };

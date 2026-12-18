@@ -251,6 +251,16 @@ auto append_common_options(Vec<String>&                          command,
         toolchain::command::push_option(
             command, position_independent_option(options.codegen.position_independent_code));
     }
+    for (const auto& mapping : options.prefix_maps) {
+        if (semantic_only && ! mapping.affects_scan()) continue;
+        command.push(rstd::format("{}={}={}",
+                                  toolchain::clang_options::prefix_map(mapping.kind),
+                                  mapping.from.as_str(),
+                                  mapping.to.as_str()));
+    }
+    if (options.file_reproducible.is_some())
+        toolchain::command::push_option(
+            command, toolchain::clang_options::file_reproducible(*options.file_reproducible));
     for (const auto& option : options.driver_options) {
         if (option.effect == compiler::CompilerDriverOptionEffect::DebugFormat) continue;
         if (! semantic_only || option.affects_scan()) command.push(option.value.clone());

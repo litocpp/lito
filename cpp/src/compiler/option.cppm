@@ -123,6 +123,7 @@ enum class CppCompilerArgumentKind
     TargetMode,
     CodegenMode,
     DriverDebugFormat,
+    PrefixMap,
     DriverCodegen,
     DriverPreprocessor,
     DriverLanguage,

@@ -66,6 +66,11 @@ auto resolve_external_usage(Vec<ExternalDependencyUsage>    dependencies,
                             const CppArgumentParser&        parser)
     -> lito::package::PackageResult<Vec<ResolvedExternalDependency>>;
 
+struct RegistryPrefixName {
+    ref<lito::registry::RegistryId> identity;
+    ref<str>                        name;
+};
+
 auto adapt_package_graph_metadata(lito::package::ResolvedPackageGraph        graph,
                                   const Vec<String>&                         selected_package_names,
                                   const Vec<lito::package::PackageTargetId>& selected_targets,
@@ -77,7 +82,8 @@ auto adapt_package_graph_metadata(lito::package::ResolvedPackageGraph        gra
                                   ExternalSourceRootCatalog                  external_sources,
                                   const CppArgumentParser&                   argument_parser,
                                   slice<lito::package::PackageTargetId>      metadata_targets  = {},
-                                  slice<lito::package::PackageTargetId>      host_tool_targets = {})
+                                  slice<lito::package::PackageTargetId>      host_tool_targets = {},
+                                  slice<RegistryPrefixName>                  registry_prefixes = {})
     -> lito::package::PackageResult<PackageMetadata>;
 
 auto append_package_sources(PackageSpec& package, Vec<ResolvedTargetSources> source_sets)

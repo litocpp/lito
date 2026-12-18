@@ -590,6 +590,7 @@ TEST_F(Config, RegistryGlobalConfigMergesLitocppDefaultsMirrorAndCredential) {
     constexpr auto contents = R"toml(
 [registries.litocpp]
 token = "secret-value"
+prefix-map-name = "example"
 
 [registries.litocpp.mirror]
 index = "https://mirror.example/v1/index/{package}.json"
@@ -610,6 +611,7 @@ download = "https://mirror.example/packages/{package}/{package}-{version}.tar.zs
     auto        package  = lito::registry::RegistryPackageName::parse("luato"_str).unwrap();
     auto        version  = lito::registry::SemanticVersion::parse("1.2.3"_str).unwrap();
     EXPECT_EQ(registry.name.as_str(), "litocpp"_str);
+    EXPECT_EQ(registry.effective_prefix_map_name(), "example"_str);
     EXPECT_EQ(registry.identity.as_str(), "https://registry.litocpp.org/"_str);
     EXPECT_EQ(registry.api.as_str(), "https://registry.litocpp.org/api/"_str);
     EXPECT_EQ(registry.endpoints.index.render(package).as_str(),
@@ -624,6 +626,9 @@ download = "https://mirror.example/packages/{package}/{package}-{version}.tar.zs
 
 TEST_F(Config, RegistryGlobalConfigRejectsUnknownFieldsAndInvalidValues) {
     constexpr ref<str> invalid[] = {
+        "[registries.litocpp]\nprefix-map-name = \"../escape\"\n"_str,
+        "[registries.litocpp]\nprefix-map-name = \"\"\n"_str,
+        "[registries.litocpp]\nprefix-map-name = 0\n"_str,
         R"toml([registries.litocpp]
 index = "https://registry.litocpp.org/v1/index/fixed.json"
 )toml"_str,

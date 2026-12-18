@@ -161,6 +161,45 @@ enum class PositionIndependentMode
     Pie,
 };
 
+enum class PrefixMapKind
+{
+    Debug,
+    Macro,
+    File,
+};
+
+struct PathPrefixMap : DefaultInClass<PathPrefixMap, Clone> {
+    PrefixMapKind kind;
+    String        from;
+    String        to;
+    bool          package_default { false };
+
+    auto matches(ref<str> path) const noexcept -> bool {
+        auto prefix = from.as_str();
+#if defined(_WIN32)
+        if (path.len() < prefix.len()) return false;
+        const auto fold = [](u8 c) {
+            if (c == u8('\\')) return u8('/');
+            return c >= u8('A') && c <= u8('Z') ? c + u8(32) : c;
+        };
+        for (auto i = usize {}; i < prefix.len(); ++i) {
+            if (fold(path.as_bytes()[i]) != fold(prefix.as_bytes()[i])) return false;
+        }
+        return true;
+#else
+        return path.starts_with(prefix);
+#endif
+    }
+
+    auto affects_scan() const noexcept -> bool { return kind != PrefixMapKind::Debug; }
+
+    auto clone() const -> PathPrefixMap {
+        return PathPrefixMap {
+            .kind = kind, .from = from.clone(), .to = to.clone(), .package_default = package_default
+        };
+    }
+};
+
 enum class CompilerDriverOptionEffect
 {
     DebugFormat,
@@ -219,6 +258,31 @@ struct CommonCompileOptions {
     ThreadingModel                  threading { ThreadingModel::None };
     Option<MicrosoftRuntimeLibrary> microsoft_runtime_library;
     Vec<CompilerDriverOption>       driver_options;
+    Vec<PathPrefixMap>              prefix_maps;
+    Option<bool>                    file_reproducible;
+
+    auto has_explicit_path_mapping() const noexcept -> bool {
+        if (file_reproducible.is_some()) return true;
+        for (const auto& mapping : prefix_maps)
+            if (! mapping.package_default) return true;
+        return false;
+    }
+
+    auto append_prefix_map(PathPrefixMap mapping) -> void {
+        if (mapping.package_default) {
+            for (const auto& existing : prefix_maps) {
+                if (! existing.affects_scan()) continue;
+                if (existing.package_default ? existing.from == mapping.from
+                                             : existing.matches(mapping.from.as_str()))
+                    return;
+            }
+        } else if (mapping.affects_scan()) {
+            prefix_maps.retain([&](const PathPrefixMap& existing) {
+                return ! existing.package_default || ! mapping.matches(existing.from.as_str());
+            });
+        }
+        prefix_maps.push(rstd::move(mapping));
+    }
 
     auto driver_language_identity() const -> String {
         auto result = String::make();
@@ -237,6 +301,8 @@ struct CommonCompileOptions {
             .threading                 = threading,
             .microsoft_runtime_library = microsoft_runtime_library,
             .driver_options            = as<Clone>(driver_options).clone(),
+            .prefix_maps               = as<Clone>(prefix_maps).clone(),
+            .file_reproducible         = file_reproducible,
         };
     }
 };
@@ -249,6 +315,8 @@ class CommonCompilerArgument : public DefaultInClass<CommonCompilerArgument, Clo
               (MicrosoftRuntime, (MicrosoftRuntimeLibrary library;)),
               (PositionIndependentCode, (PositionIndependentMode mode;)),
               (DriverOption, (CompilerDriverOption option;)),
+              (PrefixMap, (PathPrefixMap mapping;)),
+              (FileReproducible, (bool enabled;)),
               (Warning, (CompilerWarningOption option;)))
 
 public:
@@ -271,6 +339,12 @@ public:
             }
             RSTD_CASE(DriverOption, option) {
                 return DriverOption(option.clone());
+            }
+            RSTD_CASE(PrefixMap, mapping) {
+                return PrefixMap(mapping.clone());
+            }
+            RSTD_CASE(FileReproducible, enabled) {
+                return FileReproducible(enabled);
             }
             RSTD_CASE(Warning, option) {
                 return Warning(option);
@@ -295,6 +369,19 @@ auto append_driver_identity(String&                     result,
                                      option.value.as_str())
                             .as_str());
     }
+    for (const auto& mapping : options.prefix_maps) {
+        if (scan && ! mapping.affects_scan()) continue;
+        result.push_str(rstd::format("prefix-map:{}:{}:{}:{}:{}\n",
+                                     static_cast<int>(mapping.kind),
+                                     mapping.from.len(),
+                                     mapping.from.as_str(),
+                                     mapping.to.len(),
+                                     mapping.to.as_str())
+                            .as_str());
+    }
+    if (options.file_reproducible.is_some())
+        result.push_str(
+            rstd::format("file-reproducible:{}\n", *options.file_reproducible).as_str());
     diagnostics.visit(
         [&](CompilerWarningOption warning) {
             if (! scan || warning.affects_scan())
@@ -336,6 +423,12 @@ auto apply_common_compiler_argument(CommonCompileOptions&  options,
         }
         RSTD_CASE(DriverOption, option) {
             options.driver_options.push(rstd::move(option));
+        }
+        RSTD_CASE(PrefixMap, mapping) {
+            options.append_prefix_map(rstd::move(mapping));
+        }
+        RSTD_CASE(FileReproducible, enabled) {
+            options.file_reproducible = Some(enabled);
         }
         RSTD_CASE(Warning, option) {
             set_warning(diagnostics, option);

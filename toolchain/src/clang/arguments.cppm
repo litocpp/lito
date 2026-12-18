@@ -84,6 +84,30 @@ auto add_position_independent_options(cpp::CppArgumentSchema& schema) -> void {
     bind("-fno-pie"_str, Mode::Disabled);
 }
 
+auto add_path_mapping_options(cpp::CppArgumentSchema& schema) -> void {
+    using Kind             = compiler::PrefixMapKind;
+    constexpr Kind kinds[] = { Kind::Debug, Kind::Macro, Kind::File };
+    for (auto kind : kinds) {
+        auto name = toolchain::clang_options::prefix_map(kind);
+        auto item = definition(name);
+        spelling(item, name, cpp::CompilerArgumentValueForm::Equals);
+        schema.add_binding(rstd::move(item),
+                           cpp::CppCompilerArgumentBinding {
+                               .kind            = cpp::CppCompilerArgumentKind::PrefixMap,
+                               .prefix_map_kind = kind,
+                           });
+    }
+    constexpr bool modes[] = { true, false };
+    for (auto enabled : modes) {
+        auto name = toolchain::clang_options::file_reproducible(enabled);
+        auto item = definition(name);
+        spelling(item, name);
+        schema.add_typed(cpp::CppCompilerArgument::Common(
+                             compiler::CommonCompilerArgument::FileReproducible(enabled)),
+                         rstd::move(item));
+    }
+}
+
 auto add_common_codegen_options(cpp::CppArgumentSchema& schema) -> void {
     using Kind                   = cpp::CppCompilerArgumentKind;
     using Form                   = cpp::CompilerArgumentValueForm;
@@ -513,6 +537,7 @@ auto make_clang_cpp_argument_parser() -> cpp::CppOptionResult<cpp::CppArgumentPa
     add_profile_arguments(schema);
     add_debug_arguments(schema);
     add_position_independent_options(schema);
+    add_path_mapping_options(schema);
     add_common_codegen_options(schema);
     add_language_and_abi_arguments(schema);
     add_target_arguments(schema);

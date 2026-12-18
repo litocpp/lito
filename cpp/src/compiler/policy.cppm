@@ -278,6 +278,19 @@ auto merge_cpp_options(CppCompileOptions input, const CppCompileOptions& extra)
                     lito::compiler::ThreadingModel::Posix)),
         });
     }
+    for (const auto& mapping : extra.common.prefix_maps) {
+        layer.arguments.occurrences.push(CppCompilerArgumentOccurrence {
+            .argument = CppCompilerArgument::Common(
+                lito::compiler::CommonCompilerArgument::PrefixMap(mapping.clone())),
+        });
+    }
+    if (extra.common.file_reproducible.is_some()) {
+        layer.arguments.occurrences.push(CppCompilerArgumentOccurrence {
+            .argument = CppCompilerArgument::Common(
+                lito::compiler::CommonCompilerArgument::FileReproducible(
+                    *extra.common.file_reproducible)),
+        });
+    }
     for (const auto& value : extra.common.driver_options) {
         if (value.effect == lito::compiler::CompilerDriverOptionEffect::Language) continue;
         layer.arguments.occurrences.push(CppCompilerArgumentOccurrence {
