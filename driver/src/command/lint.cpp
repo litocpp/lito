@@ -93,29 +93,6 @@ auto clang_tidy_version(ref<rstd::path::Path>             executable,
     return Ok(String::make(*version));
 }
 
-auto semantic_arguments(const CompileInvocation& invocation) -> Vec<String> {
-    auto arguments = Vec<String>::with_capacity(invocation.arguments.len());
-    auto object    = invocation.staged_object.as_path().to_str();
-    auto bmi       = Option<String> {};
-    if (invocation.staged_bmi.is_some()) {
-        auto path = invocation.staged_bmi->as_path().to_str();
-        if (path.is_some())
-            bmi = Some(rstd::format("{}{}", toolchain::clang_options::MODULE_OUTPUT, *path));
-    }
-    for (usize index {}; index < invocation.arguments.len(); ++index) {
-        auto argument = invocation.arguments[index].as_str();
-        if (argument == toolchain::clang_options::OUTPUT && object.is_some() &&
-            index + usize(1) < invocation.arguments.len() &&
-            invocation.arguments[index + usize(1)].as_str() == *object) {
-            ++index;
-            continue;
-        }
-        if (bmi.is_some() && argument == bmi->as_str()) continue;
-        arguments.push(String::make(argument));
-    }
-    return arguments;
-}
-
 auto check_identity(const AnalysisBuildUnit& unit, ref<str> source, const Vec<String>& arguments)
     -> String {
     auto identity = String::make();
@@ -153,7 +130,7 @@ auto prepare_checks(const LintRequest&                request,
         if (source.is_none())
             return Err(BuildError::Message(
                 rstd::format("lint source '{}' is not valid UTF-8", unit.source.as_path())));
-        auto semantic = semantic_arguments(unit.invocation);
+        auto semantic = ClangToolchain::analysis_arguments(unit.invocation);
         auto identity = check_identity(unit, *source, semantic);
         if (seen.contains_key(identity.as_str())) continue;
         seen.insert(rstd::move(identity), empty {});

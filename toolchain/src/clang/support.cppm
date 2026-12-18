@@ -49,6 +49,11 @@ auto staging_path(ref<rstd::path::Path> output) -> ToolchainResult<PathBuf> {
     return Ok(PathBuf::from(rstd::move(value)));
 }
 
+auto compile_staging_path(ref<rstd::path::Path> output) -> ToolchainResult<PathBuf> {
+    rstd_try(create_parent(output));
+    return staging_path(output);
+}
+
 auto process_compile_staging_suffix() -> ref<str> {
     static const auto suffix = [] {
         auto bytes = array<u8, 8> {};
@@ -71,15 +76,15 @@ auto process_compile_staging_suffix() -> ref<str> {
 
 auto with_private_compile_staging(const CompileInvocation& invocation) -> CompileInvocation {
     auto runtime = invocation.clone();
-    auto object  = invocation.staged_object.as_path().to_str();
+    auto primary = invocation.primary_output().as_path().to_str();
     auto bmi     = invocation.staged_bmi.is_some() ? invocation.staged_bmi->as_path().to_str()
                                                    : Option<ref<str>> {};
     for (auto index = usize(1); index < runtime.arguments.len(); ++index) {
         auto& argument = runtime.arguments[index];
-        if (object.is_some() && argument.as_str() == *object &&
+        if (primary.is_some() && argument.as_str() == *primary &&
             runtime.arguments[index - usize(1)].as_str() == toolchain::clang_options::OUTPUT) {
-            argument              = rstd::format("{}{}", *object, process_compile_staging_suffix());
-            runtime.staged_object = PathBuf::from(argument.as_str());
+            argument = rstd::format("{}{}", *primary, process_compile_staging_suffix());
+            runtime.primary_output() = PathBuf::from(argument.as_str());
         }
         if (bmi.is_some() &&
             argument.as_str().strip_prefix(toolchain::clang_options::MODULE_OUTPUT) == bmi) {

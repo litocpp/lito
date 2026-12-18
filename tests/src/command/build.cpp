@@ -1242,6 +1242,23 @@ sources = ["src/main.cpp"]
         return;
     }
     ASSERT_EQ(result->product.artifacts.len(), usize(1));
+    auto commands = rstd::fs::read_to_string(result->compilation_database.as_path()).unwrap();
+    auto database = rstd::json::from_str(commands.as_str()).unwrap();
+    auto modules  = usize {};
+    for (const auto& entry : *database.as_array().unwrap()) {
+        if (entry["file"_str].as_str().unwrap().ends_with("main.cpp"_str)) continue;
+        ++modules;
+        const auto& arguments = *entry["arguments"_str].as_array().unwrap();
+        ASSERT_TRUE(arguments.len() >= usize(2));
+        EXPECT_EQ(arguments[arguments.len() - usize(2)].as_str().unwrap(), "-o"_str);
+        auto output = entry["output"_str].as_str().unwrap();
+        EXPECT_EQ(output, arguments[arguments.len() - usize(1)].as_str().unwrap());
+        for (const auto& argument : arguments) {
+            if (argument.as_str().unwrap() == "--precompile-reduced-bmi"_str)
+                EXPECT_TRUE(output.ends_with(".pcm.lito-building"_str));
+        }
+    }
+    EXPECT_EQ(modules, logical_name == "std.compat"_str ? usize(2) : usize(1));
     auto status = rstd::process::Command::make(
                       result->product.artifacts[usize {}].primary.path.as_path().as_os_str())
                       .status();

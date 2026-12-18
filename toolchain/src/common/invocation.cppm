@@ -55,7 +55,7 @@ struct CompileInvocation {
     Vec<String>                     identity_inputs;
     PathBuf                         working_directory;
     String                          identity_working_directory;
-    PathBuf                         staged_object;
+    Option<PathBuf>                 staged_object;
     Option<PathBuf>                 final_object;
     Option<PathBuf>                 staged_bmi;
     Option<PathBuf>                 final_bmi;
@@ -65,13 +65,21 @@ struct CompileInvocation {
     bool                            supports_project_cache {};
     bool                            supports_shared_cache {};
 
+    auto primary_output() const noexcept -> const PathBuf& {
+        return staged_object.is_some() ? *staged_object : *staged_bmi;
+    }
+
+    auto primary_output() noexcept -> PathBuf& {
+        return staged_object.is_some() ? *staged_object : *staged_bmi;
+    }
+
     auto clone() const -> CompileInvocation {
         return CompileInvocation {
             .arguments                  = arguments.clone(),
             .identity_inputs            = identity_inputs.clone(),
             .working_directory          = working_directory.clone(),
             .identity_working_directory = identity_working_directory.clone(),
-            .staged_object              = staged_object.clone(),
+            .staged_object       = staged_object.is_some() ? Some(staged_object->clone()) : None(),
             .final_object        = final_object.is_some() ? Some(final_object->clone()) : None(),
             .staged_bmi          = staged_bmi.is_some() ? Some(staged_bmi->clone()) : None(),
             .final_bmi           = final_bmi.is_some() ? Some(final_bmi->clone()) : None(),
@@ -93,7 +101,7 @@ private:
         auto relocate_modules = shared && relocates_shared_cache_modules();
         auto normalize_object =
             shared && (relocate_modules || (final_bmi.is_none() && shared_cache_inputs.is_empty()));
-        auto staged_path = staged_object.as_path().to_str();
+        auto staged_path = staged_object.is_some() ? staged_object->as_path().to_str() : None();
         auto relocated   = usize {};
         for (usize index {}; index < arguments.len(); ++index) {
             auto argument = arguments[index].as_str();
@@ -137,10 +145,10 @@ public:
     auto retained_bytes() const noexcept -> usize {
         auto result = arguments.capacity() * usize(sizeof(String)) +
                       identity_inputs.capacity() * usize(sizeof(String)) +
-                      working_directory.capacity() + identity_working_directory.capacity() +
-                      staged_object.capacity();
+                      working_directory.capacity() + identity_working_directory.capacity();
         for (const auto& argument : arguments) result += argument.capacity();
         for (const auto& input : identity_inputs) result += input.capacity();
+        if (staged_object.is_some()) result += staged_object->capacity();
         if (final_object.is_some()) result += final_object->capacity();
         if (staged_bmi.is_some()) result += staged_bmi->capacity();
         if (final_bmi.is_some()) result += final_bmi->capacity();

@@ -33,7 +33,7 @@ public:
         }
         auto file      = source.to_str();
         auto directory = invocation.working_directory.as_path().to_str();
-        auto output    = invocation.staged_object.as_path().to_str();
+        auto output    = invocation.primary_output().as_path().to_str();
         if (file.is_none() || directory.is_none() || output.is_none()) {
             return Err(BuildError::Message("compilation database path is not valid UTF-8"_Str));
         }

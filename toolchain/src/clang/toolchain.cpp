@@ -407,12 +407,13 @@ auto ClangToolchain::create_impl(const lito::config::ToolchainSpec&     specific
             verifies_compiler_driver(c_compiler_path.as_path(), *c_compiler_metadata, environment),
     };
     auto capabilities = cpp::CppToolchainCapabilities {
-        .one_phase_bmi          = help->as_str().contains("-fmodule-output"_str),
-        .exact_module_mapping   = help->as_str().contains("-fmodule-file"_str),
-        .reduced_bmi            = help->as_str().contains("-fmodules-reduced-bmi"_str),
-        .full_bmi_precompile    = help->as_str().contains("--precompile "_str),
-        .reduced_bmi_precompile = help->as_str().contains("--precompile-reduced-bmi"_str),
-        .source_embedding       = help->as_str().contains("-fmodules-embed-all-files"_str),
+        .one_phase_bmi        = help->as_str().contains("-fmodule-output"_str),
+        .exact_module_mapping = help->as_str().contains("-fmodule-file"_str),
+        .reduced_bmi          = help->as_str().contains("-fmodules-reduced-bmi"_str),
+        .full_bmi_precompile  = help->as_str().contains("--precompile "_str),
+        .reduced_bmi_precompile =
+            help->as_str().contains(toolchain::clang_options::PRECOMPILE_REDUCED_BMI),
+        .source_embedding = help->as_str().contains("-fmodules-embed-all-files"_str),
     };
     if (! capabilities.one_phase_bmi || ! capabilities.exact_module_mapping ||
         ! capabilities.reduced_bmi) {
@@ -1069,8 +1070,6 @@ auto ClangToolchain::prepare(cpp::UnitSpec unit, ref<rstd::path::Path> working_d
         return Err(ToolchainError::Message(rstd::format(
             "source '{}' does not match its compile context language", unit.source.as_path())));
     }
-    auto object_parent = create_parent(unit.object.as_path());
-    if (object_parent.is_err()) return Err(rstd::move(object_parent).unwrap_err());
     return Ok(cpp::PreparedUnit {
         .unit              = rstd::move(unit),
         .working_directory = PathBuf::from(working_directory),
@@ -1328,20 +1327,26 @@ auto ClangToolchain::append_plugin_arguments(Vec<String>&                       
     return Ok(empty {});
 }
 
-auto ClangToolchain::prepare_frontend_plugin(const CompileInvocation& invocation,
-                                             ref<rstd::path::Path>    source,
-                                             ref<str> action) -> FrontendPluginInvocation {
-    auto arguments = Vec<String>::make();
+auto ClangToolchain::analysis_arguments(const CompileInvocation& invocation) -> Vec<String> {
+    auto arguments = Vec<String>::with_capacity(invocation.arguments.len());
     for (usize i {}; i < invocation.arguments.len(); ++i) {
         auto argument = invocation.arguments[i].as_str();
         if (argument == toolchain::clang_options::OUTPUT) {
             ++i;
         } else if (argument != toolchain::clang_options::COMPILE &&
+                   argument != toolchain::clang_options::PRECOMPILE_REDUCED_BMI &&
                    ! argument.starts_with(toolchain::clang_options::MODULE_OUTPUT) &&
                    argument != toolchain::clang_options::EMBED_ALL_FILES) {
             arguments.push(invocation.arguments[i].clone());
         }
     }
+    return arguments;
+}
+
+auto ClangToolchain::prepare_frontend_plugin(const CompileInvocation& invocation,
+                                             ref<rstd::path::Path>    source,
+                                             ref<str> action) -> FrontendPluginInvocation {
+    auto arguments = analysis_arguments(invocation);
     arguments.push("-fsyntax-only"_Str);
     arguments.push("-Wno-unused-command-line-argument"_Str);
     return FrontendPluginInvocation {
@@ -1424,7 +1429,7 @@ auto ClangToolchain::prepare_compile(const cpp::PreparedUnit&                  p
                              prepared.unit.source.as_path())));
         }
         const auto& scan          = scan_result.language.as_C().facts.common;
-        auto        staged_object = staging_path(prepared.unit.object.as_path());
+        auto        staged_object = compile_staging_path(prepared.unit.object.as_path());
         if (staged_object.is_err()) return Err(rstd::move(staged_object).unwrap_err());
         auto command = Vec<String>::make();
         auto context = append_compile_context(command, *prepared.unit.context, false);
@@ -1451,7 +1456,7 @@ auto ClangToolchain::prepare_compile(const cpp::PreparedUnit&                  p
             .arguments                  = rstd::move(command),
             .working_directory          = prepared.working_directory.clone(),
             .identity_working_directory = rstd::move(identity).unwrap(),
-            .staged_object              = rstd::move(staged_object).unwrap(),
+            .staged_object              = Some(rstd::move(staged_object).unwrap()),
             .final_object               = Some(prepared.unit.object.clone()),
             .supports_project_cache     = compiler_identity_.c_verified_driver,
             .supports_shared_cache =
@@ -1496,8 +1501,12 @@ auto ClangToolchain::prepare_compile(const cpp::PreparedUnit&                  p
     }
     auto valid = validate(cpp_context.options, cpp_context.bmi);
     if (valid.is_err()) return Err(rstd::move(valid).unwrap_err());
-    auto staged_object = staging_path(prepared.unit.object.as_path());
-    if (staged_object.is_err()) return Err(rstd::move(staged_object).unwrap_err());
+    const auto precompile    = disposition == cpp::CppCompileDisposition::BmiOnly &&
+                               cpp_context.bmi.representation == cpp::BmiRepresentation::Reduced &&
+                               capabilities_.reduced_bmi_precompile;
+    auto       staged_object = Option<PathBuf> {};
+    if (! precompile)
+        staged_object = Some(rstd_try(compile_staging_path(prepared.unit.object.as_path())));
     auto staged_bmi = Option<PathBuf> {};
     auto command    = Vec<String>::make();
     auto context    = append_compile_context(command, *prepared.unit.context, false);
@@ -1530,21 +1539,19 @@ auto ClangToolchain::prepare_compile(const cpp::PreparedUnit&                  p
             return Err(ToolchainError::Message(
                 rstd::format("module unit has no BMI output: {}", prepared.unit.source.as_path())));
         }
-        auto parent = create_parent(source_unit.bmi->path.as_path());
-        if (parent.is_err()) return Err(rstd::move(parent).unwrap_err());
-        auto output = staging_path(source_unit.bmi->path.as_path());
-        if (output.is_err()) return Err(rstd::move(output).unwrap_err());
-        staged_bmi = Some(rstd::move(output).unwrap());
+        staged_bmi = Some(rstd_try(compile_staging_path(source_unit.bmi->path.as_path())));
         toolchain::command::push_option(command, toolchain::clang_options::LANGUAGE);
         toolchain::command::push_option(command, toolchain::clang_options::CXX_MODULE);
-        auto pushed = toolchain::command::push_path_option(
-            command, toolchain::clang_options::MODULE_OUTPUT, staged_bmi->as_path());
-        if (pushed.is_err()) return Err(rstd::move(pushed).unwrap_err());
-        if (relocate_named_bmis)
-            relocatable_cache_arguments.push({
-                .index    = command.len() - usize(1),
-                .identity = rstd::format("{}<bmi-output>", toolchain::clang_options::MODULE_OUTPUT),
-            });
+        if (! precompile) {
+            rstd_try(toolchain::command::push_path_option(
+                command, toolchain::clang_options::MODULE_OUTPUT, staged_bmi->as_path()));
+            if (relocate_named_bmis)
+                relocatable_cache_arguments.push({
+                    .index = command.len() - usize(1),
+                    .identity =
+                        rstd::format("{}<bmi-output>", toolchain::clang_options::MODULE_OUTPUT),
+                });
+        }
         if (cpp_context.bmi.source_embedding == cpp::BmiSourceEmbeddingPolicy::EmbedAll) {
             toolchain::command::push_option(command, toolchain::clang_options::EMBED_ALL_FILES);
         }
@@ -1571,12 +1578,19 @@ auto ClangToolchain::prepare_compile(const cpp::PreparedUnit&                  p
                 .identity = rstd::format("{}<bmi-input>", prefix.as_str()),
             });
     }
-    toolchain::command::push_option(command, toolchain::clang_options::COMPILE);
+    toolchain::command::push_option(command,
+                                    precompile ? toolchain::clang_options::PRECOMPILE_REDUCED_BMI
+                                               : toolchain::clang_options::COMPILE);
     auto pushed = toolchain::command::push_path(command, prepared.unit.source.as_path());
     if (pushed.is_err()) return Err(rstd::move(pushed).unwrap_err());
     toolchain::command::push_option(command, toolchain::clang_options::OUTPUT);
-    pushed = toolchain::command::push_path(command, staged_object->as_path());
-    if (pushed.is_err()) return Err(rstd::move(pushed).unwrap_err());
+    rstd_try(toolchain::command::push_path(
+        command, precompile ? staged_bmi->as_path() : staged_object->as_path()));
+    if (precompile && relocate_named_bmis)
+        relocatable_cache_arguments.push({
+            .index    = command.len() - usize(1),
+            .identity = "<bmi-output>"_Str,
+        });
 
     auto identity = invocation_working_directory(prepared.working_directory.as_path());
     if (identity.is_err()) return Err(rstd::move(identity).unwrap_err());
@@ -1587,7 +1601,7 @@ auto ClangToolchain::prepare_compile(const cpp::PreparedUnit&                  p
         .arguments                  = rstd::move(command),
         .working_directory          = prepared.working_directory.clone(),
         .identity_working_directory = rstd::move(identity).unwrap(),
-        .staged_object              = rstd::move(staged_object).unwrap(),
+        .staged_object              = rstd::move(staged_object),
         .final_object               = disposition == cpp::CppCompileDisposition::BmiOnly
                                           ? Option<PathBuf> {}
                                           : Some(prepared.unit.object.clone()),

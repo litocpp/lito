@@ -878,6 +878,10 @@ TEST(ClangToolchain, ReportsManifestEntryForMissingStandardLibraryModuleSource) 
 }
 
 TEST(ClangToolchain, MaterializesStandardLibraryModuleAsBmiOnly) {
+    auto directory = rstd::fs::TempDir::make("lito-std-compile"_str);
+    ASSERT_TRUE(directory.is_ok());
+    auto root    = PathBuf::from(directory->path());
+    auto objects = root.join(PathBuf::from("objects"_str).as_path());
     auto created = ClangToolchain::create(lito::config::ToolchainSpec {
         .cxx = PathBuf::from("clang++"_str),
         .ar  = PathBuf::from("llvm-ar"_str),
@@ -896,7 +900,7 @@ TEST(ClangToolchain, MaterializesStandardLibraryModuleAsBmiOnly) {
         .provider_identity = "standard-library:std"_Str,
         .key               = cpp::BmiArtifactKey { .value = "standard-library-key"_Str },
         .format            = format(),
-        .path              = PathBuf::from("/tmp/lito-std.pcm"_str),
+        .path              = root.join(PathBuf::from("std.pcm"_str).as_path()),
     };
     auto prepared = cpp::PreparedUnit {
         .unit =
@@ -904,12 +908,12 @@ TEST(ClangToolchain, MaterializesStandardLibraryModuleAsBmiOnly) {
                 .owner    = cpp::CompileUnitOwner::StandardLibrary(cpp::StandardLibraryModuleUnit {
                     .logical_name = "std"_Str,
                 }),
-                .source   = PathBuf::from("/tmp/std.cc"_str),
-                .object   = PathBuf::from("/tmp/std.o"_str),
+                .source   = root.join(PathBuf::from("std.cc"_str).as_path()),
+                .object   = objects.join(PathBuf::from("std.o"_str).as_path()),
                 .language = cpp::LanguageSourceUnit::Cpp(Some(rstd::move(artifact))),
                 .context  = rstd::addressof(context),
             },
-        .working_directory = PathBuf::from("/tmp"_str),
+        .working_directory = root.clone(),
     };
     auto scan = cpp::ScanResult {
         .language = cpp::LanguageScanResult::Cpp(cpp::CppScanResult {
@@ -919,16 +923,101 @@ TEST(ClangToolchain, MaterializesStandardLibraryModuleAsBmiOnly) {
             }),
         }),
     };
-    auto invocation = toolchain.prepare_compile(prepared,
-                                                scan,
-                                                Vec<cpp::ModuleArtifactDependency>::make(),
-                                                cpp::CppCompileDisposition::BmiOnly);
+    auto prepare = [&](cpp::CppCompileDisposition disposition) {
+        return toolchain.prepare_compile(
+            prepared, scan, Vec<cpp::ModuleArtifactDependency>::make(), disposition);
+    };
+    context.language.as_Cpp().bmi.source_embedding = cpp::BmiSourceEmbeddingPolicy::EmbedAll;
+    auto invocation                                = prepare(cpp::CppCompileDisposition::BmiOnly);
     ASSERT_TRUE(invocation.is_ok());
+    const auto precompile = toolchain.capabilities().reduced_bmi_precompile;
+    ASSERT_EQ(invocation->staged_object.is_none(), precompile);
+    EXPECT_EQ(rstd::fs::exists(objects.as_path()).unwrap(), ! precompile);
     EXPECT_TRUE(invocation->final_object.is_none());
+    ASSERT_TRUE(invocation->staged_bmi.is_some());
     EXPECT_TRUE(invocation->final_bmi.is_some());
     EXPECT_TRUE(has_argument(invocation->arguments, "-x"_str));
     EXPECT_TRUE(has_argument(invocation->arguments, "c++-module"_str));
     EXPECT_TRUE(has_argument(invocation->arguments, "-Wno-reserved-module-identifier"_str));
+    EXPECT_TRUE(has_argument(invocation->arguments, "-fmodules-reduced-bmi"_str));
+    EXPECT_TRUE(has_argument(invocation->arguments, "-fmodules-embed-all-files"_str));
+    EXPECT_EQ(has_argument(invocation->arguments, "--precompile-reduced-bmi"_str), precompile);
+    EXPECT_EQ(has_argument(invocation->arguments, "-c"_str), ! precompile);
+    EXPECT_EQ(has_prefix(invocation->arguments, "-fmodule-output="_str), ! precompile);
+    const auto& output = precompile ? *invocation->staged_bmi : *invocation->staged_object;
+    const auto& args   = invocation->arguments;
+    EXPECT_EQ(args[args.len() - usize(2)].as_str(), "-o"_str);
+    EXPECT_EQ(args[args.len() - usize(1)].as_str(), output.as_path().to_str().unwrap());
+    auto analysis = ClangToolchain::prepare_frontend_plugin(
+        *invocation, prepared.unit.source.as_path(), "check"_str);
+    EXPECT_FALSE(has_argument(analysis.arguments, "--precompile-reduced-bmi"_str));
+    EXPECT_FALSE(has_argument(analysis.arguments, "-c"_str));
+    EXPECT_FALSE(has_argument(analysis.arguments, "-o"_str));
+    EXPECT_FALSE(has_prefix(analysis.arguments, "-fmodule-output="_str));
+    EXPECT_TRUE(has_argument(analysis.arguments, "-fsyntax-only"_str));
+
+    prepared.unit.language.as_Cpp().bmi->path = root.join(PathBuf::from("other.pcm"_str).as_path());
+    auto other                                = prepare(cpp::CppCompileDisposition::BmiOnly);
+    ASSERT_TRUE(other.is_ok());
+    EXPECT_NE(other->identity().as_str(), invocation->identity().as_str());
+    EXPECT_EQ(other->shared_cache_identity().as_str() ==
+                  invocation->shared_cache_identity().as_str(),
+              invocation->relocates_shared_cache_modules());
+
+    auto combined = prepare(cpp::CppCompileDisposition::ObjectAndBmi);
+    ASSERT_TRUE(combined.is_ok());
+    EXPECT_TRUE(combined->staged_object.is_some());
+    EXPECT_TRUE(combined->final_object.is_some());
+    EXPECT_TRUE(has_argument(combined->arguments, "-c"_str));
+    EXPECT_TRUE(has_prefix(combined->arguments, "-fmodule-output="_str));
+    EXPECT_FALSE(has_argument(combined->arguments, "--precompile-reduced-bmi"_str));
+
+    context.language.as_Cpp().bmi.representation = cpp::BmiRepresentation::Full;
+    auto full                                    = prepare(cpp::CppCompileDisposition::BmiOnly);
+    ASSERT_TRUE(full.is_ok());
+    EXPECT_TRUE(full->staged_object.is_some());
+    EXPECT_TRUE(full->final_object.is_none());
+    EXPECT_TRUE(has_argument(full->arguments, "-c"_str));
+    EXPECT_TRUE(has_prefix(full->arguments, "-fmodule-output="_str));
+    EXPECT_FALSE(has_argument(full->arguments, "--precompile-reduced-bmi"_str));
+}
+
+TEST(ClangToolchain, PublishesOnlySuccessfulPrivateBmiOutput) {
+    if (! rstd::fs::exists(PathBuf::from("/bin/sh"_str).as_path()).unwrap_or(false)) {
+        GTEST_SKIP() << "Requires /bin/sh";
+    }
+    auto directory = rstd::fs::TempDir::make("lito-bmi-only"_str);
+    ASSERT_TRUE(directory.is_ok());
+    auto root   = PathBuf::from(directory->path());
+    auto staged = root.join(PathBuf::from("std.pcm.building"_str).as_path());
+    auto final  = root.join(PathBuf::from("std.pcm"_str).as_path());
+    auto environment =
+        lito::system::ResolvedProcessEnvironment::resolve(lito::system::ProcessEnvironmentSpec {});
+    ASSERT_TRUE(environment.is_ok());
+    auto executor = ClangCompileExecutor(*environment);
+    auto compile  = [&](ref<str> script) {
+        return executor.execute(CompileInvocation {
+            .arguments         = strings("/bin/sh"_str,
+                                         "-c"_str,
+                                         script,
+                                         "compiler"_str,
+                                         "-o"_str,
+                                         staged.as_path().to_str().unwrap()),
+            .working_directory = root.clone(),
+            .staged_bmi        = Some(staged.clone()),
+            .final_bmi         = Some(final.clone()),
+        });
+    };
+    ASSERT_TRUE(rstd::fs::write(staged.as_path(), "other"_str.as_bytes()).is_ok());
+    auto result = compile(R"(printf complete > "$2")"_str);
+    ASSERT_TRUE(result.is_ok());
+    EXPECT_EQ(result->exit_code, i32 {});
+    auto failed = compile(R"(printf partial > "$2"; exit 1)"_str);
+    ASSERT_TRUE(failed.is_ok());
+    EXPECT_NE(failed->exit_code, i32 {});
+    EXPECT_TRUE(compile("exit 0"_str).is_err());
+    EXPECT_EQ(rstd::fs::read_to_string(final.as_path()).unwrap().as_str(), "complete"_str);
+    EXPECT_EQ(rstd::fs::read_to_string(staged.as_path()).unwrap().as_str(), "other"_str);
 }
 
 TEST(ClangToolchain, RemovesTransientBmiOnlyObject) {
@@ -956,7 +1045,7 @@ TEST(ClangToolchain, RemovesTransientBmiOnlyObject) {
         .arguments                  = strings("/bin/sh"_str, "-c"_str, script.as_str()),
         .working_directory          = directory.clone(),
         .identity_working_directory = "bmi-only-output"_Str,
-        .staged_object              = staged_object.clone(),
+        .staged_object              = Some(staged_object.clone()),
         .staged_bmi                 = Some(staged_bmi.clone()),
         .final_bmi                  = Some(final_bmi.clone()),
     });
@@ -1167,7 +1256,7 @@ TEST(ClangToolchain, DoesNotPublishOneOutputWhenAnotherIsMissing) {
         .arguments                  = strings("/bin/sh"_str, "-c"_str, script.as_str()),
         .working_directory          = directory.clone(),
         .identity_working_directory = "partial-output"_Str,
-        .staged_object              = staged_object.clone(),
+        .staged_object              = Some(staged_object.clone()),
         .final_object               = Some(final_object.clone()),
         .staged_bmi                 = Some(staged_bmi.clone()),
         .final_bmi                  = Some(final_bmi.clone()),
@@ -1194,7 +1283,7 @@ TEST(ClangToolchain, AttachesResolvedCompilerPluginUsageToCompileIdentity) {
         .arguments                  = strings("clang++"_str, "-c"_str, "source.cpp"_str),
         .working_directory          = PathBuf::from("workspace"_str),
         .identity_working_directory = "workspace"_Str,
-        .staged_object              = PathBuf::from("object.o.building"_str),
+        .staged_object              = Some(PathBuf::from("object.o.building"_str)),
     };
     auto original_identity = invocation.identity();
     auto arguments         = strings("mode=define"_str, "provider=fixture"_str);
@@ -1217,7 +1306,7 @@ TEST(ClangToolchain, AttachesResolvedCompilerPluginUsageToCompileIdentity) {
 TEST(ClangToolchain, TracksPluginOutputsWithoutWritingDuringAnalysis) {
     auto planned = CompileInvocation {
         .arguments     = strings("clang++"_str, "-c"_str, "source.cpp"_str),
-        .staged_object = PathBuf::from("object.o.building"_str),
+        .staged_object = Some(PathBuf::from("object.o.building"_str)),
         .final_object  = Some(PathBuf::from("object.o"_str)),
     };
     auto initial  = planned.identity();
@@ -1273,7 +1362,7 @@ done
                                      "-o"_str,
                                      staged.as_path().to_str().unwrap()),
         .working_directory = root.clone(),
-        .staged_object     = staged.clone(),
+        .staged_object     = Some(staged.clone()),
         .final_object      = Some(object.clone()),
     };
     ASSERT_TRUE(ClangToolchain::attach_plugin_output(

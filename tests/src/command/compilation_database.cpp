@@ -23,8 +23,8 @@ name = "commands"
 link-stdlib = false
 sources = ["value.cppm", "main.cpp", "plain.cpp"]
 )toml"_str },
-        { "value.cppm"_str, "export module value; export int answer() { return 42; }\n"_str },
-        { "main.cpp"_str, "import value; int main() { return answer() == 42 ? 0 : 1; }\n"_str },
+        { "value.cppm"_str, "export module value;\nexport int answer() { return 42; }\n"_str },
+        { "main.cpp"_str, "import value;\nint main() { return answer() == 42 ? 0 : 1; }\n"_str },
         { "plain.cpp"_str, "int plain() { return 0; }\n"_str },
     };
     auto project = materialize("commands with spaces"_str, files);
@@ -54,8 +54,9 @@ sources = ["value.cppm", "main.cpp", "plain.cpp"]
             EXPECT_EQ(entry.as_object().unwrap()->len(), usize(4));
             EXPECT_EQ(entry["directory"_str].as_str().unwrap(),
                       unit.invocation.working_directory.as_path().to_str().unwrap());
+            ASSERT_TRUE(unit.invocation.staged_object.is_some());
             EXPECT_EQ(entry["output"_str].as_str().unwrap(),
-                      unit.invocation.staged_object.as_path().to_str().unwrap());
+                      unit.invocation.staged_object->as_path().to_str().unwrap());
             const auto& arguments = *entry["arguments"_str].as_array().unwrap();
             ASSERT_EQ(arguments.len(), unit.invocation.arguments.len());
             for (auto i = usize {}; i < arguments.len(); ++i)
@@ -79,7 +80,7 @@ sources = ["value.cppm", "main.cpp", "plain.cpp"]
 
     auto main = project->root.join(PathBuf::from("main.cpp"_str).as_path());
     ASSERT_TRUE(
-        rstd::fs::write(main.as_path(), "import missing; int main() {}\n"_str.as_bytes()).is_ok());
+        rstd::fs::write(main.as_path(), "import missing;\nint main() {}\n"_str.as_bytes()).is_ok());
     EXPECT_TRUE(lito::build(request).is_err());
     EXPECT_EQ(rstd::fs::read_to_string(cold->compilation_database.as_path()).unwrap(), text);
 }

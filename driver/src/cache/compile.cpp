@@ -80,7 +80,7 @@ auto compile_cache_files(const CompileInvocation& invocation, bool staged) -> Ve
     if (invocation.final_bmi.is_some())
         add("bmi"_str, *invocation.staged_bmi, *invocation.final_bmi);
     if (invocation.final_object.is_some())
-        add("object"_str, invocation.staged_object, *invocation.final_object);
+        add("object"_str, *invocation.staged_object, *invocation.final_object);
     return files;
 }
 
@@ -105,7 +105,7 @@ auto CompileCacheSession::restore_shared(ref<str> key, const CompileInvocation& 
 
 auto CompileCacheSession::open_compile_depfile(const CompileInvocation& invocation)
     -> Option<PathBuf> {
-    auto parent = invocation.staged_object.as_path().parent();
+    auto parent = invocation.primary_output().as_path().parent();
     if (parent.is_none() || rstd::fs::create_dir_all(*parent).is_err()) return None();
     auto sequence = rstd::time::SystemTime::now().as_unix_time();
     for (usize attempt {}; attempt != usize(16); ++attempt) {

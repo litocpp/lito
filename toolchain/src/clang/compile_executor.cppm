@@ -1,3 +1,6 @@
+module;
+#include <rstd/macro.hpp>
+
 export module lito.toolchain.clang:compile_executor;
 
 import rstd;
@@ -22,7 +25,8 @@ struct CompileStagingCleanup {
     const CompileInvocation& invocation;
 
     ~CompileStagingCleanup() {
-        (void)rstd::fs::remove_file(invocation.staged_object.as_path());
+        if (invocation.staged_object.is_some())
+            (void)rstd::fs::remove_file(invocation.staged_object->as_path());
         if (invocation.staged_bmi.is_some())
             (void)rstd::fs::remove_file(invocation.staged_bmi->as_path());
         for (const auto& output : invocation.plugin_outputs)
@@ -38,11 +42,11 @@ auto command_length(const Vec<String>& arguments) -> usize {
     return length;
 }
 
-auto response_file_path(ref<rstd::path::Path> staged_object) -> ToolchainResult<PathBuf> {
-    auto text = staged_object.to_str();
+auto response_file_path(ref<rstd::path::Path> staged_output) -> ToolchainResult<PathBuf> {
+    auto text = staged_output.to_str();
     if (text.is_none()) {
         return Err(ToolchainError::Message(
-            rstd::format("staged object path '{}' is not valid UTF-8", staged_object)));
+            rstd::format("staged output path '{}' is not valid UTF-8", staged_output)));
     }
     return Ok(PathBuf::from(rstd::format("{}.rsp", *text)));
 }
@@ -66,7 +70,7 @@ auto write_response_file(const CompileInvocation& invocation) -> ToolchainResult
     if (invocation.arguments.is_empty()) {
         return Err(ToolchainError::Message("compile invocation has no executable"_Str));
     }
-    auto path_result = response_file_path(invocation.staged_object.as_path());
+    auto path_result = response_file_path(invocation.primary_output().as_path());
     if (path_result.is_err()) return Err(rstd::move(path_result).unwrap_err());
     auto path     = rstd::move(path_result).unwrap();
     auto contents = String::make();
@@ -121,6 +125,11 @@ public:
     auto execute(const CompileInvocation&      planned,
                  Option<ref<rstd::path::Path>> depfile = None()) const
         -> ToolchainResult<CompileCommandResult> {
+        if (planned.staged_bmi.is_some() != planned.final_bmi.is_some() ||
+            (planned.staged_object.is_none() &&
+             (planned.final_object.is_some() || planned.staged_bmi.is_none()))) {
+            return Err(ToolchainError::Message("inconsistent compiler output paths"_Str));
+        }
         auto invocation = with_private_compile_staging(planned);
         if (depfile.is_some()) {
             toolchain::command::push_option(invocation.arguments,
@@ -131,17 +140,13 @@ public:
             if (pushed.is_err()) return Err(rstd::move(pushed).unwrap_err());
         }
         auto cleanup = CompileStagingCleanup { invocation };
-        auto cleared = clear_staged_output(invocation.staged_object.as_path());
-        if (cleared.is_err()) return Err(rstd::move(cleared).unwrap_err());
-        if (invocation.staged_bmi.is_some()) {
-            cleared = clear_staged_output(invocation.staged_bmi->as_path());
-            if (cleared.is_err()) return Err(rstd::move(cleared).unwrap_err());
-        }
+        if (invocation.staged_object.is_some())
+            rstd_try(clear_staged_output(invocation.staged_object->as_path()));
+        if (invocation.staged_bmi.is_some())
+            rstd_try(clear_staged_output(invocation.staged_bmi->as_path()));
         for (const auto& output : invocation.plugin_outputs) {
-            auto parent = create_parent(output.staged_path.as_path());
-            if (parent.is_err()) return Err(rstd::move(parent).unwrap_err());
-            cleared = clear_staged_output(output.staged_path.as_path());
-            if (cleared.is_err()) return Err(rstd::move(cleared).unwrap_err());
+            rstd_try(create_parent(output.staged_path.as_path()));
+            rstd_try(clear_staged_output(output.staged_path.as_path()));
         }
         auto response_file = write_response_file(invocation);
         if (response_file.is_err()) return Err(rstd::move(response_file).unwrap_err());
@@ -161,16 +166,10 @@ public:
         }
         auto command_output = rstd::move(output).unwrap();
         if (command_output.exit_code == i32 {}) {
-            auto verified = verify_staged_output(invocation.staged_object.as_path());
-            if (verified.is_err()) return Err(rstd::move(verified).unwrap_err());
-            if (invocation.staged_bmi.is_some()) {
-                if (invocation.final_bmi.is_none()) {
-                    return Err(ToolchainError::Message(
-                        "compile invocation has a staged BMI without a final output"_Str));
-                }
-                verified = verify_staged_output(invocation.staged_bmi->as_path());
-                if (verified.is_err()) return Err(rstd::move(verified).unwrap_err());
-            }
+            if (invocation.staged_object.is_some())
+                rstd_try(verify_staged_output(invocation.staged_object->as_path()));
+            if (invocation.staged_bmi.is_some())
+                rstd_try(verify_staged_output(invocation.staged_bmi->as_path()));
             for (const auto& plugin : invocation.plugin_outputs) {
                 auto metadata = rstd::fs::symlink_metadata(plugin.staged_path.as_path());
                 if (metadata.is_err() || ! metadata->is_file() || metadata->is_symlink())
@@ -185,18 +184,14 @@ public:
                     publish_output(plugin.staged_path.as_path(), plugin.final_path.as_path());
                 if (published.is_err()) return Err(rstd::move(published).unwrap_err());
             }
-            if (invocation.staged_bmi.is_some() && invocation.final_bmi.is_some()) {
-                auto published = publish_output(invocation.staged_bmi->as_path(),
-                                                invocation.final_bmi->as_path());
-                if (published.is_err()) return Err(rstd::move(published).unwrap_err());
-            }
+            if (invocation.staged_bmi.is_some())
+                rstd_try(publish_output(invocation.staged_bmi->as_path(),
+                                        invocation.final_bmi->as_path()));
             if (invocation.final_object.is_some()) {
-                auto published = publish_output(invocation.staged_object.as_path(),
-                                                invocation.final_object->as_path());
-                if (published.is_err()) return Err(rstd::move(published).unwrap_err());
-            } else {
-                auto removed = clear_staged_output(invocation.staged_object.as_path());
-                if (removed.is_err()) return Err(rstd::move(removed).unwrap_err());
+                rstd_try(publish_output(invocation.staged_object->as_path(),
+                                        invocation.final_object->as_path()));
+            } else if (invocation.staged_object.is_some()) {
+                rstd_try(clear_staged_output(invocation.staged_object->as_path()));
             }
         }
         return Ok(CompileCommandResult {

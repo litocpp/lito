@@ -246,6 +246,8 @@ public:
                                         const ResolvedCompilerPluginUsage& usage)
         -> ToolchainResult<empty>;
 
+    static auto analysis_arguments(const CompileInvocation& invocation) -> Vec<String>;
+
     static auto prepare_frontend_plugin(const CompileInvocation& invocation,
                                         ref<rstd::path::Path>    source,
                                         ref<str> action) -> FrontendPluginInvocation;
