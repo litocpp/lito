@@ -245,17 +245,18 @@ class CompileCacheSession {
 
     auto shared_digest(ref<rstd::path::Path> path) const -> CacheResult<String>;
 
-    auto shared_key(const SharedCompileRequest& request, const CompileInvocation& invocation) const
-        -> CacheResult<String>;
+    auto shared_key(const SharedCompileRequest& request,
+                    const CompileInvocation&    invocation,
+                    const CompileInputs&        inputs) const -> CacheResult<String>;
 
     auto restore_shared(ref<str> key, const CompileInvocation& invocation) const
         -> CacheResult<GlobalCacheRestore>;
 
     static auto open_compile_depfile(const CompileInvocation& invocation) -> Option<PathBuf>;
 
-    static auto depfile_matches(const CompileScanEvidence& evidence,
-                                const CompileInvocation&   invocation,
-                                ref<rstd::path::Path>      depfile) -> bool;
+    static auto depfile_matches(const CompileInputs&     inputs,
+                                const CompileInvocation& invocation,
+                                ref<rstd::path::Path>    depfile) -> bool;
 
     auto publish_shared(ref<str>                    key,
                         const SharedCompileRequest& request,

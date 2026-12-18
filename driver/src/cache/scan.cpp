@@ -372,7 +372,7 @@ auto ScanCacheSession::miss(ScanCacheMissReason reason) -> CacheResult<ScanCache
     return Ok(ScanCacheLookup { .reason = reason });
 }
 
-auto ScanCacheSession::file_fingerprint(ref<rstd::path::Path> path, bool verify_current)
+auto ScanCacheSession::file_fingerprint(ref<rstd::path::Path> path, bool verify_current) const
     -> CacheResult<FileFingerprint> {
     auto text = path_string(path);
     if (text.is_err()) return Err(rstd::move(text).unwrap_err());
@@ -671,14 +671,28 @@ void ScanCacheSession::retain_compile_evidence(
     rstd::collections::BTreeMap<String, FileFingerprint> files,
     Vec<frontend::IncludeLookupDependency>               includes,
     Vec<frontend::EmbedLookupDependency>                 embeds) {
+    // Clang's depfile also lists successful __has_include queries, even for unread headers.
+    auto lookup_paths = Vec<PathBuf>::make();
+    auto seen         = rstd::collections::HashMap<String, empty>::make();
+    for (const auto& lookup : includes) {
+        if (lookup.resolved.is_none()) continue;
+        auto path = lookup.resolved->canonical_path.as_path();
+        auto text = path.to_str();
+        if (text.is_none()) return;
+        if (path == source.path.as_path() || files.contains_key(*text) || seen.contains_key(*text))
+            continue;
+        seen.insert(String::make(*text), empty {});
+        lookup_paths.push(PathBuf::from(path));
+    }
     auto captured = Vec<FileFingerprint>::with_capacity(files.len() + usize(1));
     captured.push(rstd::move(source));
     for (auto file : rstd::move(files).into_iter())
         captured.push(rstd::move(file).template get<1>());
     auto evidence = CompileScanEvidence {
-        .files    = rstd::move(captured),
-        .includes = rstd::move(includes),
-        .embeds   = rstd::move(embeds),
+        .files        = rstd::move(captured),
+        .lookup_paths = rstd::move(lookup_paths),
+        .includes     = rstd::move(includes),
+        .embeds       = rstd::move(embeds),
     };
     auto stored = state_->compile_evidence.lock().unwrap_unchecked();
     stored->insert(String::make(receipt),
@@ -694,27 +708,41 @@ auto ScanCacheSession::compile_evidence(ref<str> receipt) const
     return Some((**value).clone());
 }
 
-auto ScanCacheSession::validate_compile_inputs(const CompileScanEvidence& evidence) const
+auto ScanCacheSession::compile_inputs(ref<str> receipt) const -> Option<CompileInputs> {
+    auto evidence = compile_evidence(receipt);
+    if (evidence.is_none()) return None();
+    auto inputs = CompileInputs { .scan = rstd::move(evidence).unwrap() };
+    for (const auto& path : inputs.scan->lookup_paths) {
+        auto file = file_fingerprint(path.as_path());
+        if (file.is_err()) break;
+        inputs.lookup_files.push(rstd::move(file).unwrap());
+    }
+    return Some(rstd::move(inputs));
+}
+
+auto ScanCacheSession::validate_compile_inputs(const CompileInputs& inputs) const
     -> CompileInputStatus {
     using Status = CompileInputStatus;
-    auto status  = Status::Stable;
-    for (const auto& file : evidence.files) {
-        auto resolved = state_->sources.resolve(file.path.as_path());
-        if (resolved.is_ok() && resolved->physical.as_path() != file.physical.as_path())
+    auto status  = inputs.lookup_files.len() == inputs.scan->lookup_paths.len()
+                       ? Status::Stable
+                       : Status::Unavailable;
+    for (auto file : inputs.files()) {
+        auto resolved = state_->sources.resolve(file->path.as_path());
+        if (resolved.is_ok() && resolved->physical.as_path() != file->physical.as_path())
             return Status::Changed;
-        auto checked = validate_compile_file(file, file.physical.as_path());
+        auto checked = validate_compile_file(*file, file->physical.as_path());
         if (checked == Status::Changed) return Status::Changed;
-        if (checked == Status::Unavailable || resolved.is_err() || file.volatile_macros)
+        if (checked == Status::Unavailable || resolved.is_err() || file->volatile_macros)
             status = Status::Unavailable;
     }
-    for (const auto& lookup : evidence.includes) {
+    for (const auto& lookup : inputs.scan->includes) {
         auto valid = frontend::validate(lookup);
         if (valid.is_err())
             status = Status::Unavailable;
         else if (! *valid)
             return Status::Changed;
     }
-    for (const auto& lookup : evidence.embeds) {
+    for (const auto& lookup : inputs.scan->embeds) {
         auto valid = frontend::validate(lookup);
         if (valid.is_err())
             status = Status::Unavailable;

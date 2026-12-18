@@ -73,8 +73,16 @@ struct ScanCacheLookup {
 
 struct CompileScanEvidence {
     Vec<FileFingerprint>                   files;
+    Vec<PathBuf>                           lookup_paths;
     Vec<frontend::IncludeLookupDependency> includes;
     Vec<frontend::EmbedLookupDependency>   embeds;
+};
+
+struct CompileInputs {
+    rstd::sync::Arc<CompileScanEvidence> scan;
+    Vec<FileFingerprint>                 lookup_files;
+
+    auto files() const { return scan->files.iter().chain(lookup_files.iter()); }
 };
 
 enum class CompileInputStatus
@@ -146,7 +154,7 @@ class ScanCacheSession {
 
     auto miss(ScanCacheMissReason reason) -> CacheResult<ScanCacheLookup>;
 
-    auto file_fingerprint(ref<rstd::path::Path> path, bool verify_current = false)
+    auto file_fingerprint(ref<rstd::path::Path> path, bool verify_current = false) const
         -> CacheResult<FileFingerprint>;
 
     auto snapshot_matches(const frontend::lexical::SharedSourceSnapshot& snapshot,
@@ -164,6 +172,8 @@ class ScanCacheSession {
                                  Vec<frontend::IncludeLookupDependency>               includes,
                                  Vec<frontend::EmbedLookupDependency>                 embeds);
 
+    auto compile_evidence(ref<str> receipt) const -> Option<rstd::sync::Arc<CompileScanEvidence>>;
+
     static auto receipt(const ScanCacheInput&                                       input,
                         const FileFingerprint&                                      source,
                         const rstd::collections::BTreeMap<String, FileFingerprint>& files,
@@ -180,9 +190,9 @@ public:
 
     auto statistics() const -> ScanCacheStatistics;
 
-    auto compile_evidence(ref<str> receipt) const -> Option<rstd::sync::Arc<CompileScanEvidence>>;
+    auto compile_inputs(ref<str> receipt) const -> Option<CompileInputs>;
 
-    auto validate_compile_inputs(const CompileScanEvidence& evidence) const -> CompileInputStatus;
+    auto validate_compile_inputs(const CompileInputs& inputs) const -> CompileInputStatus;
 
     auto begin(ScanCacheInput input) const -> ScanCacheTransaction;
 

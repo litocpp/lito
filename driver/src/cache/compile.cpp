@@ -38,8 +38,8 @@ auto CompileCacheSession::shared_digest(ref<rstd::path::Path> path) const -> Cac
 }
 
 auto CompileCacheSession::shared_key(const SharedCompileRequest& request,
-                                     const CompileInvocation&    invocation) const
-    -> CacheResult<String> {
+                                     const CompileInvocation&    invocation,
+                                     const CompileInputs& inputs) const -> CacheResult<String> {
     auto key              = rstd_try(cache::StrongCacheIdentity::create());
     auto relocate_modules = invocation.relocates_shared_cache_modules();
     if (request.package_version.is_some()) {
@@ -53,6 +53,11 @@ auto CompileCacheSession::shared_key(const SharedCompileRequest& request,
     }
     key.add((*shared_)->toolchain.as_str());
     key.add(request.scan_receipt.as_str());
+    for (const auto& file : inputs.lookup_files) {
+        key.add("include-lookup"_str);
+        key.add(rstd_try(path_string(file.physical.as_path())).as_str());
+        key.add(file.fingerprint.as_str());
+    }
     key.add(invocation.shared_cache_identity().as_str());
     key.add(invocation.final_object.is_some() ? "object"_str : ""_str);
     key.add(invocation.final_bmi.is_some() ? "bmi"_str : ""_str);
@@ -125,17 +130,17 @@ auto CompileCacheSession::open_compile_depfile(const CompileInvocation& invocati
     return None();
 }
 
-auto CompileCacheSession::depfile_matches(const CompileScanEvidence& evidence,
-                                          const CompileInvocation&   invocation,
-                                          ref<rstd::path::Path>      depfile) -> bool {
+auto CompileCacheSession::depfile_matches(const CompileInputs&     inputs,
+                                          const CompileInvocation& invocation,
+                                          ref<rstd::path::Path>    depfile) -> bool {
     auto contents = rstd::fs::read_to_string(depfile);
     if (contents.is_err()) return false;
     auto dependencies = action_depfile_paths(
         contents->as_str(), invocation.working_directory.as_path(), ActionDepfileFormat::Make);
     if (dependencies.is_err() || dependencies->is_empty()) return false;
     auto paths = rstd::collections::HashMap<String, empty>::make();
-    for (const auto& file : evidence.files) {
-        auto path = rstd::fs::canonicalize(file.physical.as_path());
+    for (auto file : inputs.files()) {
+        auto path = rstd::fs::canonicalize(file->physical.as_path());
         if (path.is_err()) return false;
         paths.insert(path->as_path().to_string_lossy(), empty {});
     }
@@ -191,18 +196,18 @@ auto CompileCacheSession::execute(const ClangCompileExecutor&         compiler,
         if (shared_.is_some()) execution.lookup = SharedCacheLookup::Unsupported;
         return compiler.execute(invocation);
     }
-    const auto& scans    = (*shared_)->scans;
-    auto        evidence = scans.compile_evidence(request->scan_receipt.as_str());
-    if (evidence.is_none()) {
+    const auto& scans  = (*shared_)->scans;
+    auto        inputs = scans.compile_inputs(request->scan_receipt.as_str());
+    if (inputs.is_none()) {
         execution.lookup = SharedCacheLookup::EvidenceUnavailable;
         return compiler.execute(invocation);
     }
     auto changed = [&] {
         return Err(ToolchainError::Message(
             rstd::format("compile inputs changed during the build for '{}'; retry the build",
-                         (**evidence).files[usize {}].physical.as_path())));
+                         inputs->scan->files[usize {}].physical.as_path())));
     };
-    auto status = scans.validate_compile_inputs(**evidence);
+    auto status = scans.validate_compile_inputs(*inputs);
     if (status == CompileInputStatus::Changed) {
         execution.lookup = SharedCacheLookup::InputsChanged;
         return changed();
@@ -211,7 +216,7 @@ auto CompileCacheSession::execute(const ClangCompileExecutor&         compiler,
                                  None()) -> ToolchainResult<CompileCommandResult> {
         auto result = compiler.execute(invocation, depfile);
         if (result.is_ok() && result->exit_code == i32 {}) {
-            status = scans.validate_compile_inputs(**evidence);
+            status = scans.validate_compile_inputs(*inputs);
             if (status == CompileInputStatus::Changed) {
                 execution.publication = SharedCachePublication::InputsChanged;
                 return changed();
@@ -223,7 +228,7 @@ auto CompileCacheSession::execute(const ClangCompileExecutor&         compiler,
         execution.lookup = SharedCacheLookup::EvidenceUnavailable;
         return execute_local();
     }
-    auto key = shared_key(*request, invocation);
+    auto key = shared_key(*request, invocation, *inputs);
     if (key.is_err()) {
         execution.lookup     = SharedCacheLookup::IdentityUnavailable;
         execution.diagnostic = Some(rstd::format("compute key: {}", key.unwrap_err()));
@@ -240,7 +245,7 @@ auto CompileCacheSession::execute(const ClangCompileExecutor&         compiler,
         execution.lock_wait = restored->lock_wait;
         execution.lookup    = SharedCacheLookup::Miss;
         if (restored->outputs.is_some()) {
-            status = scans.validate_compile_inputs(**evidence);
+            status = scans.validate_compile_inputs(*inputs);
             if (status == CompileInputStatus::Changed) {
                 execution.lookup = SharedCacheLookup::InputsChanged;
                 return changed();
@@ -270,7 +275,7 @@ auto CompileCacheSession::execute(const ClangCompileExecutor&         compiler,
     if (result.is_ok() && result->exit_code == i32 {}) {
         if (status == CompileInputStatus::Unavailable) {
             execution.publication = SharedCachePublication::EvidenceUnavailable;
-        } else if (! depfile_matches(**evidence, invocation, depfile->as_path())) {
+        } else if (! depfile_matches(*inputs, invocation, depfile->as_path())) {
             execution.publication = SharedCachePublication::DependenciesUnverified;
         } else {
             auto published = publish_shared(key->as_str(), *request, invocation);
