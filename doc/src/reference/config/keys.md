@@ -47,6 +47,18 @@ root and appends them to the process search path used for tools and build-script
 append-path = ["tools/bin"]
 ```
 
+Lito passes the caller's `SOURCE_DATE_EPOCH` to tools and defaults it to `0` when unset.
+Scanning, compilation, and linking use the same value. This fixes the time used by Clang's
+`__DATE__`, `__TIME__`, and `__TIMESTAMP__` macros. To supply a release timestamp in Unix
+seconds, set the variable in the shell. No `--use-env-flags` option is needed.
+
+```sh
+SOURCE_DATE_EPOCH=1735689600 lito build --profile release
+```
+
+Changing this value changes the Clang build identity. Programs launched by `lito run`,
+`lito test`, and `lito bench` inherit the caller's variable without the tool default.
+
 ## `[toolchain]`
 
 Compiler and archiver fields accept a searchable name or an absolute path:

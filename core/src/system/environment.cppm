@@ -147,12 +147,19 @@ public:
 #else
         (void)executable_extensions;
 #endif
+        auto epoch = rstd::env::var_os("SOURCE_DATE_EPOCH"_str);
         return Ok(ResolvedProcessEnvironment(
-            rstd::move(directories), rstd::move(child_path).unwrap(), rstd::move(extensions)));
+            rstd::move(directories),
+            rstd::move(child_path).unwrap(),
+            rstd::move(extensions),
+            rstd::move(epoch).unwrap_or(rstd::ffi::OsString::from("0"_str))));
     }
 
     auto search_directories() const noexcept -> const Vec<PathBuf>& { return directories_; }
     auto child_path() const noexcept -> ref<rstd::ffi::OsStr> { return child_path_.as_os_str(); }
+    auto source_date_epoch() const noexcept -> ref<rstd::ffi::OsStr> {
+        return source_date_epoch_.as_os_str();
+    }
     auto executable_extensions() const noexcept -> const Vec<rstd::ffi::OsString>& {
         return executable_extensions_;
     }
@@ -249,7 +256,8 @@ public:
                               .collect<Vec<rstd::ffi::OsString>>();
         auto result = ResolvedProcessEnvironment(as<Clone>(directories_).clone(),
                                                  rstd::ffi::OsString::from(child_path_.as_os_str()),
-                                                 rstd::move(extensions));
+                                                 rstd::move(extensions),
+                                                 rstd::ffi::OsString::from(source_date_epoch()));
         result.removed_variables_ = removed_variables_.clone();
         return result;
     }
@@ -257,14 +265,17 @@ public:
 private:
     ResolvedProcessEnvironment(Vec<PathBuf>             directories,
                                rstd::ffi::OsString      child_path,
-                               Vec<rstd::ffi::OsString> executable_extensions)
+                               Vec<rstd::ffi::OsString> executable_extensions,
+                               rstd::ffi::OsString      source_date_epoch)
         : directories_(rstd::move(directories)),
           child_path_(rstd::move(child_path)),
-          executable_extensions_(rstd::move(executable_extensions)) {}
+          executable_extensions_(rstd::move(executable_extensions)),
+          source_date_epoch_(rstd::move(source_date_epoch)) {}
 
     Vec<PathBuf>             directories_;
     rstd::ffi::OsString      child_path_;
     Vec<rstd::ffi::OsString> executable_extensions_;
+    rstd::ffi::OsString      source_date_epoch_;
     Vec<String>              removed_variables_;
 };
 

@@ -59,10 +59,19 @@ struct CommandEnvironment {
     Vec<CommandEnvironmentEntry> entries;
 };
 
+enum class CommandPurpose
+{
+    Tool,
+    Runtime,
+};
+
 auto apply_command_environment(rstd::process::Command&           command,
                                const ResolvedProcessEnvironment& environment,
-                               Option<ref<CommandEnvironment>>   overrides = None()) -> void {
+                               Option<ref<CommandEnvironment>>   overrides = None(),
+                               CommandPurpose purpose = CommandPurpose::Tool) -> void {
     command.env("PATH"_str, environment.child_path());
+    if (purpose == CommandPurpose::Tool)
+        command.env("SOURCE_DATE_EPOCH"_str, environment.source_date_epoch());
     for (const auto& key : environment.removed_variables()) command.env_remove(key.as_str());
     if (overrides.is_none()) return;
     if ((*overrides)->clear) command.env_clear().env("PATH"_str, environment.child_path());

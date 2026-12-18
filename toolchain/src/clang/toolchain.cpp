@@ -380,11 +380,12 @@ auto ClangToolchain::create_impl(const lito::config::ToolchainSpec&     specific
             ToolchainError::Message("Clang compiler or resource path is not valid UTF-8"_Str));
     }
     auto build_identity =
-        rstd::format("lito-clang-build-v5\n"
+        rstd::format("lito-clang-build-v6\n"
                      "cxx:{}\n{}\n{}:{}:{}\n"
                      "cc:{}\n{}\n{}:{}:{}\n"
                      "supported-targets:{}\n"
-                     "target:{}\ntarget-source:{}\nstdlib:{}\nresource:{}\nc-resource:{}",
+                     "target:{}\ntarget-source:{}\nstdlib:{}\nresource:{}\nc-resource:{}\n"
+                     "source-date-epoch:{}",
                      *compiler_text,
                      compiler_version->as_str(),
                      compiler_metadata->size(),
@@ -400,7 +401,8 @@ auto ClangToolchain::create_impl(const lito::config::ToolchainSpec&     specific
                      compile_target_source_name(compile_target->source),
                      lito::config::standard_library_name(compile_target->standard_library),
                      *resource_text,
-                     *c_resource_text);
+                     *c_resource_text,
+                     environment.source_date_epoch().to_string_lossy().as_str());
     if (specification.runtime_resource_directory.is_some())
         build_identity.push_str(
             rstd::format("\nruntime-resource:{}", runtime_resource.as_path()).as_str());

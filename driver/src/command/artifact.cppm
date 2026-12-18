@@ -119,7 +119,8 @@ auto execute_artifact(const BuiltArtifact&              artifact,
     apply_command_environment(
         command,
         environment,
-        Some(ref<CommandEnvironment>::from_raw_parts(rstd::addressof(runtime_environment))));
+        Some(ref<CommandEnvironment>::from_raw_parts(rstd::addressof(runtime_environment))),
+        CommandPurpose::Runtime);
 
     auto started = rstd::time::Instant::now();
     auto status  = command.status();

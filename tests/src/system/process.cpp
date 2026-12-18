@@ -39,6 +39,56 @@ TEST_F(SystemProcess, ResolvedEnvironmentCanRemoveInheritedVariables) {
     EXPECT_FALSE(output->standard_output.as_str().contains("LITO_TEST_REMOVED_VARIABLE="_str));
 }
 
+TEST_F(SystemProcess, ToolSourceDateEpochDefaultsToZeroAndPreservesExplicitValues) {
+    EnvironmentVariableGuard unset("SOURCE_DATE_EPOCH"_str);
+    auto environment = ResolvedProcessEnvironment::resolve(ProcessEnvironmentSpec {});
+    ASSERT_TRUE(environment.is_ok());
+    EXPECT_TRUE(environment->source_date_epoch() == "0"_str);
+    EXPECT_TRUE(rstd::env::var_os("SOURCE_DATE_EPOCH"_str).is_none());
+
+    EnvironmentVariableGuard configured("SOURCE_DATE_EPOCH"_str, "1735689600"_str);
+    auto inherited = ResolvedProcessEnvironment::resolve(ProcessEnvironmentSpec {});
+    ASSERT_TRUE(inherited.is_ok());
+    EXPECT_TRUE(inherited->source_date_epoch() == "1735689600"_str);
+    auto snapshot = environment->clone();
+    EXPECT_TRUE(snapshot.source_date_epoch() == "0"_str);
+
+    EnvironmentVariableGuard empty_value("SOURCE_DATE_EPOCH"_str, ""_str);
+    auto                     empty = ResolvedProcessEnvironment::resolve(ProcessEnvironmentSpec {});
+    ASSERT_TRUE(empty.is_ok());
+    EXPECT_TRUE(empty->source_date_epoch().is_empty());
+}
+
+TEST_F(SystemProcess, ToolCommandsUseResolvedEpochWithoutChangingArtifactRuntime) {
+    if (! rstd::fs::exists(PathBuf::from("/bin/sh"_str).as_path()).unwrap_or(false))
+        GTEST_SKIP() << "Requires /bin/sh";
+    EnvironmentVariableGuard unset("SOURCE_DATE_EPOCH"_str);
+    auto environment = ResolvedProcessEnvironment::resolve(ProcessEnvironmentSpec {});
+    ASSERT_TRUE(environment.is_ok());
+    constexpr auto script = R"(printf '%s' "${SOURCE_DATE_EPOCH-unset}")"_str;
+    auto           output = run_command_with_input(strings("/bin/sh"_str), script, *environment);
+    ASSERT_TRUE(output.is_ok());
+    EXPECT_EQ(output->standard_output.as_str(), "0"_str);
+
+    auto runtime = rstd::process::Command::make("/bin/sh"_str);
+    runtime.arg("-c"_str).arg(R"(test "${SOURCE_DATE_EPOCH-unset}" = unset)"_str);
+    apply_command_environment(runtime, *environment, None(), CommandPurpose::Runtime);
+    auto status = runtime.status();
+    ASSERT_TRUE(status.is_ok());
+    EXPECT_TRUE(status->success());
+
+    auto args    = strings("/bin/sh"_str, "-c"_str, script);
+    auto removed = run_command(args, environment->without_variable("SOURCE_DATE_EPOCH"_str));
+    ASSERT_TRUE(removed.is_ok());
+    EXPECT_EQ(removed->standard_output.as_str(), "unset"_str);
+    EnvironmentVariableGuard configured("SOURCE_DATE_EPOCH"_str, "1735689600"_str);
+    auto inherited = ResolvedProcessEnvironment::resolve(ProcessEnvironmentSpec {});
+    ASSERT_TRUE(inherited.is_ok());
+    auto result = run_command(args, inherited->clone());
+    ASSERT_TRUE(result.is_ok());
+    EXPECT_EQ(result->standard_output.as_str(), "1735689600"_str);
+}
+
 void capture_host_tool_resolution(void*                                  raw_context,
                                   const lito::tools::HostToolResolution& resolution) noexcept {
     if (resolution.kind != lito::tools::HostToolResolution::Kind::Selected) return;
