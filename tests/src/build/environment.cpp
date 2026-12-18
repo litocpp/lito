@@ -264,6 +264,66 @@ TEST_F(BuildEnvironment, ResolvesHeadersWithoutPluginLinkInputs) {
     EXPECT_TRUE(lito::resolve_clang_sdk(compiler, *environment).is_err());
 }
 
+TEST_F(BuildEnvironment, ResolvesWrappedClangHeadersAndPluginSdkFromResourceDirectory) {
+    if (! rstd::fs::exists(PathBuf::from("/bin/sh"_str).as_path()).unwrap_or(false))
+        GTEST_SKIP() << "Requires /bin/sh";
+    const ProjectFile files[] = {
+        { "usr/lib/ccache/bin/clang++"_str, ""_str },
+        { "usr/bin/llvm-config"_str,
+          "#!/bin/sh\ncase \"$1\" in\n--includedir) echo include;;\n"
+          "--cxxflags) echo -fno-rtti;;\n*) exit 1;;\nesac\n"_str,
+          lito::source::SourceFileMode::Executable },
+        { "usr/lib/clang/23/include/stddef.h"_str, ""_str },
+        { "usr/include/llvm/Config/llvm-config.h"_str, "#define LLVM_VERSION_MAJOR 23\n"_str },
+        { "usr/include/clang/Frontend/FrontendPluginRegistry.h"_str, ""_str },
+        { "usr/lib/cmake/clang/ClangConfig.cmake"_str, ""_str },
+        { "usr/lib/libclang-cpp.so"_str, ""_str },
+    };
+    auto project = materialize("wrapped-clang"_str, files);
+    ASSERT_TRUE(project.is_ok());
+    auto root     = rstd::fs::canonicalize(project->root.as_path()).unwrap();
+    auto compiler = lito::CompilerIdentity {
+        .path               = root.join("usr/lib/ccache/bin/clang++"_str),
+        .target             = "x86_64-unknown-linux-gnu"_Str,
+        .resource_directory = root.join("usr/lib/clang/23"_str),
+        .build_identity     = "wrapped-compiler"_Str,
+    };
+    auto environment =
+        lito::system::ResolvedProcessEnvironment::resolve(lito::system::ProcessEnvironmentSpec {});
+    ASSERT_TRUE(environment.is_ok());
+    auto headers = lito::resolve_llvm_headers(compiler, *environment);
+    ASSERT_TRUE(headers.is_ok());
+    EXPECT_EQ(headers->llvm_config.as_path(), root.join("usr/bin/llvm-config"_str).as_path());
+    auto sdk = lito::resolve_clang_sdk(compiler, *environment);
+    ASSERT_TRUE(sdk.is_ok());
+    EXPECT_EQ(sdk->headers.prefix.as_path(), headers->prefix.as_path());
+    EXPECT_EQ(sdk->clang_cpp.as_path(), root.join("usr/lib/libclang-cpp.so"_str).as_path());
+    EXPECT_FALSE(sdk->rtti);
+}
+
+TEST_F(BuildEnvironment, PrefersCompilerSdkAndOnlyFallsBackForKnownResourceLayouts) {
+    const ProjectFile files[] = {
+        { "llvm-22/bin/llvm-config"_str, "invalid"_str },
+        { "llvm-23/bin/llvm-config"_str, ""_str },
+        { "wrapper/bin/clang++"_str, ""_str },
+    };
+    auto project = materialize("llvm-prefixes"_str, files);
+    ASSERT_TRUE(project.is_ok());
+    const auto& root     = project->root;
+    auto        compiler = lito::CompilerIdentity {
+        .path               = root.join("llvm-22/bin/clang++"_str),
+        .target             = "x86_64-unknown-linux-gnu"_Str,
+        .resource_directory = root.join("llvm-23/lib64/clang/23"_str),
+    };
+    EXPECT_EQ(lito::compiler_sdk_prefix(compiler).unwrap(), root.join("llvm-22"_str).as_path());
+    compiler.path = root.join("wrapper/bin/clang++"_str);
+    EXPECT_EQ(lito::compiler_sdk_prefix(compiler).unwrap(), root.join("llvm-23"_str).as_path());
+    compiler.resource_directory = root.join("llvm-23/share/clang/23"_str);
+    EXPECT_EQ(lito::compiler_sdk_prefix(compiler).unwrap(), root.join("wrapper"_str).as_path());
+    compiler.resource_directory = root.join("llvm-23/lib/clang/custom"_str);
+    EXPECT_EQ(lito::compiler_sdk_prefix(compiler).unwrap(), root.join("wrapper"_str).as_path());
+}
+
 TEST_F(BuildEnvironment, PathBuildToolsUseOwnerAndEffectivePathIdentity) {
     const ProjectFile files[] = {
         { "first/lito-fixture-generator"_str,

@@ -288,50 +288,106 @@ auto llvm_header_root(const LlvmHeaders& sdk, const lito::package::PackageTarget
     };
 }
 
-auto compiler_sdk_prefix(const CompilerIdentity& compiler)
-    -> ToolchainResult<ref<rstd::path::Path>> {
-    auto binary_directory = compiler.path.as_path().parent();
-    if (binary_directory.is_none()) {
-        return Err(ToolchainError::Message(rstd::format(
-            "Clang executable '{}' has no parent directory", compiler.path.as_path())));
-    }
-    auto prefix = (*binary_directory).parent();
-    if (prefix.is_none()) {
-        return Err(ToolchainError::Message(
-            rstd::format("Clang executable '{}' has no SDK prefix", compiler.path.as_path())));
-    }
-    return Ok(*prefix);
-}
-
 auto llvm_config_path(const TargetInfo& target) -> PathBuf {
     return PathBuf::from(target.family == TargetFamily::Windows ? "bin/llvm-config.exe"_str
                                                                 : "bin/llvm-config"_str);
 }
 
+} // namespace lito
+
+namespace lito
+{
+
+struct CompilerSdkLocation {
+    TargetInfo            target;
+    ref<rstd::path::Path> prefix;
+    PathBuf               llvm_config;
+};
+
+auto resource_sdk_prefix(ref<rstd::path::Path> directory) -> Option<ref<rstd::path::Path>> {
+    if (! directory.is_absolute()) return None();
+    auto version = directory.file_name();
+    if (version.is_none()) return None();
+    auto text = version->to_str();
+    if (text.is_none() || (lito::parse::parse_canonical_u64_decimal(*text).is_err() &&
+                           parse_llvm_version(*text).is_err()))
+        return None();
+
+    auto clang = directory.parent();
+    if (clang.is_none()) return None();
+    auto clang_name = clang->file_name();
+    if (clang_name.is_none() || *clang_name != "clang"_str) return None();
+    auto library = clang->parent();
+    if (library.is_none()) return None();
+    auto name = library->file_name();
+    if (name.is_none() || (*name != "lib"_str && *name != "lib64"_str)) return None();
+    return library->parent();
+}
+
+auto locate_compiler_sdk(const CompilerIdentity& compiler) -> ToolchainResult<CompilerSdkLocation> {
+    auto binary_directory = compiler.path.as_path().parent();
+    if (binary_directory.is_none()) {
+        return Err(ToolchainError::Message(rstd::format(
+            "Clang executable '{}' has no parent directory", compiler.path.as_path())));
+    }
+    auto prefix = binary_directory->parent();
+    if (prefix.is_none()) {
+        return Err(ToolchainError::Message(
+            rstd::format("Clang executable '{}' has no SDK prefix", compiler.path.as_path())));
+    }
+    auto target = parse_target_info(compiler.target.as_str());
+    if (target.is_err()) return Err(ToolchainError::Platform(rstd::move(target).unwrap_err()));
+    auto config_path = llvm_config_path(*target);
+
+    // A wrapper can live outside the installation reported by Clang.
+    auto resource_prefix = resource_sdk_prefix(compiler.resource_directory.as_path());
+    if (resource_prefix.is_some() && *resource_prefix != *prefix) {
+        auto config = PathBuf::from(*prefix).join(config_path.as_path());
+        auto entry  = rstd::fs::symlink_metadata(config.as_path());
+        if (entry.is_err() &&
+            entry.unwrap_err().kind() ==
+                rstd::io::error::ErrorKind { rstd::io::error::ErrorKind::NotFound }) {
+            prefix = resource_prefix;
+        }
+    }
+    return Ok(CompilerSdkLocation {
+        .target      = rstd::move(target).unwrap(),
+        .prefix      = *prefix,
+        .llvm_config = rstd::move(config_path),
+    });
+}
+
+} // namespace lito
+
+export namespace lito
+{
+
+auto compiler_sdk_prefix(const CompilerIdentity& compiler)
+    -> ToolchainResult<ref<rstd::path::Path>> {
+    auto sdk = rstd_try(locate_compiler_sdk(compiler));
+    return Ok(sdk.prefix);
+}
+
 auto resolve_llvm_headers(const CompilerIdentity&           compiler,
                           const ResolvedProcessEnvironment& environment)
     -> ToolchainResult<LlvmHeaders> {
-    auto prefix = rstd_try(compiler_sdk_prefix(compiler));
-    auto target = parse_target_info(compiler.target.as_str());
-    if (target.is_err()) return Err(ToolchainError::Platform(rstd::move(target).unwrap_err()));
-    return inspect_llvm_headers(compiler, prefix, llvm_config_path(*target).as_path(), environment);
+    auto sdk = rstd_try(locate_compiler_sdk(compiler));
+    return inspect_llvm_headers(compiler, sdk.prefix, sdk.llvm_config.as_path(), environment);
 }
 
 auto resolve_clang_sdk(const CompilerIdentity&           compiler,
                        const ResolvedProcessEnvironment& environment) -> ToolchainResult<ClangSdk> {
-    auto prefix = rstd_try(compiler_sdk_prefix(compiler));
-    auto target = parse_target_info(compiler.target.as_str());
-    if (target.is_err()) return Err(ToolchainError::Platform(rstd::move(target).unwrap_err()));
-    auto clang_cpp_filename = lito::system::plugin_filename("clang-cpp"_str, *target);
+    auto sdk                = rstd_try(locate_compiler_sdk(compiler));
+    auto clang_cpp_filename = lito::system::plugin_filename("clang-cpp"_str, sdk.target);
     auto library_directory =
-        PathBuf::from(target->family == TargetFamily::Windows ? "bin"_str : "lib"_str);
+        PathBuf::from(sdk.target.family == TargetFamily::Windows ? "bin"_str : "lib"_str);
     auto layout = ClangSdkLayout {
         .cmake       = PathBuf::from("lib/cmake"_str),
         .clang_cpp   = library_directory.join(PathBuf::from(clang_cpp_filename.as_str()).as_path()),
-        .llvm_config = llvm_config_path(*target),
+        .llvm_config = rstd::move(sdk.llvm_config),
     };
-    if (target->family != TargetFamily::Windows) {
-        auto prefix_path = PathBuf::from(prefix);
+    if (sdk.target.family != TargetFamily::Windows) {
+        auto prefix_path = PathBuf::from(sdk.prefix);
         auto default_config =
             prefix_path.join(PathBuf::from("lib/cmake/clang/ClangConfig.cmake"_str).as_path());
         auto multilib_config =
@@ -345,7 +401,7 @@ auto resolve_clang_sdk(const CompilerIdentity&           compiler,
                                    .join(PathBuf::from(clang_cpp_filename.as_str()).as_path());
         }
     }
-    return inspect_clang_sdk(compiler, *target, prefix, layout, environment);
+    return inspect_clang_sdk(compiler, sdk.target, sdk.prefix, layout, environment);
 }
 
 auto clang_sdk_version(const ClangSdk& sdk, const ResolvedProcessEnvironment& environment)
