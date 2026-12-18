@@ -250,6 +250,24 @@ options into its typed policy, includes relevant values in scan/compile/link ide
 the originating config key when an option conflicts with the selected target, profile, standard
 library, or another Lito-owned setting.
 
+Use `-fveclib=NAME` to select a vector math library for Clang. For example, on x86-64 Linux
+with glibc and libmvec available, the following enables libmvec for C++ sources.
+
+```toml
+[build]
+options = ["-fveclib=libmvec"]
+```
+
+Use `build.c.options` for C. Lito leaves the choice to Clang by default. Valid names are
+`Accelerate`, `AMDLIBM`, `ArmPL`, `Darwin_libsystem_m`, `libmvec`, `MASSV`, `none`, `SLEEF`,
+and `SVML`. Names are case-sensitive. Use `none` to disable a previous selection. Clang
+determines which functions it can vectorize for the target. The target must provide the
+library and any required link inputs.
+
+Changing the selection affects compilation and the object cache key. It leaves dependency
+scanning and C++ module compatibility unchanged. For a package-specific choice, use
+[`usage.options` or `when.usage.options`](../lito-toml/usage-and-linking.md#compiler-and-linker-options).
+
 Ambient `CFLAGS`, `CXXFLAGS`, and `LDFLAGS` are ignored by default. The global `--use-env-flags`
 option appends them to the C, C++, and link streams respectively for build-oriented commands. Their
 contents use command-fragment tokenization. Errors for malformed quoting or non-UTF-8 values name

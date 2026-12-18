@@ -129,6 +129,19 @@ auto add_common_codegen_options(cpp::CppArgumentSchema& schema) -> void {
         "-pipe"_str,
     };
     for (auto flag : codegen) add(schema, Kind::DriverCodegen, flag, flag, Form::None);
+    auto veclib = definition("veclib"_str);
+    spelling(veclib, "-fveclib"_str, Form::Equals);
+    veclib.allowed_values.push("Accelerate"_Str);
+    veclib.allowed_values.push("AMDLIBM"_Str);
+    veclib.allowed_values.push("ArmPL"_Str);
+    veclib.allowed_values.push("Darwin_libsystem_m"_Str);
+    veclib.allowed_values.push("libmvec"_Str);
+    veclib.allowed_values.push("MASSV"_Str);
+    veclib.allowed_values.push("none"_Str);
+    veclib.allowed_values.push("SLEEF"_Str);
+    veclib.allowed_values.push("SVML"_Str);
+    schema.add(Kind::DriverCodegen, rstd::move(veclib));
+
     constexpr ref<str> protector[] = {
         "-fstack-protector"_str,
         "-fstack-protector-strong"_str,

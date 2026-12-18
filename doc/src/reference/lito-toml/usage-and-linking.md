@@ -53,6 +53,20 @@ them to C++ targets, and vice versa. Known options enter typed compatibility dom
 standard library, threading, language-standard, exception, RTTI, visibility, LTO, and other owned
 settings are diagnosed.
 
+For example, a package can opt into [Clang's vector math libraries](../config/keys.md#build)
+on Linux targets that provide libmvec. Enable the `vector` feature only for those targets.
+
+```toml
+[features.vector]
+default = false
+
+[[when]]
+condition = 'target.os == "linux" && feature.vector'
+
+[when.usage]
+options = ["-fveclib=libmvec"]
+```
+
 `linker-options` is an array applied to the package's own link actions. It is not a public usage
 requirement and is never copied to a consuming target. A package without a shared library, binary,
 test, or benchmark cannot declare linker options.

@@ -252,6 +252,44 @@ TEST(Cpp, SeparatesDriverOptionsByEffect) {
     EXPECT_TRUE(parser->parse_c(strings("-fcf-protection=bad"_str), "CFLAGS"_str).is_err());
 }
 
+TEST(Cpp, VectorLibraryOnlyChangesCodegen) {
+    auto parser = make_clang_cpp_argument_parser();
+    ASSERT_TRUE(parser.is_ok());
+    const auto configured = [](ref<str> flag) {
+        return cpp_options(
+            "c++20"_str, manifest::Optimization::None, manifest::DebugInfo::None, strings(flag));
+    };
+    auto plain = configured("-fveclib=none"_str);
+    auto math  = configured("-fveclib=libmvec"_str);
+    ASSERT_EQ(math.common.driver_options.len(), usize(1));
+    EXPECT_EQ(math.common.driver_options[usize {}].effect,
+              compiler::CompilerDriverOptionEffect::Codegen);
+    EXPECT_TRUE(math.vendor.is_empty());
+    EXPECT_NE(cpp::cpp_compile_identity(plain).as_str(), cpp::cpp_compile_identity(math).as_str());
+    EXPECT_EQ(cpp::cpp_scan_identity(plain).as_str(), cpp::cpp_scan_identity(math).as_str());
+    EXPECT_EQ(cpp::cpp_bmi_compatibility_identity(plain).as_str(),
+              cpp::cpp_bmi_compatibility_identity(math).as_str());
+
+    auto c_flags = parser->parse_c(strings("-fveclib=Accelerate"_str), "CFLAGS"_str);
+    ASSERT_TRUE(c_flags.is_ok());
+    auto base    = c::make_c_options({}, manifest::CStandard::C17);
+    auto applied = c::apply_c_option_layer(base.clone(), rstd::move(c_flags).unwrap());
+    ASSERT_TRUE(applied.is_ok());
+    EXPECT_TRUE(applied->vendor.is_empty());
+    EXPECT_NE(c::c_compile_identity(base).as_str(), c::c_compile_identity(*applied).as_str());
+    EXPECT_EQ(c::c_scan_identity(base).as_str(), c::c_scan_identity(*applied).as_str());
+
+    auto invalid = parser->parse(strings("-fveclib=Libmvec"_str), "build.options"_str);
+    ASSERT_TRUE(invalid.is_err());
+    auto error = rstd::move(invalid).unwrap_err();
+    ASSERT_TRUE(error.is_Argument());
+    EXPECT_TRUE(error.as_Argument().source.is_InvalidValue());
+    EXPECT_EQ(error.as_Argument().context.as_str(), "build.options"_str);
+    EXPECT_TRUE(rstd::format("{}", error.as_Argument().source).as_str().contains("libmvec"_str));
+    EXPECT_TRUE(parser->parse_c(strings("-fveclib="_str), "CFLAGS"_str).is_err());
+    EXPECT_TRUE(parser->parse(strings("-fveclib"_str, "libmvec"_str), "CXXFLAGS"_str).is_err());
+}
+
 TEST(Cpp, SharesRelocationAndPreprocessorOptionsWithC) {
     auto parser = make_clang_cpp_argument_parser();
     ASSERT_TRUE(parser.is_ok());
