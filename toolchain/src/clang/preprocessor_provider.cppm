@@ -76,14 +76,16 @@ public:
             start = usize(1);
         }
         if (start == usize {}) start = usize(1);
+        const auto from_angle_start = ! quoted && start == usize(1);
         for (auto index = start; index <= environment_.include_search.len(); ++index) {
-            const auto& entry    = environment_.include_search[index - usize(1)];
-            auto        resolved = candidate(entry.directory.as_path(),
-                                             request.name.as_str(),
-                                             index,
-                                             entry.system,
-                                             entry.framework,
-                                             dependency);
+            const auto& entry = environment_.include_search[index - usize(1)];
+            if (from_angle_start && entry.quote_only) continue;
+            auto resolved = candidate(entry.directory.as_path(),
+                                      request.name.as_str(),
+                                      index,
+                                      entry.system,
+                                      entry.framework,
+                                      dependency);
             if (resolved.is_err()) return resolved;
             if (resolved->is_some()) {
                 dependencies_.push(rstd::move(dependency));
@@ -219,12 +221,13 @@ public:
             }
         }
         for (auto index = usize(1); index <= environment_.include_search.len(); ++index) {
-            const auto& entry    = environment_.include_search[index - usize(1)];
-            auto        resolved = candidate(entry.directory.as_path(),
-                                             request.name.as_str(),
-                                             index,
-                                             entry.framework,
-                                             dependency);
+            const auto& entry = environment_.include_search[index - usize(1)];
+            if (request.kind != preprocessor::EmbedKind::Quoted && entry.quote_only) continue;
+            auto resolved = candidate(entry.directory.as_path(),
+                                      request.name.as_str(),
+                                      index,
+                                      entry.framework,
+                                      dependency);
             if (resolved.is_err()) return resolved;
             if (resolved->is_some()) {
                 dependencies_.push(rstd::move(dependency));
@@ -339,7 +342,7 @@ public:
         auto key    = capability_key(query);
         auto cached = environment_.builtin_environment->capabilities.get(key.as_str());
         if (cached.is_some()) return Ok(**cached);
-        if (target_capability(query)) {
+        if (target_capability(query) || library_builtin(query)) {
             auto state = environment_.queried_capabilities->state.lock().unwrap_unchecked();
             auto value = state->values.get(key.as_str());
             if (value.is_some()) return Ok(**value);

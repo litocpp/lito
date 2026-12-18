@@ -26,6 +26,7 @@ target_sources(
          src/bmi/mod.cppm
          src/bmi/plan.cppm
          src/compiler/argument.cppm
+         src/compiler/driver.cppm
          src/compiler/error.cppm
          src/build/configuration.cppm
          src/compiler/option.cppm

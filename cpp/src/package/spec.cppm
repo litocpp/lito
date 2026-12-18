@@ -115,8 +115,10 @@ struct CompileContext {
 };
 
 struct PreprocessorProjection {
+    Vec<String> quote_include_directories;
     Vec<String> user_include_directories;
     Vec<String> system_include_directories;
+    Vec<String> after_include_directories;
     Vec<String> framework_include_directories;
     Vec<String> definitions;
     Vec<String> undefinitions;

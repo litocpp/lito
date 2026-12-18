@@ -87,6 +87,126 @@ TEST(CompilerArguments, PreservesTokenRangesAndDoesNotGuessUnknownArity) {
     EXPECT_TRUE(parsed->occurrences[usize(1)].argument.as_Vendor().option.preserve_raw_tokens);
 }
 
+TEST(CompilerArguments, BindsForwardedMacrosAfterDriverDefinitions) {
+    auto parser = make_clang_cpp_argument_parser();
+    ASSERT_TRUE(parser.is_ok());
+    auto tokens    = strings("-Wp,-UMARK,-D,MARK=2"_str,
+                             "-DMARK=1"_str,
+                             "-Xpreprocessor"_str,
+                             "-D"_str,
+                             "-Wall"_str,
+                             "-Xpreprocessor"_str,
+                             "OTHER"_str);
+    auto cpp_layer = parser->parse(tokens, "CXXFLAGS"_str);
+    auto c_layer   = parser->parse_c(tokens, "CFLAGS"_str);
+    ASSERT_TRUE(cpp_layer.is_ok());
+    ASSERT_TRUE(c_layer.is_ok());
+    ASSERT_EQ(cpp_layer->occurrences.len(), usize(5));
+    ASSERT_EQ(c_layer->occurrences.len(), usize(5));
+    const auto& clear = cpp_layer->occurrences[usize(2)];
+    EXPECT_EQ(clear.argument.as_Macro().directive.action, cpp::CppMacroAction::Undefine);
+    EXPECT_TRUE(clear.argument.as_Macro().directive.forwarded);
+    EXPECT_EQ(clear.raw_tokens[usize {}].as_str(), tokens[usize {}].as_str());
+    const auto& last = c_layer->occurrences[usize(4)];
+    EXPECT_EQ(last.range.begin, usize(2));
+    EXPECT_EQ(last.range.end, usize(7));
+    EXPECT_EQ(last.raw_tokens.len(), usize(4));
+    EXPECT_EQ(last.argument.as_Macro().directive.value.as_str(), "OTHER"_str);
+    auto options = c::apply_c_option_layer(c::make_c_options({}, manifest::CStandard::C17),
+                                           rstd::move(c_layer).unwrap());
+    ASSERT_TRUE(options.is_ok());
+    auto extra = parser->parse_c(strings("-DMARK=3"_str), "usage.options"_str);
+    ASSERT_TRUE(extra.is_ok());
+    auto merged = c::apply_c_option_layer(rstd::move(options).unwrap(), rstd::move(extra).unwrap());
+    ASSERT_TRUE(merged.is_ok());
+    ASSERT_EQ(merged->macros.len(), usize(5));
+    EXPECT_EQ(merged->macros[usize(1)].value.as_str(), "MARK=3"_str);
+    EXPECT_EQ(merged->macros[usize(2)].action, c::CMacroAction::Undefine);
+    EXPECT_EQ(merged->macros[usize(3)].value.as_str(), "MARK=2"_str);
+}
+
+TEST(CompilerArguments, KeepsForwardedPairsAndRejectsUnsupportedActions) {
+    auto parser = make_clang_cpp_argument_parser();
+    ASSERT_TRUE(parser.is_ok());
+    auto flags     = strings("-Xlinker"_str,
+                             "-Werror"_str,
+                             "-Wa,--noexecstack"_str,
+                             "-Xassembler"_str,
+                             "-g"_str,
+                             "-Wl,--as-needed"_str);
+    auto cpp_layer = parser->parse(flags, "CXXFLAGS"_str);
+    auto c_layer   = parser->parse_c(flags, "CFLAGS"_str);
+    ASSERT_TRUE(cpp_layer.is_ok());
+    ASSERT_TRUE(c_layer.is_ok());
+    ASSERT_EQ(cpp_layer->occurrences.len(), usize(4));
+    ASSERT_EQ(c_layer->occurrences.len(), usize(4));
+    for (auto i = usize {}; i < cpp_layer->occurrences.len(); ++i) {
+        const auto& cpp_option = cpp_layer->occurrences[i].argument.as_Vendor().option;
+        const auto& c_option   = c_layer->occurrences[i].argument.as_Vendor().option;
+        EXPECT_TRUE(cpp_option.preserve_raw_tokens);
+        EXPECT_TRUE(c_option.preserve_raw_tokens);
+        EXPECT_EQ(cpp_option.raw_tokens, c_option.raw_tokens);
+    }
+    EXPECT_EQ(cpp_layer->occurrences[usize {}].range.end, usize(2));
+    EXPECT_EQ(c_layer->occurrences[usize(2)].raw_tokens[usize(1)].as_str(), "-g"_str);
+    constexpr ref<str> invalid[] = {
+        "-Wp,"_str,
+        "-Wp,-D"_str,
+        "-Wp,-DMARK,-MD,other.d"_str,
+        "-Xassembler"_str,
+        "-Xlinker"_str,
+        "-Xpreprocessor"_str,
+        "-Xclang=-emit-obj"_str,
+        "-oother.o"_str,
+        "-E"_str,
+        "-c"_str,
+        "-S"_str,
+        "-xc++"_str,
+        "-MD"_str,
+        "-MFother.d"_str,
+        "-fmodule-output=file.pcm"_str,
+        "--precompile-reduced-bmi"_str,
+        "-fuse-ld=other"_str,
+        "--ld-path=other"_str,
+        "-gsplit-dwarf"_str,
+        "-gz=invalid"_str,
+    };
+    for (auto value : invalid) {
+        auto rejected = parser->parse(strings(value), "CXXFLAGS"_str);
+        ASSERT_TRUE(rejected.is_err()) << value;
+        EXPECT_TRUE(rstd::format("{}", rejected.unwrap_err()).as_str().contains("CXXFLAGS"_str));
+        EXPECT_TRUE(parser->parse_c(strings(value), "CFLAGS"_str).is_err());
+    }
+}
+
+TEST(CompilerArguments, SeparatesDebugLevelFromFormatCompressionAndRecording) {
+    auto parser = make_clang_cpp_argument_parser();
+    ASSERT_TRUE(parser.is_ok());
+    auto flags = strings(
+        "-ggdb1"_str, "-gdwarf-5"_str, "-g0"_str, "-gz=zstd"_str, "-grecord-gcc-switches"_str);
+    auto cpp_layer = parser->parse(flags, "CXXFLAGS"_str);
+    auto c_layer   = parser->parse_c(flags, "CFLAGS"_str);
+    ASSERT_TRUE(cpp_layer.is_ok());
+    ASSERT_TRUE(c_layer.is_ok());
+    auto check = [](const auto& items) {
+        ASSERT_EQ(items.len(), usize(7));
+        EXPECT_EQ(items[usize {}].argument.as_CodegenSetting().setting.as_DebugInfo().value,
+                  manifest::DebugInfo::Limited);
+        EXPECT_EQ(items[usize(2)].argument.as_CodegenSetting().setting.as_DebugInfo().value,
+                  manifest::DebugInfo::Full);
+        EXPECT_EQ(items[usize(3)].argument.as_Common().argument.as_DriverOption().option.effect,
+                  compiler::CompilerDriverOptionEffect::DebugFormat);
+        EXPECT_EQ(items[usize(4)].argument.as_CodegenSetting().setting.as_DebugInfo().value,
+                  manifest::DebugInfo::None);
+        EXPECT_EQ(
+            items[usize(5)].argument.as_Common().argument.as_DriverOption().option.value.as_str(),
+            "-gz=zstd"_str);
+        EXPECT_TRUE(items[usize(6)].argument.is_Vendor());
+    };
+    check(cpp_layer->occurrences);
+    check(c_layer->occurrences);
+}
+
 TEST(CompilerArguments, RejectsInvalidAndDuplicateSchemaDefinitions) {
     auto invalid_schema = cpp::CompilerArgumentSchema::make();
     invalid_schema.add(cpp::CompilerArgumentDefinition {
@@ -364,8 +484,8 @@ TEST(CompilerArguments, PreservesTypedLinkProfileArguments) {
 TEST(CompilerArguments, KeepsCVendorOptionsInTheCLanguageDomain) {
     auto parser = make_clang_cpp_argument_parser();
     ASSERT_TRUE(parser.is_ok());
-    auto arguments =
-        parser->parse_c(strings("-fno-builtin"_str, "-pthread"_str), "C compiler arguments"_str);
+    auto arguments = parser->parse_c(strings("-unknown-driver-option"_str, "-pthread"_str),
+                                     "C compiler arguments"_str);
     ASSERT_TRUE(arguments.is_ok());
     ASSERT_EQ(arguments->occurrences.len(), usize(2));
     ASSERT_TRUE(arguments->occurrences[usize {}].argument.is_Vendor());
@@ -380,7 +500,7 @@ TEST(CompilerArguments, KeepsCVendorOptionsInTheCLanguageDomain) {
         rstd::move(arguments).unwrap());
     ASSERT_TRUE(options.is_ok());
     ASSERT_EQ(options->vendor.len(), usize(1));
-    EXPECT_EQ(options->vendor[usize {}].value.as_str(), "-fno-builtin"_str);
+    EXPECT_EQ(options->vendor[usize {}].value.as_str(), "-unknown-driver-option"_str);
     EXPECT_TRUE(compiler::uses_posix_threads(options->common));
 }
 

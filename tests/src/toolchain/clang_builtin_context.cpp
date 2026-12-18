@@ -103,10 +103,11 @@ auto run_clang_builtin_context_test() -> int {
     }
 
     auto target_feature =
-        toolchain.builtin_context(context_with(options("-msse2"_str, "-mno-sse2"_str)));
-    auto target_feature_direct = toolchain.builtin_context(context_with(options("-mno-sse2"_str)));
+        toolchain.builtin_context(context_with(options("-mavx2"_str, "-mno-avx"_str)));
+    auto target_feature_direct =
+        toolchain.builtin_context(context_with(options("-mno-avx"_str, "-mavx2"_str)));
     if (target_feature.is_err() || target_feature_direct.is_err()) return 8;
-    if (target_feature->key.as_str() != target_feature_direct->key.as_str()) return 9;
+    if (target_feature->key.as_str() == target_feature_direct->key.as_str()) return 9;
 
     auto llvm_debug = toolchain.builtin_context(context_with(options("-mllvm=lito-ignored"_str),
                                                              lito::manifest::Optimization::Default,
@@ -137,4 +138,89 @@ auto run_clang_builtin_context_test() -> int {
 
 TEST(ClangBuiltinContext, RelevantOptionsOnly) {
     EXPECT_EQ(run_clang_builtin_context_test(), 0);
+}
+
+TEST(ClangBuiltinContext, ProjectsOrderedDriverOptionsForCAndCpp) {
+    auto created = ClangToolchain::create(lito::config::ToolchainSpec {
+        .cxx = PathBuf::from("clang++"_str),
+        .ar  = PathBuf::from("llvm-ar"_str),
+    });
+    ASSERT_TRUE(created.is_ok());
+    auto       toolchain        = rstd::move(created).unwrap();
+    const auto contains_ordered = [](const Vec<String>& args, const Vec<String>& values) {
+        auto index = usize {};
+        for (const auto& arg : args) {
+            if (index < values.len() && arg == values[index].as_str()) ++index;
+        }
+        return index == values.len();
+    };
+    auto flags = options("-ffunction-sections"_str,
+                         "-fdata-sections"_str,
+                         "-fstack-protector-strong"_str,
+                         "-fcf-protection=full"_str,
+                         "-ffast-math"_str,
+                         "-ffp-contract=off"_str,
+                         "-fno-builtin"_str,
+                         "-mavx2"_str,
+                         "-mno-avx"_str,
+                         "-fsanitize=address"_str,
+                         "-fno-sanitize=address"_str,
+                         "-Werror=unused"_str,
+                         "-Wno-deprecated"_str,
+                         "-Wno-error=unused"_str,
+                         "-Werror=unused"_str);
+    auto layer = toolchain.argument_parser().parse_c(flags, "CFLAGS"_str);
+    ASSERT_TRUE(layer.is_ok());
+    auto applied = c::apply_c_option_layer(c::make_c_options({}, manifest::CStandard::C17),
+                                           rstd::move(layer).unwrap());
+    ASSERT_TRUE(applied.is_ok());
+    auto c_context = cpp::CompileContext {
+        .language =
+            cpp::LanguageCompileContext::C(rstd::move(applied).unwrap(), c::CPublicRequirements {}),
+    };
+    auto       cpp_context = context_with(as<Clone>(flags).clone());
+    const auto check       = [&](const cpp::CompileContext& context, usize default_warnings) {
+        auto builtin = toolchain.builtin_context(context);
+        ASSERT_TRUE(builtin.is_ok());
+        EXPECT_EQ(builtin->ignored_options, default_warnings + usize(5));
+        EXPECT_TRUE(contains_ordered(builtin->query_command,
+                                     options("-fstack-protector-strong"_str,
+                                             "-fcf-protection=full"_str,
+                                             "-ffast-math"_str,
+                                             "-ffp-contract=off"_str,
+                                             "-fno-builtin"_str,
+                                             "-mavx2"_str,
+                                             "-mno-avx"_str,
+                                             "-fsanitize=address"_str,
+                                             "-fno-sanitize=address"_str,
+                                             "-Wno-deprecated"_str)));
+        EXPECT_FALSE(contains_ordered(builtin->query_command, options("-ffunction-sections"_str)));
+        EXPECT_FALSE(contains_ordered(builtin->query_command, options("-Werror=unused"_str)));
+    };
+    check(c_context, usize(4));
+    check(cpp_context, usize(6));
+    auto prepared = cpp::PreparedUnit {
+        .unit =
+            cpp::UnitSpec {
+                .source  = PathBuf::from("flags.cpp"_str),
+                .object  = rstd::env::temp_dir().join(PathBuf::from("flags.o"_str).as_path()),
+                .context = rstd::addressof(cpp_context),
+            },
+        .working_directory = rstd::env::temp_dir(),
+    };
+    auto invocation = toolchain.prepare_compile(prepared, cpp::ScanResult {}, {});
+    ASSERT_TRUE(invocation.is_ok());
+    EXPECT_TRUE(contains_ordered(invocation->arguments, flags));
+    EXPECT_FALSE(invocation->supports_shared_cache);
+    auto base             = context_with(options());
+    prepared.unit.context = rstd::addressof(base);
+    auto original         = toolchain.prepare_compile(prepared, cpp::ScanResult {}, {});
+    ASSERT_TRUE(original.is_ok());
+    auto sections         = context_with(options("-ffunction-sections"_str, "-fdata-sections"_str));
+    prepared.unit.context = rstd::addressof(sections);
+    auto configured       = toolchain.prepare_compile(prepared, cpp::ScanResult {}, {});
+    ASSERT_TRUE(configured.is_ok());
+    EXPECT_EQ(original->supports_shared_cache, configured->supports_shared_cache);
+    EXPECT_NE(original->shared_cache_identity().as_str(),
+              configured->shared_cache_identity().as_str());
 }

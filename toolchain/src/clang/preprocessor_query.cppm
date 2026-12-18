@@ -173,7 +173,8 @@ auto query_preprocessor_environment(const Vec<String>&                     base_
                                     BuiltinSemanticContext                 semantic_context,
                                     PreprocessorLanguage                   language,
                                     const Vec<PreprocessorMacroDirective>& macros,
-                                    const ResolvedProcessEnvironment&      environment)
+                                    const ResolvedProcessEnvironment&      environment,
+                                    const Vec<compiler::IncludeDirectory>& directories = {})
     -> ToolchainResult<PreprocessorEnvironment> {
     auto working_directory = key.working_directory.as_path();
     auto native_macros     = native_predefined_macros(semantic_context);
@@ -199,7 +200,8 @@ auto query_preprocessor_environment(const Vec<String>&                     base_
                                                         command_text(include_command).as_str(),
                                                         include_output->standard_error.as_str())));
     }
-    auto includes = parse_include_search(include_output->standard_error.as_str());
+    auto includes = parse_include_search(
+        include_output->standard_error.as_str(), working_directory, directories);
     if (includes.is_err()) return Err(rstd::move(includes).unwrap_err());
     auto text_builtins =
         query_text_builtins(base_command, language, working_directory, environment);

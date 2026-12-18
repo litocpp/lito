@@ -30,10 +30,12 @@ TEST(ClangPreprocessor, PreservesBuiltinAndEnvironmentIdentityBytes) {
 case " $* " in
   *" -dM "*) printf '#define FIXTURE_VALUE 7\n#define EMPTY\n' ;;
   *" -v "*) printf '#include <...> search starts here:\nEnd of search list.\n' >&2 ;;
-  *) IFS= read -r line
-     case "$line" in
-       LITO_BUILTIN_DATE*) printf 'LITO_BUILTIN_DATE "Sep 11 2026"\nLITO_BUILTIN_TIME "00:00:00"\n' ;;
-     esac ;;
+  *) while IFS= read -r line; do
+       case "$line" in
+         LITO_BUILTIN_DATE*) printf 'LITO_BUILTIN_DATE "Sep 11 2026"\nLITO_BUILTIN_TIME "00:00:00"\n' ;;
+         LITO_BUILTIN_QUERY_*) printf '%s 0\n' "${line%% *}" ;;
+       esac
+     done ;;
 esac
 )sh"_str,
                             "fixture"_str);
@@ -61,7 +63,7 @@ esac
     ASSERT_TRUE(queried.is_ok()) << (queried.is_err()
                                          ? rstd::format("{}", queried.unwrap_err()).as_str()
                                          : ""_str);
-    EXPECT_EQ(queried->identity.as_str(), "3fe42b21e633e713"_str);
+    EXPECT_EQ(queried->identity.as_str(), "fe637b187f13a4fa"_str);
 }
 
 TEST(ClangPreprocessor, ResolvesFrameworkHeaderSearchEntries) {
@@ -116,10 +118,139 @@ auto framework_environment(ref<rstd::path::Path> root) -> PreprocessorEnvironmen
     };
 }
 
-auto write_framework_header(ref<rstd::path::Path> path) -> bool {
+auto write_test_header(ref<rstd::path::Path> path) -> bool {
     auto parent = path.parent();
     return parent.is_some() && rstd::fs::create_dir_all(*parent).is_ok() &&
            rstd::fs::write(path, "#pragma once\n"_str.as_bytes()).is_ok();
+}
+
+TEST(ClangToolchain, PreservesIncludeDirectoryKindsForCAndCpp) {
+    auto parser = make_clang_cpp_argument_parser();
+    ASSERT_TRUE(parser.is_ok());
+    auto arguments = strings("-iquoteprivate"_str, "-idirafter"_str, "fallback"_str);
+    auto cpp_layer = parser->parse(arguments, "CXXFLAGS"_str);
+    auto c_layer   = parser->parse_c(arguments, "CFLAGS"_str);
+    ASSERT_TRUE(cpp_layer.is_ok() && c_layer.is_ok());
+    ASSERT_EQ(cpp_layer->occurrences.len(), usize(2));
+    ASSERT_EQ(c_layer->occurrences.len(), usize(2));
+    for (usize index {}; index < usize(2); ++index) {
+        auto projected = cpp::project_cpp_compiler_argument_to_c(cpp_layer->occurrences[index]);
+        ASSERT_TRUE(projected.is_some() && projected->argument.is_IncludeDirectory());
+        const auto& direct = c_layer->occurrences[index].argument;
+        ASSERT_TRUE(direct.is_IncludeDirectory());
+        const auto& directory = direct.as_IncludeDirectory().directory;
+        EXPECT_EQ(directory.kind,
+                  index == usize {} ? compiler::IncludeDirectoryKind::Quote
+                                    : compiler::IncludeDirectoryKind::After);
+        EXPECT_EQ(directory.kind, projected->argument.as_IncludeDirectory().directory.kind);
+        EXPECT_EQ(directory.path.as_path(),
+                  projected->argument.as_IncludeDirectory().directory.path.as_path());
+    }
+    auto cpp_options_with = [&](ref<str> flag) {
+        return cpp_options("c++20"_str,
+                           manifest::Optimization::None,
+                           manifest::DebugInfo::None,
+                           strings(flag, "include"_str));
+    };
+    auto cpp_quote = cpp_options_with("-iquote"_str);
+    auto cpp_user  = cpp_options_with("-I"_str);
+    EXPECT_NE(cpp::cpp_scan_identity(cpp_quote).as_str(),
+              cpp::cpp_scan_identity(cpp_user).as_str());
+    EXPECT_NE(cpp::cpp_compile_identity(cpp_quote).as_str(),
+              cpp::cpp_compile_identity(cpp_user).as_str());
+    auto c_options_with = [&](ref<str> flag) {
+        auto layer = parser->parse_c(strings(flag, "include"_str), "CFLAGS"_str);
+        return c::apply_c_option_layer(
+            c::make_c_options(compiler::CommonCompileOptions {}, manifest::CStandard::C17),
+            rstd::move(layer).unwrap());
+    };
+    auto after  = c_options_with("-idirafter"_str);
+    auto system = c_options_with("-isystem"_str);
+    ASSERT_TRUE(after.is_ok() && system.is_ok());
+    EXPECT_NE(c::c_scan_identity(*after).as_str(), c::c_scan_identity(*system).as_str());
+    EXPECT_NE(c::c_compile_identity(*after).as_str(), c::c_compile_identity(*system).as_str());
+    EXPECT_TRUE(parser->parse_c(strings("-iquote"_str), "CFLAGS"_str).is_err());
+    EXPECT_TRUE(parser->parse(strings("-idirafter"_str), "CXXFLAGS"_str).is_err());
+}
+
+TEST(ClangPreprocessor, SearchesQuoteUserAndAfterDirectories) {
+    namespace pp   = lito::frontend::preprocessor;
+    auto directory = rstd::fs::TempDir::make("lito-include-search"_str);
+    ASSERT_TRUE(directory.is_ok());
+    auto       root = PathBuf::from(directory->path());
+    const auto path = [&](ref<str> name) {
+        return root.join(PathBuf::from(name).as_path());
+    };
+    ASSERT_TRUE(write_test_header(path("quoted/choice.h"_str).as_path()));
+    ASSERT_TRUE(write_test_header(path("user/choice.h"_str).as_path()));
+    ASSERT_TRUE(write_test_header(path("system/fallback.h"_str).as_path()));
+    ASSERT_TRUE(write_test_header(path("after/fallback.h"_str).as_path()));
+    ASSERT_TRUE(write_test_header(path("after/last.h"_str).as_path()));
+
+    auto created = ClangToolchain::create(lito::config::ToolchainSpec {
+        .cxx = PathBuf::from("clang++"_str),
+        .ar  = PathBuf::from("llvm-ar"_str),
+    });
+    ASSERT_TRUE(created.is_ok());
+    auto& toolchain              = *created;
+    auto  options                = cpp_options("c++20"_str,
+                                               manifest::Optimization::None,
+                                               manifest::DebugInfo::None,
+                                               strings("-idirafterafter"_str,
+                                                       "-Iuser"_str,
+                                                       "-iquote"_str,
+                                                       "quoted"_str,
+                                                       "-isystem"_str,
+                                                       "system"_str,
+                                                       "-nostdinc++"_str));
+    options.abi.standard_library = toolchain.compile_target().standard_library;
+    ASSERT_TRUE(options.vendor.is_empty());
+    auto library = toolchain.resolve_standard_library(options, toolchain.target_info(), {});
+    ASSERT_TRUE(library.is_ok()) << (library.is_err()
+                                         ? rstd::format("{}", library.unwrap_err()).as_str()
+                                         : ""_str);
+    auto context = cpp::CompileContext {
+        .language = cpp::LanguageCompileContext::Cpp(
+            cpp::BmiRequest {}, rstd::move(options), cpp::CppPublicRequirements {}),
+    };
+    cpp::refresh_compile_context_identity(context);
+    auto scan = toolchain.prepare_scan_input(
+        context, cpp::PackageCompileMetadata {}, cpp::CppSourceDialect::Cpp, directory->path());
+    ASSERT_TRUE(scan.is_ok()) << (scan.is_err() ? rstd::format("{}", scan.unwrap_err()).as_str()
+                                                : ""_str);
+    EXPECT_TRUE(has_argument(scan->environment->query_command, "-nostdinc++"_str));
+    auto projection = toolchain.build_tool_preprocessor_projection(
+        context, cpp::PackageCompileMetadata {}, directory->path());
+    ASSERT_TRUE(projection.is_ok());
+    EXPECT_TRUE(has_argument(projection->quote_include_directories, "quoted"_str));
+    EXPECT_TRUE(has_argument(projection->after_include_directories, "after"_str));
+    EXPECT_FALSE(has_argument(projection->user_include_directories, "quoted"_str));
+
+    auto resolver = ClangIncludeResolver(*scan->environment);
+    auto lookup   = [&](pp::IncludeKind kind, ref<str> name, ref<str> expected, bool system) {
+        auto result = resolver.resolve(pp::IncludeRequest {
+            .name           = String::make(name),
+            .kind           = kind,
+            .including_path = path("main.cpp"_str),
+        });
+        ASSERT_TRUE(result.is_ok() && result->is_some());
+        EXPECT_EQ((*result)->path.as_path(),
+                  rstd::fs::canonicalize(path(expected).as_path())->as_path());
+        EXPECT_EQ((*result)->system, system);
+    };
+    lookup(pp::IncludeKind::Quoted, "choice.h"_str, "quoted/choice.h"_str, false);
+    lookup(pp::IncludeKind::Angled, "choice.h"_str, "user/choice.h"_str, false);
+    lookup(pp::IncludeKind::Angled, "fallback.h"_str, "system/fallback.h"_str, true);
+    lookup(pp::IncludeKind::Angled, "last.h"_str, "after/last.h"_str, true);
+    auto dependencies = resolver.take_dependencies();
+    ASSERT_EQ(dependencies.len(), usize(4));
+    ASSERT_TRUE(write_test_header(path("quoted/last.h"_str).as_path()));
+    auto valid = frontend::validate(dependencies[usize(3)]);
+    ASSERT_TRUE(valid.is_ok() && *valid);
+    ASSERT_TRUE(write_test_header(path("user/last.h"_str).as_path()));
+    valid = frontend::validate(dependencies[usize(3)]);
+    ASSERT_TRUE(valid.is_ok());
+    EXPECT_FALSE(*valid);
 }
 
 TEST(ClangPreprocessor, SubframeworkSearchOrderAndCacheInvalidation) {
@@ -132,7 +263,7 @@ TEST(ClangPreprocessor, SubframeworkSearchOrderAndCacheInvalidation) {
         PathBuf::from("Near.framework/Frameworks/AE.framework/Headers/AE.h"_str).as_path());
     auto far = root.join(
         PathBuf::from("Far.framework/Frameworks/AE.framework/PrivateHeaders/AE.h"_str).as_path());
-    ASSERT_TRUE(write_framework_header(far.as_path()));
+    ASSERT_TRUE(write_test_header(far.as_path()));
     auto environment = framework_environment(root.as_path());
     environment.include_search.push(IncludeSearchEntry {
         .directory = root.join(PathBuf::from("include"_str).as_path()),
@@ -162,7 +293,7 @@ TEST(ClangPreprocessor, SubframeworkSearchOrderAndCacheInvalidation) {
     ASSERT_EQ(dependencies.len(), usize(1));
     auto valid = frontend::validate(dependencies[usize {}]);
     ASSERT_TRUE(valid.is_ok() && *valid);
-    ASSERT_TRUE(write_framework_header(near.as_path()));
+    ASSERT_TRUE(write_test_header(near.as_path()));
     valid = frontend::validate(dependencies[usize {}]);
     ASSERT_TRUE(valid.is_ok());
     EXPECT_FALSE(*valid);
@@ -170,7 +301,7 @@ TEST(ClangPreprocessor, SubframeworkSearchOrderAndCacheInvalidation) {
     ASSERT_TRUE(result.is_ok() && result->is_some());
     EXPECT_EQ((*result)->path.as_path(), rstd::fs::canonicalize(near.as_path())->as_path());
     EXPECT_FALSE((*result)->system);
-    ASSERT_TRUE(write_framework_header(normal.as_path()));
+    ASSERT_TRUE(write_test_header(normal.as_path()));
     result = resolver.resolve(request);
     ASSERT_TRUE(result.is_ok() && result->is_some());
     EXPECT_EQ((*result)->path.as_path(), rstd::fs::canonicalize(normal.as_path())->as_path());
@@ -189,7 +320,7 @@ TEST(ClangPreprocessor, FrameworkPrivateHeadersAndExactBoundary) {
     auto private_header =
         root.join(PathBuf::from("Foo.framework/PrivateHeaders/Foo.h"_str).as_path());
     auto public_header = root.join(PathBuf::from("Foo.framework/Headers/Foo.h"_str).as_path());
-    ASSERT_TRUE(write_framework_header(private_header.as_path()));
+    ASSERT_TRUE(write_test_header(private_header.as_path()));
     auto environment = framework_environment(root.as_path());
     environment.include_search.push(IncludeSearchEntry {
         .directory = root.clone(),
@@ -207,7 +338,7 @@ TEST(ClangPreprocessor, FrameworkPrivateHeadersAndExactBoundary) {
     EXPECT_EQ((*result)->path.as_path(),
               rstd::fs::canonicalize(private_header.as_path())->as_path());
     auto dependencies = resolver.take_dependencies();
-    ASSERT_TRUE(write_framework_header(public_header.as_path()));
+    ASSERT_TRUE(write_test_header(public_header.as_path()));
     auto valid = frontend::validate(dependencies[usize {}]);
     ASSERT_TRUE(valid.is_ok());
     EXPECT_FALSE(*valid);
@@ -218,7 +349,7 @@ TEST(ClangPreprocessor, FrameworkPrivateHeadersAndExactBoundary) {
     environment.include_search.clear();
     auto child = root.join(
         PathBuf::from("Parent.framework/Frameworks/Child.framework/Headers/Child.h"_str).as_path());
-    ASSERT_TRUE(write_framework_header(child.as_path()));
+    ASSERT_TRUE(write_test_header(child.as_path()));
     request.name = "Child/Child.h"_Str;
     request.including_path =
         root.join(PathBuf::from("Parent.framework/Versions/A/Headers/Parent.h"_str).as_path());
@@ -522,7 +653,8 @@ TEST(ClangToolchain, ProjectsTypedCCompileOptions) {
         });
     };
     push_common(compiler::CommonCompilerArgument::Threading(compiler::ThreadingModel::Posix));
-    push_common(compiler::CommonCompilerArgument::PositionIndependentCode(false));
+    push_common(compiler::CommonCompilerArgument::PositionIndependentCode(
+        compiler::PositionIndependentMode::Disabled));
     push_common(compiler::CommonCompilerArgument::Warning(compiler::CompilerWarningOption {
         .warning = compiler::CompilerWarning::Pedantic,
         .enabled = false,

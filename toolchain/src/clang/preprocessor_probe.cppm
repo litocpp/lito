@@ -108,24 +108,27 @@ auto parse_command_line_macros(const Vec<PreprocessorMacroDirective>& macros)
     });
 }
 
-auto parse_include_search(ref<str> output) -> ToolchainResult<Vec<IncludeSearchEntry>> {
-    auto entries   = Vec<IncludeSearchEntry>::make();
-    auto inside    = false;
-    auto saw_start = false;
-    auto saw_end   = false;
-    auto system    = true;
-    auto parsed    = each_line(output, [&](ref<str> raw) -> ToolchainResult<empty> {
+auto parse_include_search(ref<str>                               output,
+                          ref<rstd::path::Path>                  working_directory,
+                          const Vec<compiler::IncludeDirectory>& directories)
+    -> ToolchainResult<Vec<IncludeSearchEntry>> {
+    auto entries    = Vec<IncludeSearchEntry>::make();
+    auto inside     = false;
+    auto saw_start  = false;
+    auto saw_end    = false;
+    auto quote_only = false;
+    auto parsed     = each_line(output, [&](ref<str> raw) -> ToolchainResult<empty> {
         auto line = raw.trim_ascii();
         if (line == "#include \"...\" search starts here:"_str) {
-            inside    = true;
-            saw_start = true;
-            system    = false;
+            inside     = true;
+            saw_start  = true;
+            quote_only = true;
             return Ok(empty {});
         }
         if (line == "#include <...> search starts here:"_str) {
-            inside    = true;
-            saw_start = true;
-            system    = true;
+            inside     = true;
+            saw_start  = true;
+            quote_only = false;
             return Ok(empty {});
         }
         if (line == "End of search list."_str) {
@@ -146,21 +149,41 @@ auto parse_include_search(ref<str> output) -> ToolchainResult<Vec<IncludeSearchE
             directory_text = prefix->trim_ascii();
         }
         auto directory = PathBuf::from(directory_text);
+        if (! directory.as_path().is_absolute()) {
+            directory = PathBuf::from(working_directory).join(directory.as_path());
+        }
         auto canonical = rstd::fs::canonicalize(directory.as_path());
         if (canonical.is_err()) {
             return Err(ToolchainError::Io("resolve clang include directory"_Str,
                                           rstd::move(directory),
                                           rstd::move(canonical).unwrap_err()));
         }
-        entries.push(IncludeSearchEntry { .directory = rstd::move(canonical).unwrap(),
-                                          .system    = system,
-                                          .framework = framework });
+        entries.push(IncludeSearchEntry { .directory  = rstd::move(canonical).unwrap(),
+                                          .system     = ! quote_only,
+                                          .framework  = framework,
+                                          .quote_only = quote_only });
         return Ok(empty {});
     });
     if (parsed.is_err()) return Err(rstd::move(parsed).unwrap_err());
     if (! saw_start || ! saw_end) {
         return Err(ToolchainError::Message(
             "clang++ -E -v did not emit a complete include search list"_Str));
+    }
+    // Clang groups -I with the system directories in its angle search list.
+    for (const auto& directory : directories) {
+        auto path = directory.path.clone();
+        if (! path.as_path().is_absolute()) {
+            path = PathBuf::from(working_directory).join(path.as_path());
+        }
+        auto canonical = rstd::fs::canonicalize(path.as_path());
+        if (canonical.is_err()) continue;
+        for (auto& entry : entries) {
+            if (entry.quote_only != (directory.kind == compiler::IncludeDirectoryKind::Quote) ||
+                entry.directory.as_path() != canonical->as_path())
+                continue;
+            entry.system     = directory.is_system() || (entry.configured && entry.system);
+            entry.configured = true;
+        }
     }
     return Ok(rstd::move(entries));
 }
@@ -191,6 +214,18 @@ auto target_capability(const preprocessor::BuiltinQueryKey& query) -> bool {
            query.is<preprocessor::IsTargetEnvironmentQuery>() ||
            query.is<preprocessor::IsTargetVariantOsQuery>() ||
            query.is<preprocessor::IsTargetVariantEnvironmentQuery>();
+}
+
+auto library_builtin(const preprocessor::BuiltinQueryKey& query) -> bool {
+    if (! query.is<preprocessor::HasBuiltinQuery>()) return false;
+    const auto name = query.argument.as_str();
+    if (name.is_empty() || name.starts_with("_"_str) ||
+        ! frontend::lexical::is_identifier_start(name.as_bytes()[usize {}]))
+        return false;
+    for (auto byte : name) {
+        if (! frontend::lexical::is_identifier_continue(byte)) return false;
+    }
+    return true;
 }
 
 auto native_predefined_macro(ref<str> name) -> bool {
@@ -306,7 +341,7 @@ auto environment_identity(ref<str>                       builtin_identity,
                 "include directory '{}' is not valid UTF-8", include.directory.as_path())));
         }
         add(*text);
-        add(include.system ? "system"_str : "quote"_str);
+        add(include.quote_only ? "quote-only"_str : include.system ? "system"_str : "user"_str);
         add(include.framework ? "framework"_str : "directory"_str);
     }
     return Ok(hash.hex64());
@@ -330,6 +365,29 @@ struct StandardLibraryCapabilitySet {
         });
     }
 };
+
+using CommonBuiltins = StandardLibraryCapabilitySet<preprocessor::HasBuiltinQuery,
+                                                    frontend::StaticName<"memcpy">,
+                                                    frontend::StaticName<"memmove">,
+                                                    frontend::StaticName<"memset">,
+                                                    frontend::StaticName<"memcmp">,
+                                                    frontend::StaticName<"strlen">,
+                                                    frontend::StaticName<"strcmp">,
+                                                    frontend::StaticName<"__builtin_memcpy">,
+                                                    frontend::StaticName<"__builtin_memmove">,
+                                                    frontend::StaticName<"__builtin_memset">,
+                                                    frontend::StaticName<"__builtin_memcmp">,
+                                                    frontend::StaticName<"__builtin_strlen">,
+                                                    frontend::StaticName<"__builtin_strcmp">>;
+
+template<typename Query>
+using SanitizerCapabilities =
+    StandardLibraryCapabilitySet<Query,
+                                 frontend::StaticName<"address_sanitizer">,
+                                 frontend::StaticName<"memory_sanitizer">,
+                                 frontend::StaticName<"thread_sanitizer">,
+                                 frontend::StaticName<"undefined_behavior_sanitizer">,
+                                 frontend::StaticName<"hwaddress_sanitizer">>;
 
 using StandardLibraryHasBuiltin =
     StandardLibraryCapabilitySet<preprocessor::HasBuiltinQuery,
@@ -388,7 +446,6 @@ using StandardLibraryHasBuiltin =
 
 using StandardLibraryHasFeature = StandardLibraryCapabilitySet<
     preprocessor::HasFeatureQuery,
-    frontend::StaticName<"address_sanitizer">,
     frontend::StaticName<"cxx_atomic">,
     frontend::StaticName<"cxx_unicode_literals">,
     frontend::StaticName<"experimental_library">,
@@ -409,10 +466,18 @@ using StandardLibraryHasWarning =
     StandardLibraryCapabilitySet<preprocessor::HasWarningQuery,
                                  frontend::StaticName<"-Winvalid-specialization">>;
 
-auto standard_library_capabilities() -> Vec<preprocessor::BuiltinQueryKey> {
-    auto result = Vec<preprocessor::BuiltinQueryKey>::with_capacity(
-        StandardLibraryHasBuiltin::size + StandardLibraryHasFeature::size +
-        StandardLibraryHasExtension::size + StandardLibraryHasWarning::size);
+auto standard_library_capabilities(PreprocessorLanguage language)
+    -> Vec<preprocessor::BuiltinQueryKey> {
+    using Features   = SanitizerCapabilities<preprocessor::HasFeatureQuery>;
+    using Extensions = SanitizerCapabilities<preprocessor::HasExtensionQuery>;
+    auto result      = Vec<preprocessor::BuiltinQueryKey>::with_capacity(
+        CommonBuiltins::size + Features::size + Extensions::size + StandardLibraryHasBuiltin::size +
+        StandardLibraryHasFeature::size + StandardLibraryHasExtension::size +
+        StandardLibraryHasWarning::size);
+    CommonBuiltins::append(result);
+    Features::append(result);
+    Extensions::append(result);
+    if (language == PreprocessorLanguage::C) return result;
     StandardLibraryHasBuiltin::append(result);
     StandardLibraryHasFeature::append(result);
     StandardLibraryHasExtension::append(result);
@@ -582,10 +647,9 @@ auto query_clang_standard_library_capabilities(const Vec<String>&               
                                                ref<rstd::path::Path>             working_directory,
                                                const ResolvedProcessEnvironment& environment)
     -> ToolchainResult<QueriedCapabilities> {
-    auto catalog = language != PreprocessorLanguage::C ? standard_library_capabilities()
-                                                       : Vec<preprocessor::BuiltinQueryKey>::make();
+    auto queries = standard_library_capabilities(language);
     return query_clang_capabilities(
-        base_command, catalog, semantic_context, language, working_directory, environment);
+        base_command, queries, semantic_context, language, working_directory, environment);
 }
 
 } // namespace lito::toolchain

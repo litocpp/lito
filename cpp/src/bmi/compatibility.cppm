@@ -187,6 +187,8 @@ auto check_bmi_compatibility(const BmiFormatIdentity&     provider_format,
                    bool_text(lito::compiler::uses_posix_threads(consumer.common)));
     auto provider_language = family_identity("language"_str, provider.language.modes);
     auto consumer_language = family_identity("language"_str, consumer.language.modes);
+    provider_language.push_str(provider.common.driver_language_identity().as_str());
+    consumer_language.push_str(consumer.common.driver_language_identity().as_str());
     add_difference(BmiCompatibilityField::LanguageModes,
                    provider_language.as_str(),
                    consumer_language.as_str());

@@ -281,7 +281,11 @@ TEST(DependencyUsage, ExternalCompileOptionsResolveInTheConsumerLanguage) {
     const auto& arguments = (*resolved)[usize {}].targets[usize {}].compile_arguments;
     ASSERT_TRUE(arguments.is_C());
     ASSERT_EQ(arguments.as_C().layer.occurrences.len(), usize(3));
-    EXPECT_TRUE(arguments.as_C().layer.occurrences[usize {}].argument.is_Vendor());
+    ASSERT_TRUE(arguments.as_C().layer.occurrences[usize {}].argument.is_Common());
+    EXPECT_TRUE(arguments.as_C()
+                    .layer.occurrences[usize {}]
+                    .argument.as_Common()
+                    .argument.is_DriverOption());
     EXPECT_TRUE(arguments.as_C().layer.occurrences[usize(1)].argument.is_Common());
     const auto& roots = (*resolved)[usize {}].targets[usize {}].header_roots;
     ASSERT_EQ(roots.len(), usize(1));

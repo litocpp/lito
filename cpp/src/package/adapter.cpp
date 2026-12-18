@@ -148,34 +148,6 @@ auto validate_usage(const lito::manifest::PackageManifest& package, bool has_lin
             rstd::format("{} requires a shared library, binary, test, or benchmark target",
                          usage_source(package, "usage.linker-options"_str).as_str())));
     }
-    const auto validate_linker_options =
-        [&](const Vec<String>& options, ref<str> source) -> lito::package::PackageResult<empty> {
-        for (const auto& option : options) {
-            if (option.as_str() == "-pthread"_str) {
-                return Err(lito::package::PackageError::Message(rstd::format(
-                    "{} option '-pthread' must be declared as usage.threads", source)));
-            }
-            if (! option.as_str().starts_with("-stdlib="_str) &&
-                option.as_str() != "-nostdlib++"_str &&
-                ! is_profile_owned_linker_option(option.as_str())) {
-                continue;
-            }
-            return Err(lito::package::PackageError::Message(rstd::format(
-                "{} option '{}' overrides a Lito-owned setting", source, option.as_str())));
-        }
-        return Ok(empty {});
-    };
-    auto package_linker_source = usage_source(package, "usage.linker-options"_str);
-    rstd_try(validate_linker_options(usage.linker_options, package_linker_source.as_str()));
-    for (const auto& target : package.targets) {
-        auto options = lito::manifest::package_target_linker_options(target);
-        if (options.is_none()) continue;
-        auto source = rstd::format("package '{}' manifest '{}' target '{}' linker-options",
-                                   package.name.as_str(),
-                                   package.manifest_path.as_path(),
-                                   lito::manifest::package_target_name(target));
-        rstd_try(validate_linker_options(**options, source.as_str()));
-    }
     return Ok(empty {});
 }
 
@@ -403,8 +375,9 @@ auto apply_package_configuration(lito::package::ResolvedPackage& package,
                                   overlay.values.private_include_directories);
         append_conditional_unique(usage.public_definitions, overlay.values.public_definitions);
         append_conditional_unique(usage.private_definitions, overlay.values.private_definitions);
-        append_conditional_unique(usage.options, overlay.values.options);
-        append_conditional_unique(usage.linker_options, overlay.values.linker_options);
+        for (const auto& option : overlay.values.options) usage.options.push(option.clone());
+        for (const auto& option : overlay.values.linker_options)
+            usage.linker_options.push(option.clone());
         append_conditional_unique(usage.system_libraries, overlay.values.system_libraries);
         append_conditional_unique(usage.frameworks, overlay.values.frameworks);
         append_conditional_unique(usage.private_include_directory_requirements,
@@ -454,7 +427,8 @@ auto validate_package_metadata_arguments(const lito::manifest::PackageManifest& 
             if (! occurrence.argument.is_Macro()) continue;
             const auto& value = occurrence.argument.as_Macro().directive.value;
             auto        name  = definition_name(value.as_str());
-            if (! package_metadata_macro(name)) continue;
+            if (! is_profile_owned_definition(value.as_str()) && ! package_metadata_macro(name))
+                continue;
             return Err(lito::package::PackageError::Message(
                 rstd::format("package '{}' option from {} overrides Lito-owned macro '{}'",
                              package.name.as_str(),
@@ -473,7 +447,8 @@ auto validate_package_metadata_arguments(const lito::manifest::PackageManifest& 
         if (! occurrence.argument.is_Macro()) continue;
         const auto& value = occurrence.argument.as_Macro().directive.value;
         auto        name  = definition_name(value.as_str());
-        if (! package_metadata_macro(name)) continue;
+        if (! is_profile_owned_definition(value.as_str()) && ! package_metadata_macro(name))
+            continue;
         return Err(lito::package::PackageError::Message(
             rstd::format("package '{}' option from {} overrides Lito-owned macro '{}'",
                          package.name.as_str(),
@@ -527,6 +502,37 @@ struct UsageLinkResolution {
     lito::link::Requirements requirements;
     Vec<String>              options;
 };
+
+auto append_package_link_options(UsageLinkResolution&   result,
+                                 const Vec<String>&     options,
+                                 String                 source,
+                                 lito::artifact::Format format)
+    -> lito::package::PackageResult<empty> {
+    if (options.is_empty()) return Ok(empty {});
+    auto normalized = lito::link::normalize_arguments(
+        lito::link::ArgumentSequence {
+            .tokens   = options.clone(),
+            .source   = source.clone(),
+            .identity = source.clone(),
+        },
+        format);
+    if (normalized.is_err())
+        return Err(lito::package::PackageError::Message(
+            rstd::format("{}", rstd::move(normalized).unwrap_err())));
+    if (normalized->requirements.posix_threads)
+        return Err(lito::package::PackageError::Message(
+            rstd::format("{} option '-pthread' must be declared as usage.threads", source)));
+    if (! normalized->profile_arguments.is_empty()) {
+        const auto& occurrence = normalized->profile_arguments[usize {}];
+        return Err(lito::package::PackageError::Message(
+            rstd::format("{} option '{}' overrides a Lito-owned setting",
+                         source,
+                         occurrence.raw_tokens[usize {}].as_str())));
+    }
+    lito::link::append_requirements(result.requirements, normalized->requirements);
+    for (auto& option : normalized->arguments.tokens) result.options.push(rstd::move(option));
+    return Ok(empty {});
+}
 
 auto resolve_usage_link(const lito::manifest::PackageManifest& package,
                         const LanguageArgumentLayer&           arguments,
@@ -582,29 +588,10 @@ auto resolve_usage_link(const lito::manifest::PackageManifest& package,
                                    framework.source.as_str()),
         });
     }
-    auto normalized = lito::link::normalize_arguments(
-        lito::link::ArgumentSequence {
-            .tokens   = as<Clone>(usage.linker_options).clone(),
-            .source   = usage_source(package, "usage.linker-options"_str),
-            .identity = usage_source(package, "usage.linker-options"_str),
-        },
-        format);
-    if (normalized.is_err()) {
-        return Err(lito::package::PackageError::Message(
-            rstd::format("{}", rstd::move(normalized).unwrap_err())));
-    }
-    if (! normalized->profile_arguments.is_empty()) {
-        const auto& occurrence = normalized->profile_arguments[usize {}];
-        return Err(lito::package::PackageError::Message(
-            rstd::format("{} option '{}' overrides a Lito-owned setting",
-                         usage_source(package, "usage.linker-options"_str).as_str(),
-                         occurrence.raw_tokens[usize {}].as_str())));
-    }
-    lito::link::append_requirements(result, normalized->requirements);
-    return Ok(UsageLinkResolution {
-        .requirements = rstd::move(result),
-        .options      = rstd::move(normalized->arguments.tokens),
-    });
+    auto link = UsageLinkResolution { .requirements = rstd::move(result) };
+    rstd_try(append_package_link_options(
+        link, usage.linker_options, usage_source(package, "usage.linker-options"_str), format));
+    return Ok(rstd::move(link));
 }
 
 auto resolve_target_link(const lito::manifest::PackageManifest&       package,
@@ -618,30 +605,11 @@ auto resolve_target_link(const lito::manifest::PackageManifest&       package,
     };
     auto declared = lito::manifest::package_target_linker_options(target);
     if (declared.is_none() || (**declared).is_empty()) return Ok(rstd::move(result));
-    auto source     = rstd::format("package '{}' manifest '{}' target '{}' linker-options",
-                                   package.name.as_str(),
-                                   package.manifest_path.as_path(),
-                                   lito::manifest::package_target_name(target));
-    auto normalized = lito::link::normalize_arguments(
-        lito::link::ArgumentSequence {
-            .tokens   = as<Clone>(**declared).clone(),
-            .source   = source.clone(),
-            .identity = source.clone(),
-        },
-        format);
-    if (normalized.is_err()) {
-        return Err(lito::package::PackageError::Message(
-            rstd::format("{}", rstd::move(normalized).unwrap_err())));
-    }
-    if (! normalized->profile_arguments.is_empty()) {
-        const auto& occurrence = normalized->profile_arguments[usize {}];
-        return Err(lito::package::PackageError::Message(
-            rstd::format("{} option '{}' overrides a Lito-owned setting",
-                         source.as_str(),
-                         occurrence.raw_tokens[usize {}].as_str())));
-    }
-    lito::link::append_requirements(result.requirements, normalized->requirements);
-    for (auto& option : normalized->arguments.tokens) result.options.push(rstd::move(option));
+    auto source = rstd::format("package '{}' manifest '{}' target '{}' linker-options",
+                               package.name.as_str(),
+                               package.manifest_path.as_path(),
+                               lito::manifest::package_target_name(target));
+    rstd_try(append_package_link_options(result, **declared, rstd::move(source), format));
     return Ok(rstd::move(result));
 }
 
@@ -1036,9 +1004,8 @@ auto resolve_external_usage(Vec<ExternalDependencyUsage>    dependencies,
                 parser, target.compile_options, target.compile_source.clone(), language));
             auto       header_roots       = Vec<ResolvedHeaderRoot>::make();
             const auto append_header_root = [&](const auto& include) {
-                auto kind = include.kind == decltype(include.kind)::System
-                                ? HeaderIncludeKind::System
-                                : HeaderIncludeKind::User;
+                auto kind =
+                    include.is_system() ? HeaderIncludeKind::System : HeaderIncludeKind::User;
                 header_roots.push(ResolvedHeaderRoot {
                     .root       = include.path.clone(),
                     .owner      = HeaderOwner::ExternalTarget(target.identity.clone()),

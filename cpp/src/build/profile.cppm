@@ -154,9 +154,9 @@ auto effective_native_profile(const ProfileSpec& profile, lito::manifest::Packag
 }
 
 struct ParsedGlobalBuildOptions {
-    CppArgumentLayer                    cpp;
-    lito::c::CArgumentLayer             c;
-    Vec<lito::config::BuildOptionInput> linker;
+    CppArgumentLayer                     cpp;
+    lito::c::CArgumentLayer              c;
+    Vec<lito::link::NormalizedArguments> linker;
 };
 
 auto apply_build_platform(ProfileSpec& profile, const lito::system::BuildPlatform& platform)
@@ -176,24 +176,8 @@ auto apply_build_platform(ProfileSpec& profile, const lito::system::BuildPlatfor
     return Ok(empty {});
 }
 
-} // namespace lito::cpp
-
-export namespace lito::cpp
-{
-
 auto is_profile_owned_definition(ref<str> definition) -> bool {
     return definition == "NDEBUG"_str || definition.starts_with("NDEBUG="_str);
-}
-
-auto is_profile_owned_linker_option(ref<str> option) -> bool {
-    if (option == "-O"_str || option.starts_with("-O"_str) || option == "-g"_str ||
-        option.starts_with("-g"_str) || option == "-flto"_str || option.starts_with("-flto="_str) ||
-        option == "-fno-lto"_str || option == "-s"_str || option == "--strip-all"_str ||
-        option == "--strip-debug"_str)
-        return true;
-    if (! option.starts_with("-Wl,"_str)) return false;
-    return option.contains(",--strip-all"_str) || option.contains(",--strip-debug"_str) ||
-           option.ends_with(",-s"_str) || option.contains(",-s,"_str);
 }
 
 } // namespace lito::cpp
@@ -376,26 +360,6 @@ auto merge_ndebug(const lito::manifest::ProfileSetting<bool>& policy,
     return Ok(false);
 }
 
-auto linker_option_is_delegated(const lito::manifest::ResolvedBuildProfile& profile,
-                                ref<str>                                    option) -> bool {
-    if (option == "-O"_str || option.starts_with("-O"_str)) {
-        return profile.optimization.is_delegated();
-    }
-    if (option == "-g"_str || option.starts_with("-g"_str)) {
-        return profile.debug_info.is_delegated();
-    }
-    if (option == "-flto"_str || option.starts_with("-flto="_str) || option == "-fno-lto"_str) {
-        return profile.lto.is_delegated();
-    }
-    if (option == "-s"_str || option == "--strip-all"_str || option == "--strip-debug"_str ||
-        (option.starts_with("-Wl,"_str) &&
-         (option.contains(",--strip-all"_str) || option.contains(",--strip-debug"_str) ||
-          option.ends_with(",-s"_str) || option.contains(",-s,"_str)))) {
-        return profile.strip.is_delegated();
-    }
-    return false;
-}
-
 auto merge_link_strip(const lito::manifest::ResolvedBuildProfile& profile,
                       Option<lito::artifact::StripMode>&          effective,
                       Option<String>&                             effective_source,
@@ -434,26 +398,47 @@ auto validate_link_lto(const Option<lito::manifest::Lto>& compile,
                      language)));
 }
 
-auto link_option_sequence_matches(const Vec<String>& tokens,
-                                  usize              begin,
-                                  const Vec<String>& expected) -> bool {
-    if (expected.is_empty() || begin + expected.len() > tokens.len()) return false;
-    for (auto offset = usize {}; offset < expected.len(); ++offset) {
-        if (tokens[begin + offset] != expected[offset].as_str()) return false;
-    }
-    return true;
-}
-
-auto belongs_to_profile_option(const Vec<String>&      tokens,
-                               usize                   index,
-                               const Vec<Vec<String>>& occurrences) -> bool {
-    for (const auto& occurrence : occurrences) {
-        for (auto offset = usize {}; offset < occurrence.len(); ++offset) {
-            if (index < offset) continue;
-            if (link_option_sequence_matches(tokens, index - offset, occurrence)) return true;
+template<typename Layer, typename Parse>
+auto parse_language_arguments(const Vec<lito::config::BuildOptionInput>& inputs, Parse parse)
+    -> lito::manifest::BuildProfileResult<Layer> {
+    auto result    = Layer {};
+    auto forwarded = Layer {};
+    for (const auto& input : inputs) {
+        auto parsed = parse(input.arguments, input.source.as_str());
+        if (parsed.is_err()) {
+            return Err(lito::manifest::BuildProfileError::Options(
+                erase_error(rstd::move(parsed).unwrap_err())));
+        }
+        for (auto& occurrence : parsed->occurrences) {
+            auto& layer =
+                occurrence.argument.is_Macro() && occurrence.argument.as_Macro().directive.forwarded
+                    ? forwarded
+                    : result;
+            layer.occurrences.push(rstd::move(occurrence));
         }
     }
-    return false;
+    for (auto& occurrence : forwarded.occurrences) result.occurrences.push(rstd::move(occurrence));
+    return Ok(rstd::move(result));
+}
+
+template<typename Layer, typename Occurrence>
+auto append_host_argument(Layer&                               output,
+                          Vec<lito::config::BuildOptionInput>& sources,
+                          const Occurrence&                    occurrence) -> void {
+    auto argument = occurrence.clone();
+    if (argument.argument.is_Macro()) {
+        const auto& directive = argument.argument.as_Macro().directive;
+        if (directive.forwarded) {
+            argument.raw_tokens.clear();
+            argument.raw_tokens.push(rstd::format(
+                "{}{}", definition_state(directive.action) ? "-D"_str : "-U"_str, directive.value));
+        }
+    }
+    sources.push(lito::config::BuildOptionInput {
+        .arguments = argument.raw_tokens.clone(),
+        .source    = argument.source.clone(),
+    });
+    output.occurrences.push(rstd::move(argument));
 }
 
 } // namespace lito::cpp
@@ -462,89 +447,18 @@ export namespace lito::cpp
 {
 
 auto parse_build_arguments(const lito::config::ProjectBuildOptions& options,
-                           const CppArgumentParser&                 parser)
+                           const CppArgumentParser&                 parser,
+                           lito::artifact::Format format = lito::artifact::Format::Elf)
     -> lito::manifest::BuildProfileResult<ParsedGlobalBuildOptions> {
     auto result = ParsedGlobalBuildOptions {};
-    for (const auto& input : options.cpp) {
-        auto parsed = parser.parse(input.arguments, input.source.as_str());
-        if (parsed.is_err()) {
-            return Err(lito::manifest::BuildProfileError::Options(
-                erase_error(rstd::move(parsed).unwrap_err())));
-        }
-        for (auto& occurrence : parsed->occurrences) {
-            result.cpp.occurrences.push(rstd::move(occurrence));
-        }
-    }
-    for (const auto& input : options.c) {
-        auto parsed = parser.parse_c(input.arguments, input.source.as_str());
-        if (parsed.is_err()) {
-            return Err(lito::manifest::BuildProfileError::Options(
-                erase_error(rstd::move(parsed).unwrap_err())));
-        }
-        for (auto& occurrence : parsed->occurrences) {
-            result.c.occurrences.push(rstd::move(occurrence));
-        }
-    }
-    for (const auto& input : options.linker) {
-        result.linker.push(input.clone());
-    }
-    return Ok(rstd::move(result));
-}
-
-auto parse_build_arguments(const BuildConfiguration& configuration, const CppArgumentParser& parser)
-    -> lito::manifest::BuildProfileResult<ParsedGlobalBuildOptions> {
-    return parse_build_arguments(configuration.global_options, parser);
-}
-
-auto project_host_profile_options(const lito::config::ProjectBuildOptions& options,
-                                  const CppArgumentParser&                 parser,
-                                  lito::artifact::Format format = lito::artifact::Format::Elf)
-    -> lito::manifest::BuildProfileResult<lito::config::ProjectBuildOptions> {
-    auto       result = lito::config::ProjectBuildOptions { .safety = options.safety };
-    const auto append = [](Vec<lito::config::BuildOptionInput>& output,
-                           const Vec<String>&                   arguments,
-                           ref<str>                             source) -> void {
-        if (arguments.is_empty()) return;
-        output.push(lito::config::BuildOptionInput {
-            .arguments = arguments.clone(),
-            .source    = String::make(source),
-        });
-    };
-    for (const auto& input : options.cpp) {
-        auto parsed = parser.parse(input.arguments, input.source.as_str());
-        if (parsed.is_err()) {
-            return Err(lito::manifest::BuildProfileError::Options(
-                erase_error(rstd::move(parsed).unwrap_err())));
-        }
-        for (const auto& occurrence : parsed->occurrences) {
-            auto selected = occurrence.argument.is_CodegenSetting();
-            if (occurrence.argument.is_Macro()) {
-                selected = is_profile_owned_definition(
-                    occurrence.argument.as_Macro().directive.value.as_str());
-            } else if (occurrence.argument.is_OwnedSetting()) {
-                const auto& setting = occurrence.argument.as_OwnedSetting();
-                selected =
-                    setting.enabled.is_some() && (setting.setting == CppOwnedSetting::Exceptions ||
-                                                  setting.setting == CppOwnedSetting::Rtti);
-            }
-            if (selected) append(result.cpp, occurrence.raw_tokens, occurrence.source.as_str());
-        }
-    }
-    for (const auto& input : options.c) {
-        auto parsed = parser.parse_c(input.arguments, input.source.as_str());
-        if (parsed.is_err()) {
-            return Err(lito::manifest::BuildProfileError::Options(
-                erase_error(rstd::move(parsed).unwrap_err())));
-        }
-        for (const auto& occurrence : parsed->occurrences) {
-            auto selected = occurrence.argument.is_CodegenSetting();
-            if (occurrence.argument.is_Macro()) {
-                selected = is_profile_owned_definition(
-                    occurrence.argument.as_Macro().directive.value.as_str());
-            }
-            if (selected) append(result.c, occurrence.raw_tokens, occurrence.source.as_str());
-        }
-    }
+    result.cpp  = rstd_try(parse_language_arguments<CppArgumentLayer>(
+        options.cpp, [&](const Vec<String>& args, ref<str> source) {
+            return parser.parse(args, source);
+        }));
+    result.c    = rstd_try(parse_language_arguments<lito::c::CArgumentLayer>(
+        options.c, [&](const Vec<String>& args, ref<str> source) {
+            return parser.parse_c(args, source);
+        }));
     for (const auto& input : options.linker) {
         auto normalized = lito::link::normalize_arguments(
             lito::link::ArgumentSequence {
@@ -553,15 +467,63 @@ auto project_host_profile_options(const lito::config::ProjectBuildOptions& optio
                 .identity = input.source.clone(),
             },
             format);
-        if (normalized.is_err()) {
-            return Err(lito::manifest::BuildProfileError::Options(
-                erase_error(rstd::move(normalized).unwrap_err())));
-        }
-        for (const auto& occurrence : normalized->profile_arguments) {
-            append(result.linker, occurrence.raw_tokens, occurrence.source.as_str());
-        }
+        if (normalized.is_err())
+            return Err(lito::manifest::BuildProfileError::Message(
+                rstd::format("{}", rstd::move(normalized).unwrap_err())));
+        result.linker.push(rstd::move(normalized).unwrap());
     }
     return Ok(rstd::move(result));
+}
+
+auto parse_build_arguments(const BuildConfiguration& configuration,
+                           const CppArgumentParser&  parser,
+                           lito::artifact::Format    format = lito::artifact::Format::Elf)
+    -> lito::manifest::BuildProfileResult<ParsedGlobalBuildOptions> {
+    return parse_build_arguments(configuration.global_options, parser, format);
+}
+
+struct HostProfileOptions {
+    ParsedGlobalBuildOptions          arguments;
+    lito::config::ProjectBuildOptions sources;
+};
+
+auto project_host_profile_options(const ParsedGlobalBuildOptions& options, Option<bool> safety)
+    -> HostProfileOptions {
+    auto result           = HostProfileOptions {};
+    result.sources.safety = safety;
+    for (const auto& occurrence : options.cpp.occurrences) {
+        auto selected = occurrence.argument.is_CodegenSetting();
+        if (occurrence.argument.is_Macro()) {
+            selected = is_profile_owned_definition(
+                occurrence.argument.as_Macro().directive.value.as_str());
+        } else if (occurrence.argument.is_OwnedSetting()) {
+            const auto& setting = occurrence.argument.as_OwnedSetting();
+            selected =
+                setting.enabled.is_some() && (setting.setting == CppOwnedSetting::Exceptions ||
+                                              setting.setting == CppOwnedSetting::Rtti);
+        }
+        if (selected) append_host_argument(result.arguments.cpp, result.sources.cpp, occurrence);
+    }
+    for (const auto& occurrence : options.c.occurrences) {
+        auto selected = occurrence.argument.is_CodegenSetting();
+        if (occurrence.argument.is_Macro()) {
+            selected = is_profile_owned_definition(
+                occurrence.argument.as_Macro().directive.value.as_str());
+        }
+        if (selected) append_host_argument(result.arguments.c, result.sources.c, occurrence);
+    }
+    for (const auto& input : options.linker) {
+        auto projected = lito::link::project_host_arguments(input);
+        if (projected.profile_arguments.is_empty()) continue;
+        for (const auto& occurrence : projected.profile_arguments) {
+            result.sources.linker.push(lito::config::BuildOptionInput {
+                .arguments = occurrence.raw_tokens.clone(),
+                .source    = occurrence.source.clone(),
+            });
+        }
+        result.arguments.linker.push(rstd::move(projected));
+    }
+    return result;
 }
 
 enum class ProfileRole
@@ -574,8 +536,7 @@ auto make_profile_spec(const BuildConfiguration&               configuration,
                        const lito::manifest::ProjectProfile&   project_profile,
                        const lito::manifest::BuildProfileName& selected_profile,
                        ParsedGlobalBuildOptions                arguments,
-                       lito::artifact::Format                  format = lito::artifact::Format::Elf,
-                       ProfileRole                             role   = ProfileRole::Target)
+                       ProfileRole                             role = ProfileRole::Target)
     -> lito::manifest::BuildProfileResult<ProfileSpec> {
     auto selected =
         rstd_try(lito::manifest::resolve_build_profile(project_profile, selected_profile));
@@ -732,65 +693,38 @@ auto make_profile_spec(const BuildConfiguration&               configuration,
     auto linker_strip        = Option<lito::artifact::StripMode> {};
     auto link_lto_source     = Option<String> {};
     auto linker_strip_source = Option<String> {};
-    for (const auto& input : arguments.linker) {
-        auto normalized = lito::link::normalize_arguments(
-            lito::link::ArgumentSequence {
-                .tokens   = input.arguments.clone(),
-                .source   = input.source.clone(),
-                .identity = input.source.clone(),
-            },
-            format);
-        if (normalized.is_err()) {
-            return Err(lito::manifest::BuildProfileError::Options(
-                erase_error(rstd::move(normalized).unwrap_err())));
-        }
-        lito::link::append_requirements(c_link_requirements, normalized->requirements);
-        lito::link::append_requirements(cpp_link_requirements, normalized->requirements);
-        auto typed_profile_options = Vec<Vec<String>>::make();
-        for (const auto& occurrence : normalized->profile_arguments) {
-            auto option = occurrence_option(occurrence.raw_tokens);
-            if (occurrence.argument.is_Lto()) {
+    for (auto& normalized : arguments.linker) {
+        lito::link::append_requirements(c_link_requirements, normalized.requirements);
+        lito::link::append_requirements(cpp_link_requirements, normalized.requirements);
+        for (const auto& occurrence : normalized.profile_arguments) {
+            auto        option   = occurrence_option(occurrence.raw_tokens);
+            const auto& argument = occurrence.argument;
+            if (argument.is_Lto()) {
                 rstd_try(merge_codegen_setting(selected.lto,
                                                link_lto,
                                                link_lto_source,
-                                               occurrence.argument.as_Lto().value,
+                                               argument.as_Lto().value,
                                                "LTO"_str,
                                                selected.name.as_str(),
                                                option,
                                                occurrence.source.as_str()));
-                typed_profile_options.push(occurrence.raw_tokens.clone());
-                continue;
-            }
-            rstd_try(merge_link_strip(selected,
-                                      linker_strip,
-                                      linker_strip_source,
-                                      occurrence.argument.as_Strip().value,
-                                      selected.name.as_str(),
-                                      option,
-                                      occurrence.source.as_str()));
-            typed_profile_options.push(occurrence.raw_tokens.clone());
-        }
-        for (auto index = usize {}; index < normalized->arguments.tokens.len(); ++index) {
-            auto& option = normalized->arguments.tokens[index];
-            if (option.as_str() == "-nostdlib++"_str ||
-                option.as_str().starts_with("-stdlib="_str)) {
+            } else if (argument.is_Strip()) {
+                rstd_try(merge_link_strip(selected,
+                                          linker_strip,
+                                          linker_strip_source,
+                                          argument.as_Strip().value,
+                                          selected.name.as_str(),
+                                          option,
+                                          occurrence.source.as_str()));
+            } else if ((argument.is_Optimization() && ! selected.optimization.is_delegated()) ||
+                       (argument.is_DebugInfo() && ! selected.debug_info.is_delegated())) {
                 return Err(lito::manifest::BuildProfileError::Message(
-                    rstd::format("linker option '{}' from {} overrides a Lito-owned setting",
-                                 option.as_str(),
-                                 input.source.as_str())));
+                    rstd::format("linker option '{}' from {} overrides the selected profile",
+                                 option,
+                                 occurrence.source.as_str())));
             }
-            if (is_profile_owned_linker_option(option.as_str())) {
-                const auto typed = belongs_to_profile_option(
-                    normalized->arguments.tokens, index, typed_profile_options);
-                if (! typed && ! linker_option_is_delegated(selected, option.as_str())) {
-                    return Err(lito::manifest::BuildProfileError::Message(
-                        rstd::format("linker option '{}' from {} overrides the selected profile",
-                                     option.as_str(),
-                                     input.source.as_str())));
-                }
-            }
-            linker_options.push(rstd::move(option));
         }
+        for (auto& option : normalized.arguments.tokens) linker_options.push(rstd::move(option));
     }
     if (link_lto_source.is_some()) {
         rstd_try(validate_link_lto(c_codegen.lto, link_lto, "C"_str, link_lto_source->as_str()));

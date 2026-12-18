@@ -16,6 +16,7 @@ enum class CompilerArgumentValueForm
     None,
     Separate,
     Joined,
+    CommaJoined,
     Equals,
     SeparateOrJoined,
     SeparateOrEquals,
@@ -42,6 +43,9 @@ struct CompilerArgumentSpelling {
     CompilerArgumentValueForm form { CompilerArgumentValueForm::None };
 };
 
+auto attached_argument_value(ref<str> token, ref<str> spelling, CompilerArgumentValueForm form)
+    -> Option<ref<str>>;
+
 struct CompilerArgumentDefinition {
     String                        name;
     Vec<CompilerArgumentSpelling> spellings;
@@ -54,6 +58,8 @@ struct CompilerArgumentMatch {
     String                      spelling;
     Vec<String>                 raw_tokens;
     CompilerArgumentSourceRange range;
+    Vec<String>                 values;
+    bool                        forwarded { false };
 };
 
 template<typename T>
@@ -123,6 +129,7 @@ auto accepts_separate(CompilerArgumentValueForm form) noexcept -> bool {
 
 auto accepts_joined(CompilerArgumentValueForm form) noexcept -> bool {
     return form == CompilerArgumentValueForm::Joined ||
+           form == CompilerArgumentValueForm::CommaJoined ||
            form == CompilerArgumentValueForm::SeparateOrJoined ||
            form == CompilerArgumentValueForm::OptionalJoined;
 }
@@ -131,6 +138,15 @@ auto accepts_equals(CompilerArgumentValueForm form) noexcept -> bool {
     return form == CompilerArgumentValueForm::Equals ||
            form == CompilerArgumentValueForm::SeparateOrEquals ||
            form == CompilerArgumentValueForm::OptionalEquals;
+}
+
+auto attached_argument_value(ref<str> token, ref<str> spelling, CompilerArgumentValueForm form)
+    -> Option<ref<str>> {
+    if (token.len() <= spelling.len() || ! token.starts_with(spelling)) return None();
+    if (accepts_joined(form)) return token.get(spelling.len(), token.len());
+    if (accepts_equals(form) && token.as_bytes()[spelling.len()] == u8('='))
+        return token.get(spelling.len() + usize(1), token.len());
+    return None();
 }
 
 auto requires_value(CompilerArgumentValueForm form) noexcept -> bool {
@@ -174,14 +190,7 @@ auto match_spelling(const Vec<CompilerArgumentDefinition>& definitions, ref<str>
                     .spelling   = rstd::addressof(spelling),
                 });
             }
-            auto attached = Option<ref<str>> {};
-            if (accepts_joined(spelling.form) && token.starts_with(text) &&
-                token.len() > text.len()) {
-                attached = token.get(text.len(), token.len());
-            } else if (accepts_equals(spelling.form) && token.starts_with(text) &&
-                       token.len() > text.len() && token.as_bytes()[text.len()] == u8('=')) {
-                attached = token.get(text.len() + usize(1), token.len());
-            }
+            auto attached = attached_argument_value(token, text, spelling.form);
             if (attached.is_some() && text.len() > prefix_size) {
                 prefix_size = text.len();
                 result      = Some(SpellingMatch {
@@ -302,12 +311,28 @@ auto CompilerArgumentParser::parse(const Vec<String>& arguments) const
             .begin = index + usize(1) - raw.len(),
             .end   = index + usize(1),
         };
+        auto values = Vec<String>::make();
+        if (selected.spelling->form == CompilerArgumentValueForm::CommaJoined) {
+            auto remaining = value->as_str();
+            while (! remaining.is_empty()) {
+                auto parts = remaining.split_once(","_str);
+                auto part  = parts.is_some() ? parts->get<0>() : remaining;
+                if (! part.is_empty()) values.push(String::make(part));
+                if (parts.is_none()) break;
+                remaining = parts->get<1>();
+            }
+            if (values.is_empty()) {
+                return Err(CompilerArgumentError::EmptyValue(
+                    index, selected.spelling->value.clone(), String::make()));
+            }
+        }
         result.push(CompilerArgumentMatch {
             .definition = Some(selected.definition),
             .value      = rstd::move(value),
             .spelling   = selected.spelling->value.clone(),
             .raw_tokens = rstd::move(raw),
             .range      = range,
+            .values     = rstd::move(values),
         });
     }
     return Ok(rstd::move(result));

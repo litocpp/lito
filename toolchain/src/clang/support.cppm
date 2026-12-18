@@ -185,6 +185,8 @@ auto clang_warning_option(compiler::CompilerWarningOption option) noexcept -> re
     case compiler::CompilerWarning::DeprecatedDeclarations:
         return option.enabled ? "-Wdeprecated-declarations"_str
                               : "-Wno-deprecated-declarations"_str;
+    case compiler::CompilerWarning::Deprecated:
+        return option.enabled ? "-Wdeprecated"_str : "-Wno-deprecated"_str;
     case compiler::CompilerWarning::UnknownAttributes:
         // Lito reports unknown attributes from the native frontend facts.
         return "-Wno-unknown-attributes"_str;
@@ -193,30 +195,79 @@ auto clang_warning_option(compiler::CompilerWarningOption option) noexcept -> re
     return {};
 }
 
-auto append_typed_options(Vec<String>&                  command,
-                          const cpp::CppCompileOptions& options,
-                          const TargetInfo&             target,
-                          bool                          semantic_only) -> void {
+auto position_independent_option(compiler::PositionIndependentMode mode) -> ref<str> {
+    using Mode = compiler::PositionIndependentMode;
+    switch (mode) {
+    case Mode::Default:
+    case Mode::Pic: return "-fPIC"_str;
+    case Mode::Disabled: return "-fno-PIC"_str;
+    case Mode::SmallPic: return "-fpic"_str;
+    case Mode::Pie: return "-fPIE"_str;
+    case Mode::SmallPie: return "-fpie"_str;
+    }
+    rstd::unreachable();
+}
+
+auto append_diagnostics(Vec<String>&                       command,
+                        const compiler::DiagnosticOptions& options,
+                        bool                               semantic_only) -> void {
+    options.visit(
+        [&](compiler::CompilerWarningOption warning) {
+            if (! semantic_only || warning.affects_scan())
+                toolchain::command::push_option(command, clang_warning_option(warning));
+        },
+        [&](const String& option) {
+            if (! semantic_only) command.push(option.clone());
+        });
+}
+
+auto append_common_options(Vec<String>&                          command,
+                           const compiler::CommonCompileOptions& options,
+                           const TargetInfo&                     target,
+                           bool                                  semantic_only) -> void {
     command.push(rstd::format("--target={}", target.triple.as_str()));
     if ((target.architecture == Architecture::Wasm32 ||
          target.architecture == Architecture::Wasm64) &&
         target.operating_system == "unknown"_str) {
         toolchain::command::push_option(command, "-ffreestanding"_str);
     }
-    if (options.common.target.sysroot.is_some()) {
-        command.push(rstd::format("--sysroot={}", options.common.target.sysroot->as_str()));
+    if (options.target.sysroot.is_some()) {
+        command.push(rstd::format("--sysroot={}", options.target.sysroot->as_str()));
     }
-    auto optimization = cpp::cpp_optimization_option(options.common.codegen.optimization);
+    auto optimization = cpp::cpp_optimization_option(options.codegen.optimization);
     if (! optimization.is_empty()) toolchain::command::push_option(command, optimization);
-    auto debug = cpp::cpp_debug_option(options.common.codegen.debug_info);
-    if (! semantic_only && ! debug.is_empty()) toolchain::command::push_option(command, debug);
-    auto lto = cpp::cpp_lto_option(options.common.codegen.lto);
-    if (! semantic_only && ! lto.is_empty()) toolchain::command::push_option(command, lto);
+    if (! semantic_only) {
+        // Clang may enable debug information when the format follows -g0.
+        for (const auto& option : options.driver_options) {
+            if (option.effect == compiler::CompilerDriverOptionEffect::DebugFormat)
+                command.push(option.value.clone());
+        }
+        auto debug = cpp::cpp_debug_option(options.codegen.debug_info);
+        if (! debug.is_empty()) toolchain::command::push_option(command, debug);
+        auto lto = cpp::cpp_lto_option(options.codegen.lto);
+        if (! lto.is_empty()) toolchain::command::push_option(command, lto);
+    }
     if (target.family != TargetFamily::Windows) {
         toolchain::command::push_option(
-            command,
-            options.common.codegen.position_independent_code ? "-fPIC"_str : "-fno-PIC"_str);
+            command, position_independent_option(options.codegen.position_independent_code));
     }
+    for (const auto& option : options.driver_options) {
+        if (option.effect == compiler::CompilerDriverOptionEffect::DebugFormat) continue;
+        if (! semantic_only || option.affects_scan()) command.push(option.value.clone());
+    }
+    if (target.is_msvc() && options.microsoft_runtime_library.is_some()) {
+        command.push(rstd::format(
+            "-fms-runtime-lib={}",
+            compiler::microsoft_runtime_library_name(*options.microsoft_runtime_library)));
+    }
+    if (compiler::uses_posix_threads(options)) command.push("-pthread"_Str);
+}
+
+auto append_typed_options(Vec<String>&                  command,
+                          const cpp::CppCompileOptions& options,
+                          const TargetInfo&             target,
+                          bool                          semantic_only) -> void {
+    append_common_options(command, options.common, target, semantic_only);
     if (! semantic_only) {
         command.push(
             rstd::format("-fvisibility={}",
@@ -241,12 +292,6 @@ auto append_typed_options(Vec<String>&                  command,
     }
     for (const auto& option : options.language.modes) command.push(option.value.clone());
     for (const auto& option : options.abi.modes) command.push(option.value.clone());
-    if (target.is_msvc() && options.common.microsoft_runtime_library.is_some()) {
-        command.push(rstd::format("-fms-runtime-lib={}",
-                                  lito::compiler::microsoft_runtime_library_name(
-                                      *options.common.microsoft_runtime_library)));
-    }
-    if (compiler::uses_posix_threads(options.common)) command.push("-pthread"_Str);
     for (const auto& option : options.target.features) command.push(option.value.clone());
     for (const auto& option : options.codegen.modes) command.push(option.value.clone());
     for (const auto& option : options.codegen.instrumentation) command.push(option.clone());
@@ -265,48 +310,14 @@ auto append_typed_options(Vec<String>&                  command,
             command.push(option.value.clone());
         }
     }
-    if (! semantic_only) {
-        for (const auto& warning : options.diagnostics.warnings) {
-            toolchain::command::push_option(command, clang_warning_option(warning));
-        }
-        for (const auto& option : options.diagnostics.options) command.push(option.clone());
-    }
+    append_diagnostics(command, options.diagnostics, semantic_only);
 }
 
 auto append_c_typed_options(Vec<String>&                    command,
                             const lito::c::CCompileOptions& options,
                             const TargetInfo&               target,
                             bool                            semantic_only) -> void {
-    command.push(rstd::format("--target={}", target.triple.as_str()));
-    if ((target.architecture == Architecture::Wasm32 ||
-         target.architecture == Architecture::Wasm64) &&
-        target.operating_system == "unknown"_str) {
-        toolchain::command::push_option(command, "-ffreestanding"_str);
-    }
-    if (options.common.target.sysroot.is_some()) {
-        command.push(rstd::format("--sysroot={}", options.common.target.sysroot->as_str()));
-    }
-    auto optimization = cpp::cpp_optimization_option(options.common.codegen.optimization);
-    if (! optimization.is_empty()) toolchain::command::push_option(command, optimization);
-    auto debug = cpp::cpp_debug_option(options.common.codegen.debug_info);
-    if (! semantic_only && ! debug.is_empty()) toolchain::command::push_option(command, debug);
-    if (! semantic_only) {
-        auto lto = cpp::cpp_lto_option(options.common.codegen.lto);
-        if (! lto.is_empty()) toolchain::command::push_option(command, lto);
-    }
-    if (target.family != TargetFamily::Windows) {
-        toolchain::command::push_option(
-            command,
-            options.common.codegen.position_independent_code ? "-fPIC"_str : "-fno-PIC"_str);
-    }
-    if (compiler::uses_posix_threads(options.common)) {
-        toolchain::command::push_option(command, "-pthread"_str);
-    }
-    if (target.is_msvc() && options.common.microsoft_runtime_library.is_some()) {
-        command.push(rstd::format("-fms-runtime-lib={}",
-                                  lito::compiler::microsoft_runtime_library_name(
-                                      *options.common.microsoft_runtime_library)));
-    }
+    append_common_options(command, options.common, target, semantic_only);
     for (const auto& option : options.vendor) {
         if (semantic_only && (option.effect == lito::c::CVendorOptionEffect::Codegen ||
                               option.effect == lito::c::CVendorOptionEffect::Diagnostic)) {
@@ -318,12 +329,7 @@ auto append_c_typed_options(Vec<String>&                    command,
             command.push(option.value.clone());
         }
     }
-    if (! semantic_only) {
-        for (const auto& warning : options.diagnostics.warnings) {
-            toolchain::command::push_option(command, clang_warning_option(warning));
-        }
-        for (const auto& option : options.diagnostics.options) command.push(option.clone());
-    }
+    append_diagnostics(command, options.diagnostics, semantic_only);
 }
 
 } // namespace lito

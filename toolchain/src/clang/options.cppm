@@ -15,30 +15,41 @@ inline constexpr auto VERSION             = "--version"_str;
 inline constexpr auto HELP                = "--help"_str;
 inline constexpr auto PRINT_COMPILER_PATH = "-print-prog-name=clang++"_str;
 inline constexpr auto PRINT_COMMAND       = "-###"_str;
-inline constexpr auto SYNTAX_ONLY         = "-fsyntax-only"_str;
+inline constexpr auto SYNTAX_ONLY         = compiler::driver::SYNTAX_ONLY;
 inline constexpr auto PRINT_TARGET_TRIPLE = "-print-target-triple"_str;
 inline constexpr auto PRINT_TARGETS       = "--print-targets"_str;
 inline constexpr auto PRINT_RESOURCE_DIR  = "-print-resource-dir"_str;
 
-inline constexpr auto RESOURCE_DIR  = "-resource-dir"_str;
-inline constexpr auto STANDARD      = "-std="_str;
-inline constexpr auto NO_RTTI       = "-fno-rtti"_str;
-inline constexpr auto RTTI          = "-frtti"_str;
-inline constexpr auto NO_EXCEPTIONS = "-fno-exceptions"_str;
-inline constexpr auto EXCEPTIONS    = "-fexceptions"_str;
-inline constexpr auto DEFINE        = "-D"_str;
-inline constexpr auto INCLUDE       = "-I"_str;
+inline constexpr auto RESOURCE_DIR          = "-resource-dir"_str;
+inline constexpr auto STANDARD              = "-std="_str;
+inline constexpr auto NO_RTTI               = "-fno-rtti"_str;
+inline constexpr auto RTTI                  = "-frtti"_str;
+inline constexpr auto NO_EXCEPTIONS         = "-fno-exceptions"_str;
+inline constexpr auto EXCEPTIONS            = "-fexceptions"_str;
+inline constexpr auto DEFINE                = "-D"_str;
+inline constexpr auto INCLUDE               = "-I"_str;
+inline constexpr auto STANDARD_CPP_INCLUDES = "standard-cpp-includes"_str;
 
-inline constexpr auto DEPENDENCIES      = "-MD"_str;
-inline constexpr auto DEPENDENCY_TARGET = "-MT"_str;
-inline constexpr auto DEPENDENCY_FILE   = "-MF"_str;
-inline constexpr auto PREPROCESS        = "-E"_str;
+constexpr auto include_directory(compiler::IncludeDirectoryKind kind) noexcept -> ref<str> {
+    switch (kind) {
+    case compiler::IncludeDirectoryKind::User: return INCLUDE;
+    case compiler::IncludeDirectoryKind::System: return "-isystem"_str;
+    case compiler::IncludeDirectoryKind::Quote: return "-iquote"_str;
+    case compiler::IncludeDirectoryKind::After: return "-idirafter"_str;
+    }
+    return {};
+}
+
+inline constexpr auto DEPENDENCIES      = compiler::driver::DEPENDENCIES;
+inline constexpr auto DEPENDENCY_TARGET = compiler::driver::DEPENDENCY_TARGET;
+inline constexpr auto DEPENDENCY_FILE   = compiler::driver::DEPENDENCY_FILE;
+inline constexpr auto PREPROCESS        = compiler::driver::PREPROCESS;
 inline constexpr auto DUMP_MACROS       = "-dM"_str;
 inline constexpr auto VERBOSE           = "-v"_str;
 inline constexpr auto NO_LINE_MARKERS   = "-P"_str;
 inline constexpr auto STANDARD_INPUT    = "-"_str;
 
-inline constexpr auto LANGUAGE               = "-x"_str;
+inline constexpr auto LANGUAGE               = compiler::driver::LANGUAGE;
 inline constexpr auto CXX_SOURCE             = "c++"_str;
 inline constexpr auto OBJECTIVE_CXX_SOURCE   = "objective-c++"_str;
 inline constexpr auto C_SOURCE               = "c"_str;
@@ -46,9 +57,9 @@ inline constexpr auto CXX_MODULE             = "c++-module"_str;
 inline constexpr auto MODULE_OUTPUT          = "-fmodule-output="_str;
 inline constexpr auto MODULE_FILE            = "-fmodule-file="_str;
 inline constexpr auto EMBED_ALL_FILES        = "-fmodules-embed-all-files"_str;
-inline constexpr auto COMPILE                = "-c"_str;
-inline constexpr auto PRECOMPILE_REDUCED_BMI = "--precompile-reduced-bmi"_str;
-inline constexpr auto OUTPUT                 = "-o"_str;
+inline constexpr auto COMPILE                = compiler::driver::COMPILE;
+inline constexpr auto PRECOMPILE_REDUCED_BMI = compiler::driver::PRECOMPILE_REDUCED_BMI;
+inline constexpr auto OUTPUT                 = compiler::driver::OUTPUT;
 inline constexpr auto ARCHIVE_CREATE         = "rcs"_str;
 inline constexpr auto WHOLE_ARCHIVE          = "-Wl,--whole-archive"_str;
 inline constexpr auto NO_WHOLE_ARCHIVE       = "-Wl,--no-whole-archive"_str;

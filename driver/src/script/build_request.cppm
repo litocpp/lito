@@ -275,10 +275,14 @@ auto dependency_info_table(ScriptDependencyInfo info) -> luato::Result<luato::Ta
 
 auto preprocessor_info_table(ScriptPreprocessorInfo info) -> luato::Result<luato::Table> {
     auto table = luato::Table::make();
+    rstd_try(table.set("quote_include_directories"_Str,
+                       script_string_values(info.projection.quote_include_directories)));
     rstd_try(table.set("include_directories"_Str,
                        script_string_values(info.projection.user_include_directories)));
     rstd_try(table.set("system_include_directories"_Str,
                        script_string_values(info.projection.system_include_directories)));
+    rstd_try(table.set("after_include_directories"_Str,
+                       script_string_values(info.projection.after_include_directories)));
     rstd_try(table.set("framework_include_directories"_Str,
                        script_string_values(info.projection.framework_include_directories)));
     rstd_try(table.set("definitions"_Str, script_string_values(info.projection.definitions)));

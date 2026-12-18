@@ -56,7 +56,8 @@ TEST(C, MaterializesTypedCommonOptions) {
     push_common(compiler::CommonCompilerArgument::Target("aarch64-linux-gnu"_Str));
     push_common(compiler::CommonCompilerArgument::Sysroot("/opt/aarch64-sysroot"_Str));
     push_common(compiler::CommonCompilerArgument::Threading(compiler::ThreadingModel::Posix));
-    push_common(compiler::CommonCompilerArgument::PositionIndependentCode(false));
+    push_common(compiler::CommonCompilerArgument::PositionIndependentCode(
+        compiler::PositionIndependentMode::Disabled));
     push_common(compiler::CommonCompilerArgument::Warning(compiler::CompilerWarningOption {
         .warning = compiler::CompilerWarning::Pedantic,
         .enabled = false,
@@ -70,14 +71,16 @@ TEST(C, MaterializesTypedCommonOptions) {
     ASSERT_TRUE(options.common.target.sysroot.is_some());
     EXPECT_EQ(options.common.target.sysroot->as_str(), "/opt/aarch64-sysroot"_str);
     EXPECT_TRUE(compiler::uses_posix_threads(options.common));
-    EXPECT_FALSE(options.common.codegen.position_independent_code);
-    EXPECT_FALSE(options.diagnostics.warnings[usize(1)].enabled);
+    EXPECT_EQ(options.common.codegen.position_independent_code,
+              compiler::PositionIndependentMode::Disabled);
+    EXPECT_FALSE(options.diagnostics.enabled(compiler::CompilerWarning::Pedantic));
 }
 
 TEST(Cpp, MaterializesTypedDefaultPositionIndependentCode) {
     auto defaults = cpp_options(
         "c++20"_str, lito::manifest::Optimization::None, lito::manifest::DebugInfo::None);
-    EXPECT_TRUE(defaults.common.codegen.position_independent_code);
+    EXPECT_EQ(defaults.common.codegen.position_independent_code,
+              compiler::PositionIndependentMode::Default);
 
     auto parsed = argument_layer(strings("-fno-PIC"_str));
     ASSERT_EQ(parsed.occurrences.len(), usize(1));
@@ -89,7 +92,126 @@ TEST(Cpp, MaterializesTypedDefaultPositionIndependentCode) {
                                 lito::manifest::Optimization::None,
                                 lito::manifest::DebugInfo::None,
                                 strings("-fno-PIC"_str));
-    EXPECT_FALSE(disabled.common.codegen.position_independent_code);
+    EXPECT_EQ(disabled.common.codegen.position_independent_code,
+              compiler::PositionIndependentMode::Disabled);
+}
+
+TEST(Cpp, PreservesTargetInstrumentationAndDiagnosticOrder) {
+    auto first = cpp_options("c++20"_str,
+                             manifest::Optimization::None,
+                             manifest::DebugInfo::None,
+                             strings("-mavx2"_str,
+                                     "-mno-avx"_str,
+                                     "-mavx2"_str,
+                                     "-fsanitize=address"_str,
+                                     "-fno-sanitize=address"_str,
+                                     "-fsanitize=address"_str,
+                                     "-Werror=unused"_str,
+                                     "-Wno-error=unused"_str,
+                                     "-Werror=unused"_str));
+    ASSERT_EQ(first.target.features.len(), usize(3));
+    EXPECT_EQ(first.target.features[usize(1)].value.as_str(), "-mno-avx"_str);
+    EXPECT_EQ(first.target.features[usize(2)].value.as_str(), "-mavx2"_str);
+    EXPECT_EQ(
+        first.codegen.instrumentation,
+        strings("-fsanitize=address"_str, "-fno-sanitize=address"_str, "-fsanitize=address"_str));
+    EXPECT_EQ(first.diagnostics.options,
+              strings("-Werror=unused"_str, "-Wno-error=unused"_str, "-Werror=unused"_str));
+    auto other = cpp_options(
+        "c++20"_str,
+        manifest::Optimization::None,
+        manifest::DebugInfo::None,
+        strings(
+            "-mavx2"_str, "-mno-avx"_str, "-fsanitize=address"_str, "-fno-sanitize=address"_str));
+    EXPECT_NE(cpp::cpp_scan_identity(first).as_str(), cpp::cpp_scan_identity(other).as_str());
+    EXPECT_NE(cpp::cpp_abi_compatibility_identity(first).as_str(),
+              cpp::cpp_abi_compatibility_identity(other).as_str());
+    auto merged = cpp::merge_cpp_options(first.clone(), first);
+    ASSERT_TRUE(merged.is_ok());
+    EXPECT_EQ(merged->target.features.len(), first.target.features.len());
+    EXPECT_EQ(merged->codegen.instrumentation, first.codegen.instrumentation);
+}
+
+TEST(Cpp, SeparatesDriverOptionsByEffect) {
+    auto base   = cpp_options("c++20"_str, manifest::Optimization::None, manifest::DebugInfo::None);
+    auto parser = make_clang_cpp_argument_parser();
+    ASSERT_TRUE(parser.is_ok());
+    auto codegen    = strings("-ffunction-sections"_str,
+                              "-fdata-sections"_str,
+                              "-fomit-frame-pointer"_str,
+                              "-fno-omit-frame-pointer"_str,
+                              "-fno-plt"_str,
+                              "-fasynchronous-unwind-tables"_str,
+                              "-pipe"_str,
+                              "-ffat-lto-objects"_str,
+                              "-fstack-clash-protection"_str);
+    auto configured = cpp_options("c++20"_str,
+                                  manifest::Optimization::None,
+                                  manifest::DebugInfo::None,
+                                  as<Clone>(codegen).clone());
+    ASSERT_EQ(configured.common.driver_options.len(), codegen.len());
+    EXPECT_TRUE(configured.vendor.is_empty());
+    EXPECT_NE(cpp::cpp_compile_identity(base).as_str(),
+              cpp::cpp_compile_identity(configured).as_str());
+    EXPECT_EQ(cpp::cpp_scan_identity(base).as_str(), cpp::cpp_scan_identity(configured).as_str());
+    EXPECT_EQ(cpp::cpp_bmi_compatibility_identity(base).as_str(),
+              cpp::cpp_bmi_compatibility_identity(configured).as_str());
+    auto c_flags = parser->parse_c(codegen, "CFLAGS"_str);
+    ASSERT_TRUE(c_flags.is_ok());
+    auto plain   = c::make_c_options({}, manifest::CStandard::C17);
+    auto applied = c::apply_c_option_layer(plain.clone(), rstd::move(c_flags).unwrap());
+    ASSERT_TRUE(applied.is_ok());
+    EXPECT_TRUE(applied->vendor.is_empty());
+    EXPECT_NE(c::c_compile_identity(plain).as_str(), c::c_compile_identity(*applied).as_str());
+    EXPECT_EQ(c::c_scan_identity(plain).as_str(), c::c_scan_identity(*applied).as_str());
+    auto math = cpp_options("c++20"_str,
+                            manifest::Optimization::None,
+                            manifest::DebugInfo::None,
+                            strings("-ffast-math"_str,
+                                    "-ffp-contract=off"_str,
+                                    "-fno-builtin"_str,
+                                    "-fno-builtin-strlen"_str));
+    ASSERT_EQ(math.common.driver_options.len(), usize(4));
+    EXPECT_NE(cpp::cpp_scan_identity(base).as_str(), cpp::cpp_scan_identity(math).as_str());
+    EXPECT_NE(cpp::cpp_bmi_compatibility_identity(base).as_str(),
+              cpp::cpp_bmi_compatibility_identity(math).as_str());
+    auto identity = format();
+    EXPECT_FALSE(cpp::check_bmi_compatibility(identity, base, {}, identity, math).compatible());
+    EXPECT_TRUE(parser->parse(strings("-ffp-contract=bad"_str), "CXXFLAGS"_str).is_err());
+    EXPECT_TRUE(parser->parse_c(strings("-fcf-protection=bad"_str), "CFLAGS"_str).is_err());
+}
+
+TEST(Cpp, SharesRelocationAndPreprocessorOptionsWithC) {
+    auto parser = make_clang_cpp_argument_parser();
+    ASSERT_TRUE(parser.is_ok());
+    using Mode = compiler::PositionIndependentMode;
+    auto base  = cpp_options("c++20"_str, manifest::Optimization::None, manifest::DebugInfo::None);
+    auto plain = c::make_c_options({}, manifest::CStandard::C17);
+    const auto check = [&](Vec<String> flags, Mode expected) {
+        auto layer = parser->parse_c(flags, "CFLAGS"_str);
+        ASSERT_TRUE(layer.is_ok());
+        auto applied = c::apply_c_option_layer(plain.clone(), rstd::move(layer).unwrap());
+        ASSERT_TRUE(applied.is_ok());
+        EXPECT_EQ(applied->common.codegen.position_independent_code, expected);
+        EXPECT_NE(c::c_scan_identity(plain).as_str(), c::c_scan_identity(*applied).as_str());
+        auto configured = cpp_options("c++20"_str,
+                                      manifest::Optimization::None,
+                                      manifest::DebugInfo::None,
+                                      rstd::move(flags));
+        EXPECT_EQ(configured.common.codegen.position_independent_code, expected);
+        EXPECT_NE(cpp::cpp_scan_identity(base).as_str(),
+                  cpp::cpp_scan_identity(configured).as_str());
+    };
+    check(strings("-fPIC"_str, "-fPIE"_str), Mode::Pie);
+    check(strings("-fPIE"_str, "-fPIC"_str), Mode::Pic);
+    check(strings("-fpie"_str, "-fpic"_str), Mode::SmallPic);
+    check(strings("-fpic"_str, "-fpie"_str), Mode::SmallPie);
+    check(strings("-fPIE"_str, "-fno-pic"_str), Mode::Disabled);
+    check(strings("-fPIC"_str, "-fno-PIE"_str), Mode::Disabled);
+    check(strings("-Wno-deprecated"_str), Mode::Default);
+    check(strings("-fcf-protection=full"_str), Mode::Default);
+    check(strings("-fstack-protector-strong"_str), Mode::Default);
+    check(strings("-fsanitize=address"_str), Mode::Default);
 }
 
 TEST(Cpp, AppliesTargetLocalVisibilityWithLastValueWins) {
@@ -167,14 +289,12 @@ TEST(Cpp, MaterializesTypedSizedDeallocationPolicy) {
 }
 
 TEST(Cpp, NormalizesCommonOptionsBeforeToolchainMapping) {
-    auto first  = cpp_options("c++20"_str,
-                              lito::manifest::Optimization::None,
-                              lito::manifest::DebugInfo::Full,
-                              strings("-Wall"_str,
-                                      "-fPIC"_str,
-                                      "--target=x86_64-unknown-linux-gnu"_str,
-                                      "-msse2"_str,
-                                      "-mno-sse2"_str));
+    auto first = cpp_options(
+        "c++20"_str,
+        lito::manifest::Optimization::None,
+        lito::manifest::DebugInfo::Full,
+        strings(
+            "-Wall"_str, "-fPIC"_str, "--target=x86_64-unknown-linux-gnu"_str, "-mno-sse2"_str));
     auto second = cpp_options("c++20"_str,
                               lito::manifest::Optimization::None,
                               lito::manifest::DebugInfo::Full,

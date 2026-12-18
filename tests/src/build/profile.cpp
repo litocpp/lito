@@ -310,7 +310,6 @@ inherits = "tools"
                                             profiles,
                                             build_profile(name),
                                             lito::cpp::ParsedGlobalBuildOptions {},
-                                            lito::artifact::Format::Elf,
                                             role);
     };
     auto target = resolve("web"_str, lito::cpp::ProfileRole::Target);
@@ -490,8 +489,10 @@ TEST_F(BuildProfile, ProjectProfileKeepsCppPolicyAndOneCommonCodegenPolicy) {
     EXPECT_EQ(*relwithdebinfo->cpp.common.codegen.lto, lito::manifest::Lto::Off);
     ASSERT_TRUE(relwithdebinfo->cpp_ndebug.is_some());
     EXPECT_TRUE(*relwithdebinfo->cpp_ndebug);
-    EXPECT_TRUE(debug->cpp.common.codegen.position_independent_code);
-    EXPECT_TRUE(release->cpp.common.codegen.position_independent_code);
+    EXPECT_EQ(debug->cpp.common.codegen.position_independent_code,
+              lito::compiler::PositionIndependentMode::Default);
+    EXPECT_EQ(release->cpp.common.codegen.position_independent_code,
+              lito::compiler::PositionIndependentMode::Default);
 }
 
 TEST_F(BuildProfile, PthreadBuildOptionOwnsCompileAndLinkRequirements) {
@@ -521,7 +522,7 @@ TEST_F(BuildProfile, GlobalVendorOptionsRemainInTheCppLanguageDomain) {
     ASSERT_TRUE(parser.is_ok());
     auto build_configuration = configuration();
     build_configuration.global_options.cpp.push(lito::config::BuildOptionInput {
-        .arguments = strings("-fno-builtin"_str),
+        .arguments = strings("-funknown-lito-option"_str),
         .source    = "config.build.options"_Str,
     });
     auto profile = lito::cpp::make_profile_spec(build_configuration,
@@ -530,7 +531,7 @@ TEST_F(BuildProfile, GlobalVendorOptionsRemainInTheCppLanguageDomain) {
                                                 *parser);
     ASSERT_TRUE(profile.is_ok());
     ASSERT_EQ(profile->cpp.vendor.len(), usize(1));
-    EXPECT_EQ(profile->cpp.vendor[usize {}].value.as_str(), "-fno-builtin"_str);
+    EXPECT_EQ(profile->cpp.vendor[usize {}].value.as_str(), "-funknown-lito-option"_str);
     EXPECT_TRUE(profile->c.vendor.is_empty());
 }
 
@@ -564,7 +565,7 @@ TEST_F(BuildProfile, HostProjectionKeepsOnlyProfileOwnedOptions) {
         .arguments = strings("-O2"_str,
                              "-g"_str,
                              "-flto=thin"_str,
-                             "-DNDEBUG"_str,
+                             "-Wp,-DPROJECT,-DNDEBUG"_str,
                              "-fno-exceptions"_str,
                              "-fno-rtti"_str,
                              "--target=x86_64-unknown-linux-gnu"_str,
@@ -577,27 +578,79 @@ TEST_F(BuildProfile, HostProjectionKeepsOnlyProfileOwnedOptions) {
         .source = "CFLAGS"_Str,
     });
     options.linker.push(lito::config::BuildOptionInput {
-        .arguments = strings("-flto=auto"_str, "-Wl,--strip-debug"_str, "-Wl,--as-needed"_str),
-        .source    = "LDFLAGS"_Str,
+        .arguments =
+            strings("-flto=auto"_str, "-Wl,--as-needed,--strip-debug,-rpath,$ORIGIN/lib"_str),
+        .source = "LDFLAGS"_Str,
     });
 
-    auto projected = lito::cpp::project_host_profile_options(options, *parser);
-    ASSERT_TRUE(projected.is_ok());
-    ASSERT_TRUE(projected->safety.is_some());
-    EXPECT_FALSE(*projected->safety);
-    ASSERT_EQ(projected->cpp.len(), usize(6));
-    EXPECT_EQ(projected->cpp[usize {}].arguments[usize {}].as_str(), "-O2"_str);
-    EXPECT_EQ(projected->cpp[usize(1)].arguments[usize {}].as_str(), "-g"_str);
-    EXPECT_EQ(projected->cpp[usize(2)].arguments[usize {}].as_str(), "-flto=thin"_str);
-    EXPECT_EQ(projected->cpp[usize(3)].arguments[usize {}].as_str(), "-DNDEBUG"_str);
-    EXPECT_EQ(projected->cpp[usize(4)].arguments[usize {}].as_str(), "-fno-exceptions"_str);
-    EXPECT_EQ(projected->cpp[usize(5)].arguments[usize {}].as_str(), "-fno-rtti"_str);
-    ASSERT_EQ(projected->c.len(), usize(2));
-    EXPECT_EQ(projected->c[usize {}].arguments[usize {}].as_str(), "-O1"_str);
-    EXPECT_EQ(projected->c[usize(1)].arguments[usize {}].as_str(), "-DNDEBUG"_str);
-    ASSERT_EQ(projected->linker.len(), usize(2));
-    EXPECT_EQ(projected->linker[usize {}].arguments[usize {}].as_str(), "-flto=auto"_str);
-    EXPECT_EQ(projected->linker[usize(1)].arguments[usize {}].as_str(), "-Wl,--strip-debug"_str);
+    auto parsed = lito::cpp::parse_build_arguments(options, *parser);
+    ASSERT_TRUE(parsed.is_ok());
+    auto        host      = lito::cpp::project_host_profile_options(*parsed, options.safety);
+    const auto& projected = host.sources;
+    ASSERT_TRUE(projected.safety.is_some());
+    EXPECT_FALSE(*projected.safety);
+    ASSERT_EQ(projected.cpp.len(), usize(6));
+    EXPECT_EQ(projected.cpp[usize {}].arguments[usize {}].as_str(), "-O2"_str);
+    EXPECT_EQ(projected.cpp[usize(1)].arguments[usize {}].as_str(), "-g"_str);
+    EXPECT_EQ(projected.cpp[usize(2)].arguments[usize {}].as_str(), "-flto=thin"_str);
+    EXPECT_EQ(projected.cpp[usize(3)].arguments[usize {}].as_str(), "-fno-exceptions"_str);
+    EXPECT_EQ(projected.cpp[usize(4)].arguments[usize {}].as_str(), "-fno-rtti"_str);
+    EXPECT_EQ(projected.cpp[usize(5)].arguments[usize {}].as_str(), "-DNDEBUG"_str);
+    ASSERT_EQ(projected.c.len(), usize(2));
+    EXPECT_EQ(projected.c[usize {}].arguments[usize {}].as_str(), "-O1"_str);
+    EXPECT_EQ(projected.c[usize(1)].arguments[usize {}].as_str(), "-DNDEBUG"_str);
+    ASSERT_EQ(projected.linker.len(), usize(2));
+    EXPECT_EQ(projected.linker[usize {}].arguments[usize {}].as_str(), "-flto=auto"_str);
+    EXPECT_EQ(projected.linker[usize(1)].arguments[usize {}].as_str(), "-Wl,--strip-debug"_str);
+    ASSERT_EQ(host.arguments.linker.len(), usize(1));
+    const auto& host_link = host.arguments.linker[usize {}];
+    EXPECT_TRUE(host_link.requirements.runtime_search_paths.is_empty());
+    ASSERT_EQ(host_link.arguments.tokens.len(), usize(2));
+    EXPECT_EQ(host_link.arguments.tokens[usize(1)].as_str(), "-Wl,--strip-debug"_str);
+    const auto& target_link = parsed->linker[usize {}];
+    ASSERT_EQ(target_link.requirements.runtime_search_paths.len(), usize(1));
+    ASSERT_EQ(target_link.arguments.tokens.len(), usize(2));
+    EXPECT_EQ(target_link.arguments.tokens[usize(1)].as_str(), "-Wl,--as-needed,--strip-debug"_str);
+}
+
+TEST_F(BuildProfile, ForwardedNdebugFollowsOrdinaryMacrosAcrossOptionSources) {
+    auto parser = lito::make_clang_cpp_argument_parser();
+    ASSERT_TRUE(parser.is_ok());
+    auto input = configuration();
+    input.global_options.cpp.push(lito::config::BuildOptionInput {
+        .arguments = strings("-Wp,-UNDEBUG"_str),
+        .source    = "config.build.options"_Str,
+    });
+    input.global_options.cpp.push(lito::config::BuildOptionInput {
+        .arguments = strings("-DNDEBUG"_str),
+        .source    = "CXXFLAGS"_Str,
+    });
+    input.global_options.c.push(lito::config::BuildOptionInput {
+        .arguments = strings("-Xpreprocessor"_str, "-DNDEBUG"_str),
+        .source    = "config.build.c.options"_Str,
+    });
+    input.global_options.c.push(lito::config::BuildOptionInput {
+        .arguments = strings("-UNDEBUG"_str),
+        .source    = "CFLAGS"_Str,
+    });
+    auto profile = lito::cpp::make_profile_spec(
+        input, lito::manifest::ProjectProfile {}, build_profile("plain"_str), *parser);
+    ASSERT_TRUE(profile.is_ok());
+    ASSERT_TRUE(profile->cpp_ndebug.is_some());
+    EXPECT_FALSE(*profile->cpp_ndebug);
+    ASSERT_TRUE(profile->c_ndebug.is_some());
+    EXPECT_TRUE(*profile->c_ndebug);
+    EXPECT_EQ(profile->cpp_sources.ndebug->as_str(), "config.build.options"_str);
+    EXPECT_EQ(profile->c_sources.ndebug->as_str(), "config.build.c.options"_str);
+
+    input.global_options.cpp.clear();
+    auto fixed = lito::cpp::make_profile_spec(
+        input, lito::manifest::ProjectProfile {}, build_profile("debug"_str), *parser);
+    ASSERT_TRUE(fixed.is_err());
+    auto error = rstd::move(fixed).unwrap_err();
+    ASSERT_TRUE(error.is_Message());
+    EXPECT_TRUE(error.as_Message().message.as_str().contains("NDEBUG"_str));
+    EXPECT_TRUE(error.as_Message().message.as_str().contains("config.build.c.options"_str));
 }
 
 TEST_F(BuildProfile, ExceptionFlagsRespectLanguageOwnership) {
@@ -1145,6 +1198,159 @@ TEST_F(BuildProfile, PlainProfileOwnsTypedLinkLtoAndStripFacts) {
     EXPECT_TRUE(error.as_Message().message.as_str().contains("LDFLAGS"_str));
 }
 
+TEST_F(BuildProfile, LinkerOperandsRetainTheirOriginalScopeAndOrder) {
+    auto parser = lito::make_clang_cpp_argument_parser();
+    ASSERT_TRUE(parser.is_ok());
+    auto input   = configuration();
+    auto options = strings("-Wl,-O1,--push-state,--as-needed,-z,relro,-z"_str,
+                           "-Xlinker"_str,
+                           "now"_str,
+                           "-Wl,--gc-sections,--build-id=sha1,--wrap,--strip-debug"_str,
+                           "-lrepeat"_str,
+                           "-ldl"_str,
+                           "-lrepeat"_str,
+                           "-Wl,--pop-state"_str,
+                           "-Wl,--start-group"_str,
+                           "-l"_str,
+                           "dl"_str,
+                           "-Wl,--end-group"_str,
+                           "-Xlinker"_str,
+                           "-ldl"_str,
+                           "-Xlinker"_str,
+                           "-rpath-link"_str,
+                           "-Wl,--strip-all"_str,
+                           "-gz=zstd"_str);
+    input.global_options.linker.push(lito::config::BuildOptionInput {
+        .arguments = options.clone(),
+        .source    = "LDFLAGS"_Str,
+    });
+    auto profile = lito::cpp::make_profile_spec(
+        input, lito::manifest::ProjectProfile {}, build_profile("debug"_str), *parser);
+    ASSERT_TRUE(profile.is_ok());
+    EXPECT_TRUE(profile->linker_strip.is_none());
+    EXPECT_TRUE(profile->cpp_link_requirements.runtime_search_paths.is_empty());
+    EXPECT_TRUE(profile->cpp_link_requirements.system_libraries.is_empty());
+    EXPECT_TRUE(profile->linker_options == options);
+
+    auto alias = lito::link::normalize_arguments(lito::link::ArgumentSequence {
+        .tokens = strings("-flto=fat"_str),
+        .source = "LDFLAGS"_Str,
+    });
+    ASSERT_TRUE(alias.is_ok());
+    ASSERT_EQ(alias->arguments.tokens.len(), usize(1));
+    EXPECT_EQ(alias->arguments.tokens[usize {}].as_str(), "-flto=full"_str);
+    auto host = lito::link::project_host_arguments(*alias);
+    EXPECT_TRUE(host.arguments.tokens == alias->arguments.tokens);
+}
+
+TEST_F(BuildProfile, ElfLibraryOrderExtendsAcrossOptionSources) {
+    auto parser = lito::make_clang_cpp_argument_parser();
+    ASSERT_TRUE(parser.is_ok());
+    auto input = configuration();
+    input.global_options.linker.push(lito::config::BuildOptionInput {
+        .arguments = strings("-ldl"_str, "-Wl,--push-state,--as-needed,--push-state,-Bstatic"_str),
+        .source    = "config.build.linker-options"_Str,
+    });
+    input.global_options.linker.push(lito::config::BuildOptionInput {
+        .arguments = strings("-l"_str,
+                             "dl"_str,
+                             "-Xlinker"_str,
+                             "--pop-state"_str,
+                             "-ldl"_str,
+                             "-Wl,--pop-state,--wrap,--as-needed"_str,
+                             "-ldl"_str),
+        .source    = "LDFLAGS"_Str,
+    });
+    auto profile = lito::cpp::make_profile_spec(
+        input, lito::manifest::ProjectProfile {}, build_profile("debug"_str), *parser);
+    ASSERT_TRUE(profile.is_ok());
+    auto expected = strings("-ldl"_str,
+                            "-Wl,--push-state,--as-needed,--push-state,-Bstatic"_str,
+                            "-l"_str,
+                            "dl"_str,
+                            "-Xlinker"_str,
+                            "--pop-state"_str,
+                            "-ldl"_str,
+                            "-Wl,--pop-state,--wrap,--as-needed"_str,
+                            "-ldl"_str);
+    EXPECT_TRUE(profile->linker_options == expected);
+    EXPECT_TRUE(profile->cpp_link_requirements.system_libraries.is_empty());
+
+    for (auto flag : { "-Wl,--as-needed"_str, "-Wl,-Bstatic"_str, "-Wl,-Bdynamic"_str }) {
+        auto options = strings("-ldl"_str, flag, "-Wl,--push-state,--pop-state"_str);
+        auto link    = lito::normalize_clang_link_arguments(lito::link::ArgumentSequence {
+            .tokens = options.clone(),
+            .source = "LDFLAGS"_Str,
+        });
+        ASSERT_TRUE(link.is_ok());
+        EXPECT_TRUE(link->arguments.tokens == options);
+        EXPECT_TRUE(link->requirements.system_libraries.is_empty());
+    }
+}
+
+TEST_F(BuildProfile, RejectsMissingLinkArgumentsAndOwnedOutputsAtTheSource) {
+    auto parser = lito::make_clang_cpp_argument_parser();
+    ASSERT_TRUE(parser.is_ok());
+    auto check = [&](Vec<String> arguments) {
+        auto input = configuration();
+        input.global_options.linker.push(lito::config::BuildOptionInput {
+            .arguments = rstd::move(arguments),
+            .source    = "config.build.linker-options"_Str,
+        });
+        input.global_options.linker.push(lito::config::BuildOptionInput {
+            .arguments = strings("-Wl,now"_str),
+            .source    = "LDFLAGS"_Str,
+        });
+        auto parsed = lito::cpp::parse_build_arguments(input, *parser);
+        ASSERT_TRUE(parsed.is_err());
+        auto error = rstd::move(parsed).unwrap_err();
+        ASSERT_TRUE(error.is_Message());
+        EXPECT_TRUE(
+            error.as_Message().message.as_str().contains("config.build.linker-options"_str));
+    };
+    check(strings("-Xlinker"_str));
+    check(strings("-Wl,--as-needed,-z"_str));
+    check(strings("-Xlinker"_str, "--wrap"_str));
+    check(strings("-Wl,--wrap="_str));
+    check(strings("-Wl,-rpath-link"_str));
+    check(strings("-o"_str, "other"_str));
+    check(strings("-S"_str));
+    check(strings("-xc++"_str));
+    check(strings("-MMD"_str));
+    check(strings("-gsplit-dwarf"_str));
+    check(strings("-Xlinker"_str, "-o"_str));
+    check(strings("-Wl,--gc-sections,--output=other"_str));
+    check(strings("-fuse-ld=bfd"_str));
+    check(strings("--ld-path=/custom"_str));
+}
+
+TEST_F(BuildProfile, LinkerForwardingRespectsTheTargetFormat) {
+    using Format   = lito::artifact::Format;
+    auto normalize = [](Format format, Vec<String> tokens) {
+        return lito::link::normalize_arguments(
+            lito::link::ArgumentSequence {
+                .tokens = rstd::move(tokens),
+                .source = "LDFLAGS"_Str,
+            },
+            format);
+    };
+    auto macho =
+        normalize(Format::MachO, strings("-Wl,-order_file,-S,-rpath,@loader_path/lib:demo,-S"_str));
+    ASSERT_TRUE(macho.is_ok());
+    ASSERT_EQ(macho->requirements.runtime_search_paths.len(), usize(1));
+    EXPECT_EQ(macho->requirements.runtime_search_paths[usize {}].path.as_str(),
+              "@loader_path/lib:demo"_str);
+    ASSERT_EQ(macho->profile_arguments.len(), usize(1));
+    EXPECT_TRUE(macho->profile_arguments[usize {}].argument.is_Strip());
+    EXPECT_TRUE(normalize(Format::PeCoff, strings("-Wl,/OUT:other.exe"_str)).is_err());
+    EXPECT_TRUE(
+        normalize(Format::PeCoff, strings("-Xlinker"_str, "/implib:other.lib"_str)).is_err());
+    auto wasm = normalize(Format::WebAssembly, strings("-Wl,-z,stack-size=4194304"_str));
+    ASSERT_TRUE(wasm.is_ok());
+    EXPECT_TRUE(wasm->requirements.runtime_search_paths.is_empty());
+    EXPECT_EQ(wasm->arguments.tokens[usize {}].as_str(), "-Wl,-z,stack-size=4194304"_str);
+}
+
 TEST_F(BuildProfile, GlobalAndPackageLinkerOptionsPreserveOrderAndDuplicates) {
     auto project = manifest_project("linker-option-order"_str, R"toml([package]
 name = "fixture-linker-option-order"
@@ -1157,6 +1363,13 @@ sources = ["main.cpp"]
 
 [usage]
 linker-options = ["-Wl,--pop-state"]
+
+[[when]]
+condition = "true"
+
+[when.usage]
+options = ["-D", "FIRST", "-D", "SECOND"]
+linker-options = ["-Xlinker", "--push-state", "-lrepeat", "-lrepeat", "-Xlinker", "--pop-state"]
 )toml"_str);
     ASSERT_TRUE(project.is_ok());
     auto graph = lito::package::resolve_package_graph(project->root.as_path());
@@ -1201,11 +1414,21 @@ linker-options = ["-Wl,--pop-state"]
     auto planned = lito::cpp::resolve_native_targets(*metadata, "debug"_str, Vec<String>::make());
     ASSERT_TRUE(planned.is_ok());
     ASSERT_EQ(planned->linker_options.len(), usize(1));
-    ASSERT_EQ(planned->linker_options[usize {}].len(), usize(4));
-    EXPECT_EQ(planned->linker_options[usize {}][usize {}].as_str(), "-Wl,--push-state"_str);
-    EXPECT_EQ(planned->linker_options[usize {}][usize(1)].as_str(), "-Wl,--as-needed"_str);
-    EXPECT_EQ(planned->linker_options[usize {}][usize(2)].as_str(), "-Wl,--as-needed"_str);
-    EXPECT_EQ(planned->linker_options[usize {}][usize(3)].as_str(), "-Wl,--pop-state"_str);
+    auto expected = strings("-Wl,--push-state"_str,
+                            "-Wl,--as-needed"_str,
+                            "-Wl,--as-needed"_str,
+                            "-Wl,--pop-state"_str,
+                            "-Xlinker"_str,
+                            "--push-state"_str,
+                            "-lrepeat"_str,
+                            "-lrepeat"_str,
+                            "-Xlinker"_str,
+                            "--pop-state"_str);
+    EXPECT_TRUE(planned->linker_options[usize {}] == expected);
+    const auto& macros = planned->contexts[usize {}].language.as_Cpp().options.preprocessor.macros;
+    EXPECT_TRUE(macros.iter().any([](auto macro) {
+        return macro->value == "SECOND"_str;
+    }));
 }
 
 TEST_F(BuildProfile, HostOnlyToolDependenciesStayOutsideTargetMetadata) {
@@ -1406,7 +1629,7 @@ name = "profile-linker-owned"
 sources = ["main.cpp"]
 
 [usage]
-linker-options = ["-Wl,--strip-all"]
+linker-options = ["-Wl,--as-needed,--strip-all"]
 )toml"_str,
             "fixture-profile-linker-owned"_str,
             "profile-linker-owned"_str,
@@ -1426,6 +1649,22 @@ private-definitions = ["NDEBUG"]
 )toml"_str,
             "fixture-profile-owned_definition"_str,
             "profile-owned-definition"_str,
+        },
+        {
+            R"toml([package]
+name = "fixture-forwarded-owned"
+version = "0.1.0"
+
+[[bin]]
+link-stdlib = false
+name = "forwarded-owned"
+sources = ["main.cpp"]
+
+[usage]
+options = ["-Wp,-DOTHER,-DNDEBUG"]
+)toml"_str,
+            "fixture-forwarded-owned"_str,
+            "forwarded-owned"_str,
         },
         {
             R"toml([package]
@@ -1463,7 +1702,7 @@ options = ["-ULITO_FEAT_API"]
 
     auto parser = lito::make_clang_cpp_argument_parser();
     ASSERT_TRUE(parser.is_ok());
-    for (auto index = usize {}; index < usize(4); ++index) {
+    for (auto index = usize {}; index < usize(5); ++index) {
         const auto& item = cases[index.to_primitive()];
         auto project = manifest_project(rstd::format("usage-{}", index).as_str(), item.manifest);
         ASSERT_TRUE(project.is_ok());

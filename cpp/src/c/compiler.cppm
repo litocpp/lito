@@ -22,27 +22,16 @@ enum class CMacroAction
     Undefine,
 };
 
-enum class CIncludeDirectoryKind
-{
-    User,
-    System,
-};
+using CIncludeDirectoryKind = lito::compiler::IncludeDirectoryKind;
+using CIncludeDirectory     = lito::compiler::IncludeDirectory;
 
 struct CMacroDirective {
     CMacroAction action { CMacroAction::Define };
     String       value;
+    bool         forwarded { false };
 
     auto clone() const -> CMacroDirective {
-        return CMacroDirective { .action = action, .value = value.clone() };
-    }
-};
-
-struct CIncludeDirectory {
-    PathBuf               path;
-    CIncludeDirectoryKind kind { CIncludeDirectoryKind::User };
-
-    auto clone() const -> CIncludeDirectory {
-        return CIncludeDirectory { .path = path.clone(), .kind = kind };
+        return CMacroDirective { .action = action, .value = value.clone(), .forwarded = forwarded };
     }
 };
 
@@ -55,6 +44,7 @@ enum class CVendorOptionEffect
     Codegen,
     Diagnostic,
     Unknown,
+    Instrumentation,
 };
 
 struct CVendorOption {
@@ -249,23 +239,15 @@ auto apply_c_option_layer(CCompileOptions options, CArgumentLayer layer)
         }
     }
     for (auto& definition : layer.definitions) {
-        auto repeated = false;
-        for (const auto& existing : options.macros) {
-            if (existing.action == CMacroAction::Define && existing.value == definition.as_str()) {
-                repeated = true;
-                break;
-            }
-        }
-        if (! repeated) {
-            options.macros.push(CMacroDirective {
-                .value = rstd::move(definition),
-            });
-        }
+        lito::compiler::append_macro(options.macros,
+                                     CMacroDirective {
+                                         .value = rstd::move(definition),
+                                     });
     }
     for (auto& occurrence : layer.occurrences) {
         RSTD_MATCH(rstd::move(occurrence.argument)) {
             RSTD_CASE(Macro, directive) {
-                options.macros.push(rstd::move(directive));
+                lito::compiler::append_macro(options.macros, rstd::move(directive));
             }
             RSTD_CASE(IncludeDirectory, directory) {
                 auto repeated = false;
@@ -288,11 +270,7 @@ auto apply_c_option_layer(CCompileOptions options, CArgumentLayer layer)
                     "compiler option overrides a Lito-owned codegen setting"_Str));
             }
             RSTD_CASE(Diagnostic, value) {
-                auto repeated = false;
-                for (const auto& existing : options.diagnostics.options) {
-                    if (existing == value.as_str()) repeated = true;
-                }
-                if (! repeated) options.diagnostics.options.push(rstd::move(value));
+                options.diagnostics.options.push(rstd::move(value));
             }
             RSTD_CASE(Vendor, option) {
                 options.vendor.push(rstd::move(option));
@@ -327,7 +305,7 @@ auto append_c_vendor_identity(String& result, const CVendorOption& option) -> vo
 }
 
 auto c_compile_identity(const CCompileOptions& options) -> String {
-    auto result = "lito-c-compile-options-v5\n"_Str;
+    auto result = "lito-c-compile-options-v6\n"_Str;
     result.push_str(lito::manifest::c_standard_name(options.standard));
     result.push_ascii('\n');
     if (options.common.target.target.is_some()) {
@@ -338,7 +316,7 @@ auto c_compile_identity(const CCompileOptions& options) -> String {
         result.push_str(
             rstd::format("sysroot:{}\n", options.common.target.sysroot->as_str()).as_str());
     }
-    result.push_str(rstd::format("optimization:{}\ndebug:{}\nlto:{}\npic:{}\n",
+    result.push_str(rstd::format("optimization:{}\ndebug:{}\nlto:{}\n",
                                  options.common.codegen.optimization.is_some()
                                      ? static_cast<int>(*options.common.codegen.optimization)
                                      : -1,
@@ -347,15 +325,12 @@ auto c_compile_identity(const CCompileOptions& options) -> String {
                                      : -1,
                                  options.common.codegen.lto.is_some()
                                      ? static_cast<int>(*options.common.codegen.lto)
-                                     : -1,
-                                 options.common.codegen.position_independent_code)
+                                     : -1)
                         .as_str());
+    lito::compiler::append_driver_identity(result, options.common, options.diagnostics, false);
     for (const auto& include : options.include_directories) {
         result.push_str(
-            rstd::format("include:{}:{}\n",
-                         include.kind == CIncludeDirectoryKind::System ? "system"_str : "user"_str,
-                         include.path.as_path())
-                .as_str());
+            rstd::format("include:{}:{}\n", include.kind_name(), include.path.as_path()).as_str());
     }
     for (const auto& macro : options.macros) {
         result.push_str(
@@ -372,14 +347,6 @@ auto c_compile_identity(const CCompileOptions& options) -> String {
                                            *options.common.microsoft_runtime_library)
                                      : "<default>"_str)
                         .as_str());
-    for (const auto& warning : options.diagnostics.warnings) {
-        result.push_str(
-            rstd::format("warning:{}:{}\n", static_cast<int>(warning.warning), warning.enabled)
-                .as_str());
-    }
-    for (const auto& option : options.diagnostics.options) {
-        result.push_str(rstd::format("diagnostic:{}\n", option.as_str()).as_str());
-    }
     for (const auto& option : options.vendor) {
         append_c_vendor_identity(result, option);
     }
@@ -387,9 +354,15 @@ auto c_compile_identity(const CCompileOptions& options) -> String {
 }
 
 auto c_scan_identity(const CCompileOptions& options) -> String {
-    auto result = "lito-c-scan-options-v5\n"_Str;
+    auto result = "lito-c-scan-options-v6\n"_Str;
     result.push_str(lito::manifest::c_standard_name(options.standard));
     result.push_ascii('\n');
+    result.push_str(rstd::format("optimization:{}\n",
+                                 options.common.codegen.optimization.is_some()
+                                     ? static_cast<int>(*options.common.codegen.optimization)
+                                     : -1)
+                        .as_str());
+    lito::compiler::append_driver_identity(result, options.common, options.diagnostics, true);
     if (options.common.target.target.is_some()) {
         result.push_str(
             rstd::format("target:{}\n", options.common.target.target->as_str()).as_str());
@@ -400,10 +373,7 @@ auto c_scan_identity(const CCompileOptions& options) -> String {
     }
     for (const auto& include : options.include_directories) {
         result.push_str(
-            rstd::format("include:{}:{}\n",
-                         include.kind == CIncludeDirectoryKind::System ? "system"_str : "user"_str,
-                         include.path.as_path())
-                .as_str());
+            rstd::format("include:{}:{}\n", include.kind_name(), include.path.as_path()).as_str());
     }
     for (const auto& macro : options.macros) {
         result.push_str(

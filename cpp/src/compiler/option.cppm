@@ -70,11 +70,8 @@ enum class CppMacroAction
     Undefine,
 };
 
-enum class CppIncludeDirectoryKind
-{
-    User,
-    System,
-};
+using CppIncludeDirectoryKind = lito::compiler::IncludeDirectoryKind;
+using CppIncludeDirectory     = lito::compiler::IncludeDirectory;
 
 enum class CppVendorOptionEffect
 {
@@ -109,6 +106,8 @@ enum class CppCompilerArgumentKind
     MacroUndefine,
     IncludeDirectory,
     SystemIncludeDirectory,
+    QuoteIncludeDirectory,
+    AfterIncludeDirectory,
     Target,
     Sysroot,
     OwnedLanguageStandard,
@@ -123,6 +122,10 @@ enum class CppCompilerArgumentKind
     AbiMode,
     TargetMode,
     CodegenMode,
+    DriverDebugFormat,
+    DriverCodegen,
+    DriverPreprocessor,
+    DriverLanguage,
     Threading,
     MicrosoftRuntime,
     Instrumentation,
@@ -137,15 +140,9 @@ enum class CppCompilerArgumentKind
 struct CppMacroDirective : DefaultInClass<CppMacroDirective, Clone> {
     CppMacroAction action { CppMacroAction::Define };
     String         value;
+    bool           forwarded { false };
 
     auto clone() const -> CppMacroDirective;
-};
-
-struct CppIncludeDirectory : DefaultInClass<CppIncludeDirectory, Clone> {
-    PathBuf                 path;
-    CppIncludeDirectoryKind kind { CppIncludeDirectoryKind::User };
-
-    auto clone() const -> CppIncludeDirectory;
 };
 
 struct CppFamilyOption : DefaultInClass<CppFamilyOption, Clone> {
@@ -301,15 +298,9 @@ struct CppOptionLayer {
 
 inline auto CppMacroDirective::clone() const -> CppMacroDirective {
     return CppMacroDirective {
-        .action = action,
-        .value  = value.clone(),
-    };
-}
-
-inline auto CppIncludeDirectory::clone() const -> CppIncludeDirectory {
-    return CppIncludeDirectory {
-        .path = path.clone(),
-        .kind = kind,
+        .action    = action,
+        .value     = value.clone(),
+        .forwarded = forwarded,
     };
 }
 
@@ -333,10 +324,7 @@ inline auto CppVendorOption::clone() const -> CppVendorOption {
 inline auto CppCompilerArgument::clone() const -> CppCompilerArgument {
     RSTD_MATCH(*this) {
         RSTD_CASE(Macro, directive) {
-            return CppCompilerArgument::Macro(CppMacroDirective {
-                .action = directive.action,
-                .value  = directive.value.clone(),
-            });
+            return CppCompilerArgument::Macro(directive.clone());
         }
         RSTD_CASE(IncludeDirectory, directory) {
             return CppCompilerArgument::IncludeDirectory(as<Clone>(directory).clone());
@@ -529,6 +517,7 @@ auto parse_cpp_symbol_visibility(ref<str> value) noexcept -> Option<CppSymbolVis
 auto cpp_warning_name(lito::compiler::CompilerWarning value) noexcept -> ref<str> {
     switch (value) {
     case lito::compiler::CompilerWarning::All: return "all"_str;
+    case lito::compiler::CompilerWarning::Deprecated: return "deprecated"_str;
     case lito::compiler::CompilerWarning::Pedantic: return "pedantic"_str;
     case lito::compiler::CompilerWarning::GnuStatementExpression:
         return "gnu-statement-expression"_str;

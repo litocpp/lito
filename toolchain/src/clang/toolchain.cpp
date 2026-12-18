@@ -31,6 +31,24 @@ namespace lito
 namespace
 {
 
+auto append_include_directories(Vec<String>&                           command,
+                                const Vec<compiler::IncludeDirectory>& directories)
+    -> ToolchainResult<empty> {
+    for (const auto& include : directories) {
+        toolchain::command::push_option(command,
+                                        toolchain::clang_options::include_directory(include.kind));
+        rstd_try(toolchain::command::push_path(command, include.path.as_path()));
+    }
+    return Ok(empty {});
+}
+
+auto uses_default_cpp_includes(const cpp::CppCompileOptions& options) -> bool {
+    for (const auto& mode : options.language.modes) {
+        if (mode.family.as_str() == toolchain::clang_options::STANDARD_CPP_INCLUDES) return false;
+    }
+    return true;
+}
+
 auto has_native_executable_header(ref<rstd::path::Path> path) -> bool {
     auto opened = rstd::fs::File::open(path);
     if (opened.is_err()) return false;
@@ -740,20 +758,19 @@ auto ClangToolchain::resolve_standard_library(const cpp::CppCompileOptions& opti
                                   macro.action == cpp::CppMacroAction::Define ? "-D"_str : "-U"_str,
                                   macro.value.as_str()));
     }
-    for (const auto& include : options.preprocessor.include_directories) {
-        toolchain::command::push_option(command,
-                                        include.kind == cpp::CppIncludeDirectoryKind::System
-                                            ? "-isystem"_str
-                                            : toolchain::clang_options::INCLUDE);
-        pushed = toolchain::command::push_path(command, include.path.as_path());
-        if (pushed.is_err()) return Err(rstd::move(pushed).unwrap_err());
-    }
+    rstd_try(append_include_directories(command, options.preprocessor.include_directories));
     toolchain::command::push_option(command, "-dM"_str);
     toolchain::command::push_option(command, "-E"_str);
     toolchain::command::push_option(command, "-x"_str);
     toolchain::command::push_option(command, "c++"_str);
     toolchain::command::push_option(command, "-"_str);
-    auto queried = run_command_with_input(command, "#include <version>\n"_str, environment_);
+    const auto default_headers = uses_default_cpp_includes(options);
+    const auto header_probe    = default_headers
+                                     ? "#include <version>\n"_str
+                                     : "#undef __LITO_NO_VERSION_HEADER\n#if "
+                                       "__has_include(<version>)\n#include <version>\n#else\n"
+                                       "#define __LITO_NO_VERSION_HEADER 1\n#endif\n"_str;
+    auto       queried         = run_command_with_input(command, header_probe, environment_);
     if (queried.is_err()) {
         return Err(rstd::into<ToolchainError>(rstd::move(queried).unwrap_err()));
     }
@@ -764,8 +781,12 @@ auto ClangToolchain::resolve_standard_library(const cpp::CppCompileOptions& opti
                          queried->standard_error.as_str())));
     }
 
-    auto detected_family = Option<lito::config::StandardLibrary> {};
-    if (queried->standard_output.as_str().contains("_LIBCPP_VERSION"_str)) {
+    const auto headerless      = ! default_headers && queried->standard_output.as_str().contains(
+                                                          "#define __LITO_NO_VERSION_HEADER 1"_str);
+    auto       detected_family = Option<lito::config::StandardLibrary> {};
+    if (headerless) {
+        detected_family = Some<lito::config::StandardLibrary>(options.abi.standard_library);
+    } else if (queried->standard_output.as_str().contains("_LIBCPP_VERSION"_str)) {
         detected_family = Some(lito::config::StandardLibrary::Libcxx);
     } else if (queried->standard_output.as_str().contains("__GLIBCXX__"_str)) {
         detected_family = Some(lito::config::StandardLibrary::Libstdcxx);
@@ -826,21 +847,24 @@ auto ClangToolchain::resolve_standard_library(const cpp::CppCompileOptions& opti
         if (! library_stdlib_option.is_empty()) {
             toolchain::command::push_option(probe_command, library_stdlib_option);
         }
-        append_typed_options(probe_command, options, target, true);
+        if (headerless) {
+            // The runtime probe uses std::string even for a project without C++ headers.
+            auto runtime_options = options.clone();
+            runtime_options.language.modes.retain([](const auto& mode) {
+                return mode.family.as_str() != toolchain::clang_options::STANDARD_CPP_INCLUDES;
+            });
+            append_typed_options(probe_command, runtime_options, target, true);
+        } else {
+            append_typed_options(probe_command, options, target, true);
+        }
         for (const auto& macro : options.preprocessor.macros) {
             probe_command.push(
                 rstd::format("{}{}",
                              macro.action == cpp::CppMacroAction::Define ? "-D"_str : "-U"_str,
                              macro.value.as_str()));
         }
-        for (const auto& include : options.preprocessor.include_directories) {
-            toolchain::command::push_option(probe_command,
-                                            include.kind == cpp::CppIncludeDirectoryKind::System
-                                                ? "-isystem"_str
-                                                : toolchain::clang_options::INCLUDE);
-            pushed = toolchain::command::push_path(probe_command, include.path.as_path());
-            if (pushed.is_err()) return Err(rstd::move(pushed).unwrap_err());
-        }
+        rstd_try(
+            append_include_directories(probe_command, options.preprocessor.include_directories));
         pushed = push_clang_lld_selection(probe_command, linker_identity_.executable.as_path());
         if (pushed.is_err()) return Err(rstd::move(pushed).unwrap_err());
         toolchain::command::push_option(probe_command, toolchain::clang_options::LINKER_ARGUMENT);
@@ -1098,20 +1122,14 @@ auto ClangToolchain::build_tool_preprocessor_projection(
                         compile_context.language.is_C() ? toolchain::PreprocessorLanguage::C
                                                         : toolchain::PreprocessorLanguage::Cpp);
     if (environment.is_err()) return Err(rstd::move(environment).unwrap_err());
-    auto       projection = rstd_try(cpp::preprocessor_projection(compile_context));
-    const auto contains   = [&](ref<str> value) {
-        return projection.user_include_directories.iter()
-            .chain(projection.system_include_directories.iter())
-            .chain(projection.framework_include_directories.iter())
-            .any([&](auto directory) {
-                return directory->as_str() == value;
-            });
-    };
+    auto projection = rstd_try(cpp::preprocessor_projection(compile_context));
     for (const auto& entry : (*environment)->include_search) {
+        if (entry.configured) continue;
         auto directory = entry.directory.as_path().to_string_lossy();
-        if (contains(directory.as_str())) continue;
         if (entry.framework)
             projection.framework_include_directories.push(rstd::move(directory));
+        else if (entry.quote_only)
+            projection.quote_include_directories.push(rstd::move(directory));
         else if (entry.system)
             projection.system_include_directories.push(rstd::move(directory));
         else
@@ -1142,26 +1160,9 @@ auto ClangToolchain::header_roots(const cpp::CompileContext& compile_context,
                         compile_context.language.is_C() ? toolchain::PreprocessorLanguage::C
                                                         : toolchain::PreprocessorLanguage::Cpp);
     if (environment.is_err()) return Err(rstd::move(environment).unwrap_err());
-    auto       projection    = rstd_try(cpp::preprocessor_projection(compile_context));
-    const auto is_configured = [&](ref<rstd::path::Path> directory) {
-        const auto contains = [&](const Vec<String>& values) {
-            for (const auto& value : values) {
-                auto path = PathBuf::from(value.as_str());
-                if (! path.as_path().is_absolute()) {
-                    path = PathBuf::from(working_directory).join(path.as_path());
-                }
-                auto canonical = rstd::fs::canonicalize(path.as_path());
-                if (canonical.is_ok() && canonical->as_path() == directory) return true;
-            }
-            return false;
-        };
-        return contains(projection.user_include_directories) ||
-               contains(projection.system_include_directories) ||
-               contains(projection.framework_include_directories);
-    };
     auto roots = Vec<cpp::ResolvedHeaderRoot>::make();
     for (const auto& entry : (*environment)->include_search) {
-        if (is_configured(entry.directory.as_path())) continue;
+        if (entry.configured) continue;
         roots.push(cpp::ResolvedHeaderRoot {
             .root   = entry.directory.clone(),
             .owner  = cpp::HeaderOwner::Toolchain(compiler_identity_.build_identity.clone()),
@@ -2230,7 +2231,10 @@ auto ClangToolchain::environment_for(const cpp::CompileContext&      compile_con
         rstd::move(builtin_values.semantic),
         builtin_values.language,
         macros,
-        environment_);
+        environment_,
+        compile_context.language.is_C()
+            ? compile_context.language.as_C().options.include_directories
+            : compile_context.language.as_Cpp().options.preprocessor.include_directories);
     if (queried.is_err()) return Err(rstd::move(queried).unwrap_err());
     auto environment =
         rstd::sync::Arc<toolchain::PreprocessorEnvironment>::make(rstd::move(queried).unwrap());
@@ -2241,6 +2245,16 @@ auto ClangToolchain::environment_for(const cpp::CompileContext&      compile_con
 auto ClangToolchain::make_builtin_context(const cpp::CompileContext&      context,
                                           toolchain::PreprocessorLanguage language) const
     -> ToolchainResult<ClangBuiltinContext> {
+    const auto ignored_options = [](const auto& options, usize macro_count) {
+        auto count = macro_count + options.diagnostics.options.len();
+        for (const auto& warning : options.diagnostics.warnings) {
+            if (! warning.affects_scan()) ++count;
+        }
+        for (const auto& option : options.common.driver_options) {
+            if (! option.affects_scan()) ++count;
+        }
+        return count;
+    };
     if (context.language.is_C()) {
         if (language != toolchain::PreprocessorLanguage::C) {
             return Err(
@@ -2274,7 +2288,7 @@ auto ClangToolchain::make_builtin_context(const cpp::CompileContext&      contex
                 },
             .key             = rstd::move(key),
             .language        = toolchain::PreprocessorLanguage::C,
-            .ignored_options = usize(3),
+            .ignored_options = ignored_options(c, c.macros.len()),
         });
     }
     const auto& cpp_options = context.language.as_Cpp().options;
@@ -2333,9 +2347,7 @@ auto ClangToolchain::make_builtin_context(const cpp::CompileContext&      contex
             },
         .key             = rstd::move(key),
         .language        = language,
-        .ignored_options = cpp_options.diagnostics.warnings.len() +
-                           cpp_options.diagnostics.options.len() +
-                           cpp_options.preprocessor.macros.len(),
+        .ignored_options = ignored_options(cpp_options, cpp_options.preprocessor.macros.len()),
     });
 }
 
@@ -2359,15 +2371,7 @@ auto ClangToolchain::append_compile_context(Vec<String>&               command,
                              macro.action == lito::c::CMacroAction::Define ? "-D"_str : "-U"_str,
                              macro.value.as_str()));
         }
-        for (const auto& include : c.include_directories) {
-            toolchain::command::push_option(command,
-                                            include.kind == lito::c::CIncludeDirectoryKind::System
-                                                ? "-isystem"_str
-                                                : toolchain::clang_options::INCLUDE);
-            pushed = toolchain::command::push_path(command, include.path.as_path());
-            if (pushed.is_err()) return pushed;
-        }
-        return Ok(empty {});
+        return append_include_directories(command, c.include_directories);
     }
     const auto& cpp_context = context.language.as_Cpp();
     const auto& cpp_options = cpp_context.options;
@@ -2389,15 +2393,7 @@ auto ClangToolchain::append_compile_context(Vec<String>&               command,
                                   macro.action == cpp::CppMacroAction::Define ? "-D"_str : "-U"_str,
                                   macro.value.as_str()));
     }
-    for (const auto& include : cpp_options.preprocessor.include_directories) {
-        toolchain::command::push_option(command,
-                                        include.kind == cpp::CppIncludeDirectoryKind::System
-                                            ? "-isystem"_str
-                                            : toolchain::clang_options::INCLUDE);
-        pushed = toolchain::command::push_path(command, include.path.as_path());
-        if (pushed.is_err()) return pushed;
-    }
-    return Ok(empty {});
+    return append_include_directories(command, cpp_options.preprocessor.include_directories);
 }
 
 } // namespace lito

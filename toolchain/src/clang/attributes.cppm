@@ -850,10 +850,7 @@ auto clang_attribute_warnings(slice<frontend::AttributeUse>            attribute
                               slice<cpp::CompilerPluginDependencySpec> plugins = {})
     -> Vec<String> {
     auto warnings = Vec<String>::make();
-    for (const auto& warning : diagnostics.warnings) {
-        if (warning.warning == compiler::CompilerWarning::UnknownAttributes && ! warning.enabled)
-            return warnings;
-    }
+    if (! diagnostics.enabled(compiler::CompilerWarning::UnknownAttributes)) return warnings;
     for (const auto& attribute : attributes) {
         if (attribute.scope == "safety"_str) continue;
         if (attribute.scope.is_empty() &&

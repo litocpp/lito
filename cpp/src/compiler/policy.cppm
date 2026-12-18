@@ -19,13 +19,6 @@ namespace lito::cpp
 template<typename Key, typename Value>
 using PolicyMap = rstd::collections::BTreeMap<Key, Value>;
 
-auto append_unique(Vec<String>& output, String value) -> void {
-    for (const auto& existing : output) {
-        if (existing.as_str() == value.as_str()) return;
-    }
-    output.push(rstd::move(value));
-}
-
 auto append_unique(Vec<CppIncludeDirectory>& output, CppIncludeDirectory value) -> void {
     for (const auto& existing : output) {
         if (existing.path.as_path() == value.path.as_path() && existing.kind == value.kind) return;
@@ -93,10 +86,7 @@ auto merge_cpp_public_requirements(CppPublicRequirements input, const CppPublicR
         append_unique(input.include_directories, include.clone());
     }
     for (const auto& macro : extra.macros) {
-        input.macros.push(CppMacroDirective {
-            .action = macro.action,
-            .value  = macro.value.clone(),
-        });
+        lito::compiler::append_macro(input.macros, macro.clone());
     }
     return input;
 }
@@ -163,26 +153,22 @@ auto apply_cpp_option_layer(CppCompileOptions input, CppOptionLayer layer)
                       });
     }
     for (auto& definition : layer.definitions) {
-        input.preprocessor.macros.push(CppMacroDirective {
-            .action = CppMacroAction::Define,
-            .value  = rstd::move(definition),
-        });
+        lito::compiler::append_macro(input.preprocessor.macros,
+                                     CppMacroDirective {
+                                         .action = CppMacroAction::Define,
+                                         .value  = rstd::move(definition),
+                                     });
     }
 
-    auto language_modes  = family_map(input.language.modes);
-    auto abi_modes       = family_map(input.abi.modes);
-    auto target_modes    = family_map(input.target.features);
-    auto codegen_modes   = family_map(input.codegen.modes);
-    auto instrumentation = PolicyMap<String, empty>::make();
-    for (const auto& value : input.codegen.instrumentation) {
-        instrumentation.insert(value.clone(), empty {});
-    }
+    auto language_modes = family_map(input.language.modes);
+    auto abi_modes      = family_map(input.abi.modes);
+    auto codegen_modes  = family_map(input.codegen.modes);
 
     for (auto& occurrence : layer.arguments.occurrences) {
         auto delta = rstd_try(rstd::try_from<CppOptionDelta>(rstd::move(occurrence)));
         RSTD_MATCH(rstd::move(delta.argument)) {
             RSTD_CASE(Macro, directive) {
-                input.preprocessor.macros.push(rstd::move(directive));
+                lito::compiler::append_macro(input.preprocessor.macros, rstd::move(directive));
             }
             RSTD_CASE(IncludeDirectory, directory) {
                 append_unique(input.preprocessor.include_directories, rstd::move(directory));
@@ -203,17 +189,27 @@ auto apply_cpp_option_layer(CppCompileOptions input, CppOptionLayer layer)
                     CppOptionError::Message("invalid prevalidated Lito-owned compiler option"_Str));
             }
             RSTD_CASE(Family, domain, family, value) {
-                auto* modes = rstd::addressof(language_modes);
                 switch (domain) {
-                case CppOptionFamilyDomain::Language: break;
-                case CppOptionFamilyDomain::Abi: modes = rstd::addressof(abi_modes); break;
-                case CppOptionFamilyDomain::Target: modes = rstd::addressof(target_modes); break;
-                case CppOptionFamilyDomain::Codegen: modes = rstd::addressof(codegen_modes); break;
+                case CppOptionFamilyDomain::Language:
+                    language_modes.insert(rstd::move(family), rstd::move(value));
+                    break;
+                case CppOptionFamilyDomain::Abi:
+                    abi_modes.insert(rstd::move(family), rstd::move(value));
+                    break;
+                case CppOptionFamilyDomain::Target:
+                    // Target features can enable or disable other features.
+                    input.target.features.push(CppFamilyOption {
+                        .family = rstd::move(family),
+                        .value  = rstd::move(value),
+                    });
+                    break;
+                case CppOptionFamilyDomain::Codegen:
+                    codegen_modes.insert(rstd::move(family), rstd::move(value));
+                    break;
                 }
-                modes->insert(rstd::move(family), rstd::move(value));
             }
             RSTD_CASE(Instrumentation, value) {
-                instrumentation.insert(rstd::move(value), empty {});
+                input.codegen.instrumentation.push(rstd::move(value));
             }
             RSTD_CASE(SymbolVisibility, value) {
                 input.codegen.visibility.symbols = value;
@@ -228,7 +224,7 @@ auto apply_cpp_option_layer(CppCompileOptions input, CppOptionLayer layer)
                 input.language.sized_deallocation = value;
             }
             RSTD_CASE(Diagnostic, value) {
-                append_unique(input.diagnostics.options, rstd::move(value));
+                input.diagnostics.options.push(rstd::move(value));
             }
             RSTD_CASE(Vendor, option) {
                 input.vendor.push(rstd::move(option));
@@ -236,14 +232,9 @@ auto apply_cpp_option_layer(CppCompileOptions input, CppOptionLayer layer)
         }
     }
 
-    input.language.modes  = family_values(rstd::move(language_modes));
-    input.abi.modes       = family_values(rstd::move(abi_modes));
-    input.target.features = family_values(rstd::move(target_modes));
-    input.codegen.modes   = family_values(rstd::move(codegen_modes));
-    input.codegen.instrumentation.clear();
-    for (auto entry : rstd::move(instrumentation).into_iter()) {
-        input.codegen.instrumentation.push(rstd::move(entry.template get<0>()));
-    }
+    input.language.modes = family_values(rstd::move(language_modes));
+    input.abi.modes      = family_values(rstd::move(abi_modes));
+    input.codegen.modes  = family_values(rstd::move(codegen_modes));
     return Ok(rstd::move(input));
 }
 
@@ -264,16 +255,9 @@ auto merge_cpp_options(CppCompileOptions input, const CppCompileOptions& extra)
         });
     }
     for (const auto& macro : extra.preprocessor.macros) {
-        if (macro.action == CppMacroAction::Define) {
-            layer.definitions.push(macro.value.clone());
-        } else {
-            layer.arguments.occurrences.push(CppCompilerArgumentOccurrence {
-                .argument = CppCompilerArgument::Macro(CppMacroDirective {
-                    .action = CppMacroAction::Undefine,
-                    .value  = macro.value.clone(),
-                }),
-            });
-        }
+        layer.arguments.occurrences.push(CppCompilerArgumentOccurrence {
+            .argument = CppCompilerArgument::Macro(macro.clone()),
+        });
     }
     for (const auto& value : extra.language.modes) {
         layer.arguments.occurrences.push(CppCompilerArgumentOccurrence {
@@ -294,10 +278,11 @@ auto merge_cpp_options(CppCompileOptions input, const CppCompileOptions& extra)
                     lito::compiler::ThreadingModel::Posix)),
         });
     }
-    for (const auto& value : extra.target.features) {
+    for (const auto& value : extra.common.driver_options) {
+        if (value.effect == lito::compiler::CompilerDriverOptionEffect::Language) continue;
         layer.arguments.occurrences.push(CppCompilerArgumentOccurrence {
-            .argument = CppCompilerArgument::Family(
-                CppOptionFamilyDomain::Target, value.family.clone(), value.value.clone()),
+            .argument = CppCompilerArgument::Common(
+                lito::compiler::CommonCompilerArgument::DriverOption(value.clone())),
         });
     }
     for (const auto& value : extra.codegen.modes) {
@@ -306,10 +291,12 @@ auto merge_cpp_options(CppCompileOptions input, const CppCompileOptions& extra)
                 CppOptionFamilyDomain::Codegen, value.family.clone(), value.value.clone()),
         });
     }
-    for (const auto& value : extra.codegen.instrumentation) {
-        layer.arguments.occurrences.push(CppCompilerArgumentOccurrence {
-            .argument = CppCompilerArgument::Instrumentation(value.clone()),
-        });
+    if (input.codegen.instrumentation != extra.codegen.instrumentation) {
+        for (const auto& value : extra.codegen.instrumentation) {
+            layer.arguments.occurrences.push(CppCompilerArgumentOccurrence {
+                .argument = CppCompilerArgument::Instrumentation(value.clone()),
+            });
+        }
     }
     layer.arguments.occurrences.push(CppCompilerArgumentOccurrence {
         .argument = CppCompilerArgument::Common(
@@ -331,17 +318,13 @@ auto merge_cpp_options(CppCompileOptions input, const CppCompileOptions& extra)
         .argument =
             CppCompilerArgument::InlineVisibilityHidden(extra.codegen.visibility.inlines_hidden),
     });
-    for (const auto& value : extra.diagnostics.warnings) {
-        layer.arguments.occurrences.push(CppCompilerArgumentOccurrence {
-            .argument =
-                CppCompilerArgument::Common(lito::compiler::CommonCompilerArgument::Warning(value)),
+    extra.diagnostics.visit(
+        [&](lito::compiler::CompilerWarningOption value) {
+            lito::compiler::set_warning(input.diagnostics, value);
+        },
+        [&](const String& value) {
+            input.diagnostics.options.push(value.clone());
         });
-    }
-    for (const auto& value : extra.diagnostics.options) {
-        layer.arguments.occurrences.push(CppCompilerArgumentOccurrence {
-            .argument = CppCompilerArgument::Diagnostic(value.clone()),
-        });
-    }
     for (const auto& value : extra.vendor) {
         layer.arguments.occurrences.push(CppCompilerArgumentOccurrence {
             .argument = CppCompilerArgument::Vendor(as<Clone>(value).clone()),

@@ -29,6 +29,8 @@ struct IncludeSearchEntry {
     PathBuf directory;
     bool    system { true };
     bool    framework { false };
+    bool    quote_only { false };
+    bool    configured { false };
 };
 
 struct BuiltinSemanticContext {
@@ -59,7 +61,7 @@ struct PreprocessorMacroDirective {
 };
 
 inline constexpr auto CLANG_STANDARD_LIBRARY_CAPABILITY_ID =
-    "lito-clang-standard-library-capabilities-v2"_str;
+    "lito-clang-standard-library-capabilities-v3"_str;
 
 struct ClangBuiltinEnvironmentSnapshot {
     String                                   key;

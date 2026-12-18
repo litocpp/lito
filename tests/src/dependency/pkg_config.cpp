@@ -80,7 +80,7 @@ case "$query" in
     printf '%s\n' '-DLITO_COUNTING_PROVIDER=1'
     ;;
   libs)
-    printf '%s\n' '-llito_counting_provider'
+    printf '%s\n' '-Wl,--push-state,--as-needed,-rpath,/opt/provider/lib -llito_counting_provider -Wl,--pop-state'
     ;;
   *)
     printf '%s\n' 'unsupported query' >&2
@@ -604,6 +604,14 @@ TEST_F(PkgConfig, PkgConfigProviderCachesEquivalentQueriesWithinResolution) {
                                                         native_platform());
     ASSERT_TRUE(resolved.is_ok());
     ASSERT_EQ(resolved->len(), usize(2));
+    auto expected = strings(
+        "-Wl,--push-state,--as-needed"_str, "-llito_counting_provider"_str, "-Wl,--pop-state"_str);
+    for (const auto& dependency : *resolved) {
+        EXPECT_TRUE(dependency.link_arguments.tokens == expected);
+        const auto& paths = dependency.link_requirements.runtime_search_paths;
+        ASSERT_EQ(paths.len(), usize(1));
+        EXPECT_EQ(paths[usize {}].path.as_str(), "/opt/provider/lib"_str);
+    }
     auto count = rstd::fs::read_to_string(
         directory.join(rstd::path::PathBuf::from("provider-count"_str).as_path()).as_path());
     ASSERT_TRUE(count.is_ok());

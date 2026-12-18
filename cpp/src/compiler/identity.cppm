@@ -81,6 +81,20 @@ auto push_identity(String& output, ref<str> key, bool value) -> void {
     push_identity(output, key, value ? "true"_str : "false"_str);
 }
 
+auto push_include_identity(String& result, const Vec<CppIncludeDirectory>& directories) -> void {
+    for (const auto& include : directories) {
+        auto key = "include"_str;
+        switch (include.kind) {
+        case CppIncludeDirectoryKind::User: break;
+        case CppIncludeDirectoryKind::System: key = "system-include"_str; break;
+        case CppIncludeDirectoryKind::Quote: key = "quote-include"_str; break;
+        case CppIncludeDirectoryKind::After: key = "after-include"_str; break;
+        }
+        auto text = include.path.as_path().to_str();
+        push_identity(result, key, text.is_some() ? *text : "<non-utf8>"_str);
+    }
+}
+
 auto option_effect_name(CppVendorOptionEffect effect) -> ref<str> {
     switch (effect) {
     case CppVendorOptionEffect::Preprocessor: return "preprocessor"_str;
@@ -125,7 +139,7 @@ auto visit_semantic_options(const CppCompileOptions& options, Emit emit) -> void
         emit("sysroot"_str, options.common.target.sysroot->as_str());
     }
     for (const auto& value : options.target.features) {
-        emit(rstd::format("target:{}", value.family.as_str()).as_str(), value.value.as_str());
+        emit("target-feature"_str, value.value.as_str());
     }
 }
 
@@ -165,6 +179,10 @@ auto bmi_identity_fields(const CppCompileOptions& options) -> Vec<CppIdentityFie
         result.push(CppIdentityField { String::make(name), rstd::move(values) });
     };
     visit_semantic_options(options, append);
+    for (const auto& option : options.common.driver_options) {
+        if (option.effect == lito::compiler::CompilerDriverOptionEffect::Language)
+            append("driver language options"_str, option.value.as_str());
+    }
     visit_bmi_vendor_options(options, [&](ref<str> effect, ref<str> value) {
         append("vendor semantic options"_str, rstd::format("{}: {}", effect, value).as_str());
     });
@@ -334,14 +352,13 @@ auto check_cpp_abi_compatibility(const CppCompileOptions& provider,
 }
 
 auto cpp_compile_identity(const CppCompileOptions& options) -> String {
-    auto result = "lito-cpp-compile-context-v5\n"_Str;
+    auto result = "lito-cpp-compile-context-v6\n"_Str;
     append_semantic_identity(result, options);
     push_identity(
         result, "optimization"_str, cpp_optimization_option(options.common.codegen.optimization));
     push_identity(result, "debug-info"_str, cpp_debug_option(options.common.codegen.debug_info));
     push_identity(result, "lto"_str, cpp_lto_option(options.common.codegen.lto));
-    push_identity(
-        result, "position-independent-code"_str, options.common.codegen.position_independent_code);
+    lito::compiler::append_driver_identity(result, options.common, options.diagnostics, false);
     push_identity(result,
                   "symbol-visibility"_str,
                   cpp_symbol_visibility_name(options.codegen.visibility.symbols));
@@ -360,25 +377,11 @@ auto cpp_compile_identity(const CppCompileOptions& options) -> String {
     for (const auto& value : options.codegen.instrumentation) {
         push_identity(result, "instrumentation"_str, value.as_str());
     }
-    for (const auto& value : options.diagnostics.warnings) {
-        push_identity(result,
-                      rstd::format("warning:{}", cpp_warning_name(value.warning)).as_str(),
-                      value.enabled ? "enabled"_str : "disabled"_str);
-    }
-    for (const auto& include : options.preprocessor.include_directories) {
-        auto text = include.path.as_path().to_str();
-        push_identity(result,
-                      include.kind == CppIncludeDirectoryKind::System ? "system-include"_str
-                                                                      : "include"_str,
-                      text.is_some() ? *text : "<non-utf8>"_str);
-    }
+    push_include_identity(result, options.preprocessor.include_directories);
     for (const auto& macro : options.preprocessor.macros) {
         push_identity(result,
                       macro.action == CppMacroAction::Define ? "define"_str : "undefine"_str,
                       macro.value.as_str());
-    }
-    for (const auto& value : options.diagnostics.options) {
-        push_identity(result, "diagnostic"_str, value.as_str());
     }
     for (const auto& value : options.vendor) {
         push_identity(result, option_effect_name(value.effect), value.value.as_str());
@@ -387,12 +390,11 @@ auto cpp_compile_identity(const CppCompileOptions& options) -> String {
 }
 
 auto cpp_scan_identity(const CppCompileOptions& options) -> String {
-    auto result = "lito-cpp-scan-context-v4\n"_Str;
+    auto result = "lito-cpp-scan-context-v5\n"_Str;
     append_semantic_identity(result, options);
     push_identity(
         result, "optimization"_str, cpp_optimization_option(options.common.codegen.optimization));
-    push_identity(
-        result, "position-independent-code"_str, options.common.codegen.position_independent_code);
+    lito::compiler::append_driver_identity(result, options.common, options.diagnostics, true);
     for (const auto& value : options.codegen.modes) {
         push_identity(result,
                       rstd::format("codegen:{}", value.family.as_str()).as_str(),
@@ -401,13 +403,7 @@ auto cpp_scan_identity(const CppCompileOptions& options) -> String {
     for (const auto& value : options.codegen.instrumentation) {
         push_identity(result, "instrumentation"_str, value.as_str());
     }
-    for (const auto& include : options.preprocessor.include_directories) {
-        auto text = include.path.as_path().to_str();
-        push_identity(result,
-                      include.kind == CppIncludeDirectoryKind::System ? "system-include"_str
-                                                                      : "include"_str,
-                      text.is_some() ? *text : "<non-utf8>"_str);
-    }
+    push_include_identity(result, options.preprocessor.include_directories);
     for (const auto& macro : options.preprocessor.macros) {
         push_identity(result,
                       macro.action == CppMacroAction::Define ? "define"_str : "undefine"_str,
@@ -424,8 +420,10 @@ auto cpp_scan_identity(const CppCompileOptions& options) -> String {
 }
 
 auto cpp_bmi_compatibility_identity(const CppCompileOptions& options) -> String {
-    auto result = "lito-cpp-bmi-compatibility-v3\n"_Str;
+    auto result = "lito-cpp-bmi-compatibility-v4\n"_Str;
     append_semantic_identity(result, options);
+    push_identity(
+        result, "driver-language"_str, options.common.driver_language_identity().as_str());
     visit_bmi_vendor_options(options, [&](ref<str> key, ref<str> value) {
         push_identity(result, key, value);
     });
@@ -468,13 +466,7 @@ auto cpp_bmi_compatibility_diagnostic(const CppCompileOptions& current,
 
 auto cpp_public_requirements_identity(const CppPublicRequirements& requirements) -> String {
     auto result = "lito-cpp-public-requirements-v2\n"_Str;
-    for (const auto& include : requirements.include_directories) {
-        auto text = include.path.as_path().to_str();
-        push_identity(result,
-                      include.kind == CppIncludeDirectoryKind::System ? "system-include"_str
-                                                                      : "include"_str,
-                      text.is_some() ? *text : "<non-utf8>"_str);
-    }
+    push_include_identity(result, requirements.include_directories);
     for (const auto& macro : requirements.macros) {
         push_identity(result,
                       macro.action == CppMacroAction::Define ? "define"_str : "undefine"_str,

@@ -1340,7 +1340,7 @@ link-stdlib = false
 sources = ["value.cppm", "main.cpp"]
 )toml"_str },
         { "value.cppm"_str, "export module value; export int answer() { return 42; }\n"_str },
-        { "main.cpp"_str, "import value; int main() { return answer() == 42 ? 0 : 1; }\n"_str },
+        { "main.cpp"_str, "import value;\nint main() { return answer() == 42 ? 0 : 1; }\n"_str },
     };
     auto project = materialize("cache-output-check"_str, files);
     ASSERT_TRUE(project.is_ok());
@@ -1545,11 +1545,12 @@ int main() {
     auto request = project_build_request(
         "c-cpp-build"_str, project->root.as_path(), strings("fixture-cpp-consumer"_str));
     request.configuration.global_options.cpp.push(lito::config::BuildOptionInput {
-        .arguments = strings("-DLITO_CPP_GLOBAL=1"_str),
-        .source    = "CXXFLAGS"_Str,
+        .arguments =
+            strings("-Xpreprocessor"_str, "-DLITO_CPP_GLOBAL=1"_str, "-ffunction-sections"_str),
+        .source = "CXXFLAGS"_Str,
     });
     request.configuration.global_options.c.push(lito::config::BuildOptionInput {
-        .arguments = strings("-DLITO_C_GLOBAL=1"_str),
+        .arguments = strings("-Wp,-DLITO_C_GLOBAL=1"_str, "-fdata-sections"_str),
         .source    = "CFLAGS"_Str,
     });
     request.configuration.global_options.linker.push(lito::config::BuildOptionInput {
@@ -1579,6 +1580,18 @@ int main() {
         EXPECT_EQ(c_flag, c_source);
         EXPECT_EQ(cpp_flag, ! c_source);
     }
+
+    auto& options                      = request.configuration.global_options;
+    options.linker[usize {}].arguments = strings("-Wl,--no-as-needed"_str);
+    auto relinked                      = lito::build(request);
+    ASSERT_TRUE(relinked.is_ok());
+    EXPECT_EQ(relinked->compiled, usize {});
+    EXPECT_EQ(relinked->reused, usize(2));
+    options.c[usize {}].arguments.push("-fno-data-sections"_Str);
+    auto recompiled = lito::build(request);
+    ASSERT_TRUE(recompiled.is_ok());
+    EXPECT_EQ(recompiled->compiled, usize(1));
+    EXPECT_EQ(recompiled->reused, usize(1));
 
     auto conflicting = project_build_request(
         "c-cpp-target-conflict"_str, project->root.as_path(), strings("fixture-cpp-consumer"_str));

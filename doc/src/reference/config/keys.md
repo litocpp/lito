@@ -239,8 +239,32 @@ library, or another Lito-owned setting.
 
 Ambient `CFLAGS`, `CXXFLAGS`, and `LDFLAGS` are ignored by default. The global `--use-env-flags`
 option appends them to the C, C++, and link streams respectively for build-oriented commands. Their
-contents use command-fragment tokenization; malformed quoting or non-UTF-8 values are errors that
-name the variable.
+contents use command-fragment tokenization. Errors for malformed quoting or non-UTF-8 values name
+the variable.
+
+```sh
+CFLAGS='-ffunction-sections -fdata-sections' \
+CXXFLAGS='-ffunction-sections -fdata-sections -iquote src' \
+LDFLAGS='-Wl,--gc-sections,-z,relro' lito build --use-env-flags
+```
+
+The native scanner follows Clang's header search order, including quote-only directories
+(`-iquote`), late system directories (`-idirafter`), and `-nostdinc++` for C++. For example,
+`-nostdinc++` disables the default C++ header directories and leaves the runtime library selection
+unchanged. Clang applies `-D` and `-U` forwarded by `-Wp,` or `-Xpreprocessor` after ordinary
+definitions and undefinitions. Lito uses this order for scanning and compilation. Other
+preprocessor forwarding and direct `-Xclang` arguments are unsupported.
+
+Put `-Wl,` and `-Xlinker` in the link stream. When they appear in a compiler stream, Lito warns
+once per input and keeps them on the compile command. Ordered linker groups and repeated libraries
+retain their positions. On ELF, `-rpath` contributes to the runtime search path and `-rpath-link`
+affects only link-time lookup.
+
+The selected [profile](../lito-toml/profiles-features-and-conditions.md#profilename) still controls
+optimization, debug information, LTO, and `NDEBUG`. For example, `-gdwarf-5` enables debug information
+and conflicts with a profile that fixes it to `-g0`. Use `--profile plain` to delegate these settings.
+Lito rejects overrides of managed actions, output paths, dependency files and linker selection.
+Split DWARF (`-gsplit-dwarf`) requires additional output tracking and is currently unsupported.
 
 `build.safety` overrides the C++ safety setting from the selected [root profile](../lito-toml/profiles-features-and-conditions.md#profilename).
 When both settings are omitted, safety checks are off. Enable them in `lito-config.toml` or

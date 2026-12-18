@@ -5,6 +5,8 @@ module;
 export module lito.cpp:compiler.binding;
 
 import rstd;
+import lito.core;
+import :compiler.common;
 import :c.compiler;
 import :compiler.argument;
 import :compiler.option;
@@ -16,11 +18,22 @@ using PathBuf = rstd::path::PathBuf;
 export namespace lito::cpp
 {
 
+enum class CompilerArgumentHandling
+{
+    Bind,
+    Ignore,
+    ForwardPreprocessor,
+    ForwardLinker,
+    Reject,
+};
+
 struct CppCompilerArgumentBinding {
     CppCompilerArgumentKind     kind { CppCompilerArgumentKind::VendorLanguage };
     String                      family;
     Option<CppCompilerArgument> typed;
-    bool                        ignored { false };
+    CompilerArgumentHandling    handling { CompilerArgumentHandling::Bind };
+    String                      reason;
+    Option<manifest::DebugInfo> debug_level;
 };
 
 auto project_cpp_compiler_argument_to_c(const CppCompilerArgumentOccurrence& occurrence)
@@ -40,18 +53,14 @@ auto project_cpp_compiler_argument_to_c(const CppCompilerArgumentOccurrence& occ
     } else if (source.is_Macro()) {
         const auto& macro = source.as_Macro().directive;
         argument          = Some(lito::c::CCompilerArgument::Macro(lito::c::CMacroDirective {
-            .action = macro.action == CppMacroAction::Define ? lito::c::CMacroAction::Define
-                                                             : lito::c::CMacroAction::Undefine,
-            .value  = macro.value.clone(),
+            .action    = macro.action == CppMacroAction::Define ? lito::c::CMacroAction::Define
+                                                                : lito::c::CMacroAction::Undefine,
+            .value     = macro.value.clone(),
+            .forwarded = macro.forwarded,
         }));
     } else if (source.is_IncludeDirectory()) {
-        const auto& include = source.as_IncludeDirectory().directory;
-        argument = Some(lito::c::CCompilerArgument::IncludeDirectory(lito::c::CIncludeDirectory {
-            .path = include.path.clone(),
-            .kind = include.kind == CppIncludeDirectoryKind::System
-                        ? lito::c::CIncludeDirectoryKind::System
-                        : lito::c::CIncludeDirectoryKind::User,
-        }));
+        argument = Some(lito::c::CCompilerArgument::IncludeDirectory(
+            source.as_IncludeDirectory().directory.clone()));
     } else if (source.is_CodegenSetting()) {
         argument = Some(lito::c::CCompilerArgument::CodegenSetting(
             as<Clone>(source.as_CodegenSetting().setting).clone()));
@@ -67,7 +76,7 @@ auto project_cpp_compiler_argument_to_c(const CppCompilerArgumentOccurrence& occ
         }
     } else if (source.is_Instrumentation()) {
         argument = vendor(source.as_Instrumentation().value.clone(),
-                          lito::c::CVendorOptionEffect::Codegen);
+                          lito::c::CVendorOptionEffect::Instrumentation);
     } else if (source.is_SymbolVisibility()) {
         argument =
             vendor(rstd::format("-fvisibility={}",
@@ -150,6 +159,26 @@ namespace lito::cpp
 
 auto compiler_argument_value(const CompilerArgumentMatch& matched) -> const String& {
     return *matched.value;
+}
+
+auto include_directory(const CompilerArgumentMatch& matched, CppCompilerArgumentKind kind)
+    -> CppIncludeDirectory {
+    auto directory =
+        CppIncludeDirectory { .path = PathBuf::from(compiler_argument_value(matched).clone()) };
+    switch (kind) {
+    case CppCompilerArgumentKind::IncludeDirectory: break;
+    case CppCompilerArgumentKind::SystemIncludeDirectory:
+        directory.kind = CppIncludeDirectoryKind::System;
+        break;
+    case CppCompilerArgumentKind::QuoteIncludeDirectory:
+        directory.kind = CppIncludeDirectoryKind::Quote;
+        break;
+    case CppCompilerArgumentKind::AfterIncludeDirectory:
+        directory.kind = CppIncludeDirectoryKind::After;
+        break;
+    default: rstd::unreachable();
+    }
+    return directory;
 }
 
 auto owned_setting(CppCompilerArgumentKind kind) noexcept -> CppOwnedSetting {
@@ -242,14 +271,8 @@ auto codegen_setting(CppCompilerArgumentKind      kind,
         return invalid_codegen_setting(
             matched, source, "-g, -g0..-g3, -gline-directives-only, or -gline-tables-only"_str);
     }
-    if (matched.spelling.as_str() == "-fno-lto"_str) {
-        return Ok(lito::compiler::CodegenCompilerSetting::Lto(lito::manifest::Lto::Off));
-    }
-    auto value = matched.value.is_some() ? matched.value->as_str() : "full"_str;
-    if (value == "thin"_str)
-        return Ok(lito::compiler::CodegenCompilerSetting::Lto(lito::manifest::Lto::Thin));
-    if (value == "full"_str || value == "fat"_str || value == "auto"_str)
-        return Ok(lito::compiler::CodegenCompilerSetting::Lto(lito::manifest::Lto::Fat));
+    auto lto = lito::compiler::parse_lto_argument(matched.raw_tokens[usize {}].as_str());
+    if (lto.is_some()) return Ok(lito::compiler::CodegenCompilerSetting::Lto(*lto));
     return invalid_codegen_setting(
         matched, source, "-fno-lto, -flto, -flto=thin, -flto=full, or -flto=auto"_str);
 }
@@ -265,11 +288,8 @@ auto family_domain(CppCompilerArgumentKind kind) noexcept -> CppOptionFamilyDoma
 }
 
 auto dynamic_target_family(ref<str> value) -> String {
-    auto begin = value.starts_with("no-"_str) ? usize(3) : usize {};
-    auto end   = begin;
-    while (end < value.len() && value.as_bytes()[end] != u8('=')) ++end;
-    auto name = value.get(begin, end);
-    return name.is_some() ? String::make(*name) : String::make(value);
+    auto equal = value.find("="_str);
+    return String::make(equal.is_some() ? value.split_at(*equal).get<0>() : value);
 }
 
 auto canonical_argument(const CompilerArgumentMatch& matched) -> String {
@@ -280,6 +300,22 @@ auto canonical_argument(const CompilerArgumentMatch& matched) -> String {
     result.push_ascii('=');
     result.push_str(matched.value->as_str());
     return result;
+}
+
+auto driver_argument(CppCompilerArgumentKind kind, const CompilerArgumentMatch& matched)
+    -> lito::compiler::CommonCompilerArgument {
+    using Effect = lito::compiler::CompilerDriverOptionEffect;
+    auto effect  = Effect::Codegen;
+    switch (kind) {
+    case CppCompilerArgumentKind::DriverDebugFormat: effect = Effect::DebugFormat; break;
+    case CppCompilerArgumentKind::DriverCodegen: break;
+    case CppCompilerArgumentKind::DriverPreprocessor: effect = Effect::Preprocessor; break;
+    case CppCompilerArgumentKind::DriverLanguage: effect = Effect::Language; break;
+    default: rstd::unreachable();
+    }
+    return lito::compiler::CommonCompilerArgument::DriverOption(
+        lito::compiler::CompilerDriverOption { .value  = canonical_argument(matched),
+                                               .effect = effect });
 }
 
 auto compiler_argument_raw_tokens(const CompilerArgumentMatch& matched) -> Vec<String> {
@@ -308,18 +344,21 @@ auto make_cpp_compiler_argument(const CompilerArgumentMatch&      matched,
     case CppCompilerArgumentKind::MacroDefine:
     case CppCompilerArgumentKind::MacroUndefine:
         return Ok(CppCompilerArgument::Macro(CppMacroDirective {
-            .action = kind == CppCompilerArgumentKind::MacroDefine ? CppMacroAction::Define
-                                                                   : CppMacroAction::Undefine,
-            .value  = compiler_argument_value(matched).clone(),
+            .action    = kind == CppCompilerArgumentKind::MacroDefine ? CppMacroAction::Define
+                                                                      : CppMacroAction::Undefine,
+            .value     = compiler_argument_value(matched).clone(),
+            .forwarded = matched.forwarded,
         }));
     case CppCompilerArgumentKind::IncludeDirectory:
     case CppCompilerArgumentKind::SystemIncludeDirectory:
-        return Ok(CppCompilerArgument::IncludeDirectory(CppIncludeDirectory {
-            .path = PathBuf::from(compiler_argument_value(matched).clone()),
-            .kind = kind == CppCompilerArgumentKind::SystemIncludeDirectory
-                        ? CppIncludeDirectoryKind::System
-                        : CppIncludeDirectoryKind::User,
-        }));
+    case CppCompilerArgumentKind::QuoteIncludeDirectory:
+    case CppCompilerArgumentKind::AfterIncludeDirectory:
+        return Ok(CppCompilerArgument::IncludeDirectory(include_directory(matched, kind)));
+    case CppCompilerArgumentKind::DriverDebugFormat:
+    case CppCompilerArgumentKind::DriverCodegen:
+    case CppCompilerArgumentKind::DriverPreprocessor:
+    case CppCompilerArgumentKind::DriverLanguage:
+        return Ok(CppCompilerArgument::Common(driver_argument(kind, matched)));
     case CppCompilerArgumentKind::Target:
         return Ok(CppCompilerArgument::Common(lito::compiler::CommonCompilerArgument::Target(
             compiler_argument_value(matched).clone())));
@@ -396,9 +435,10 @@ auto make_cpp_compiler_argument(const CompilerArgumentMatch&      matched,
         }));
     case CppCompilerArgumentKind::VendorCodegen:
         return Ok(CppCompilerArgument::Vendor(CppVendorOption {
-            .value      = canonical_argument(matched),
-            .raw_tokens = compiler_argument_raw_tokens(matched),
-            .effect     = CppVendorOptionEffect::Codegen,
+            .value               = canonical_argument(matched),
+            .raw_tokens          = compiler_argument_raw_tokens(matched),
+            .effect              = CppVendorOptionEffect::Codegen,
+            .preserve_raw_tokens = true,
         }));
     case CppCompilerArgumentKind::VendorPreprocessorUnsupported:
         return Ok(CppCompilerArgument::Vendor(CppVendorOption {
@@ -421,8 +461,9 @@ auto c_vendor_effect(CppCompilerArgumentKind kind) noexcept -> lito::c::CVendorO
     case CppCompilerArgumentKind::Diagnostic: return lito::c::CVendorOptionEffect::Diagnostic;
     case CppCompilerArgumentKind::VendorCodegen:
     case CppCompilerArgumentKind::CodegenMode:
-    case CppCompilerArgumentKind::Instrumentation:
     case CppCompilerArgumentKind::SymbolVisibility: return lito::c::CVendorOptionEffect::Codegen;
+    case CppCompilerArgumentKind::Instrumentation:
+        return lito::c::CVendorOptionEffect::Instrumentation;
     case CppCompilerArgumentKind::VendorPreprocessorUnsupported:
         return lito::c::CVendorOptionEffect::Preprocessor;
     case CppCompilerArgumentKind::LanguageMode:
@@ -440,7 +481,8 @@ auto c_vendor_argument(const CompilerArgumentMatch& matched, lito::c::CVendorOpt
         .raw_tokens                      = compiler_argument_raw_tokens(matched),
         .effect                          = effect,
         .native_preprocessor_unsupported = effect == lito::c::CVendorOptionEffect::Preprocessor,
-        .preserve_raw_tokens             = matched.definition.is_none(),
+        .preserve_raw_tokens =
+            matched.definition.is_none() || effect == lito::c::CVendorOptionEffect::Codegen,
     });
 }
 
@@ -468,19 +510,22 @@ auto make_c_compiler_argument(const CompilerArgumentMatch&      matched,
     case CppCompilerArgumentKind::MacroDefine:
     case CppCompilerArgumentKind::MacroUndefine:
         return Ok(lito::c::CCompilerArgument::Macro(lito::c::CMacroDirective {
-            .action = kind == CppCompilerArgumentKind::MacroDefine
-                          ? lito::c::CMacroAction::Define
-                          : lito::c::CMacroAction::Undefine,
-            .value  = compiler_argument_value(matched).clone(),
+            .action    = kind == CppCompilerArgumentKind::MacroDefine
+                             ? lito::c::CMacroAction::Define
+                             : lito::c::CMacroAction::Undefine,
+            .value     = compiler_argument_value(matched).clone(),
+            .forwarded = matched.forwarded,
         }));
     case CppCompilerArgumentKind::IncludeDirectory:
     case CppCompilerArgumentKind::SystemIncludeDirectory:
-        return Ok(lito::c::CCompilerArgument::IncludeDirectory(lito::c::CIncludeDirectory {
-            .path = PathBuf::from(compiler_argument_value(matched).clone()),
-            .kind = kind == CppCompilerArgumentKind::SystemIncludeDirectory
-                        ? lito::c::CIncludeDirectoryKind::System
-                        : lito::c::CIncludeDirectoryKind::User,
-        }));
+    case CppCompilerArgumentKind::QuoteIncludeDirectory:
+    case CppCompilerArgumentKind::AfterIncludeDirectory:
+        return Ok(lito::c::CCompilerArgument::IncludeDirectory(include_directory(matched, kind)));
+    case CppCompilerArgumentKind::DriverDebugFormat:
+    case CppCompilerArgumentKind::DriverCodegen:
+    case CppCompilerArgumentKind::DriverPreprocessor:
+    case CppCompilerArgumentKind::DriverLanguage:
+        return Ok(lito::c::CCompilerArgument::Common(driver_argument(kind, matched)));
     case CppCompilerArgumentKind::Target:
         return Ok(lito::c::CCompilerArgument::Common(lito::compiler::CommonCompilerArgument::Target(
             compiler_argument_value(matched).clone())));

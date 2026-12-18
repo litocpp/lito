@@ -550,14 +550,13 @@ struct ResolvedBuildContext {
     BuildPlatform                 platform;
 };
 
-auto resolve_build_context(const lito::config::ProjectBuildOptions& options,
-                           const ClangToolchain&                    toolchain,
-                           const BuildPlatform*                     prepared_platform = nullptr)
+auto resolve_build_context(cpp::ParsedGlobalBuildOptions build_arguments,
+                           const ClangToolchain&         toolchain,
+                           const BuildPlatform*          prepared_platform = nullptr)
     -> ProjectResult<ResolvedBuildContext> {
-    auto build_arguments = rstd_try(parse_build_arguments(options, toolchain.argument_parser()));
-    auto cpp_target      = cpp::explicit_cpp_target_options(build_arguments.cpp);
-    auto c_target        = cpp::explicit_c_target_options(build_arguments.c);
-    auto platform        = BuildPlatform {};
+    auto cpp_target = cpp::explicit_cpp_target_options(build_arguments.cpp);
+    auto c_target   = cpp::explicit_c_target_options(build_arguments.c);
+    auto platform   = BuildPlatform {};
     if (prepared_platform != nullptr) {
         const auto reject_raw =
             [](ref<str>                          language,
@@ -675,20 +674,24 @@ struct HostConditionBuild {
 
 struct HostConditionProvider {
     const config::BuildConfigurationRequest* request;
+    const cpp::ParsedGlobalBuildOptions*     target_arguments;
     const ResolvedProcessEnvironment*        environment;
     ref<str>                                 profile;
     Option<HostConditionBuild>               resolved;
 
     auto ensure() -> ProjectResult<empty> {
         if (resolved.is_some()) return Ok(empty {});
-        auto selected = rstd_try(resolve_configured_toolchain(*request, *environment));
-        auto created =
-            ClangToolchain::create(selected.tools.clone(), request->standard_library, *environment);
+        auto configured = host_configuration_request(*request);
+        auto projected =
+            cpp::project_host_profile_options(*target_arguments, request->global_options.safety);
+        configured.global_options = rstd::move(projected.sources);
+        auto selected = rstd_try(resolve_configured_toolchain(configured, *environment));
+        auto created  = ClangToolchain::create(
+            selected.tools.clone(), configured.standard_library, *environment);
         if (created.is_err())
             return Err(rstd::into<ProjectError>(rstd::move(created).unwrap_err()));
-        auto toolchain       = rstd::move(created).unwrap();
-        auto context         = rstd_try(resolve_build_context(request->global_options, toolchain));
-        auto configured      = request->clone();
+        auto toolchain = rstd::move(created).unwrap();
+        auto context = rstd_try(resolve_build_context(rstd::move(projected.arguments), toolchain));
         configured.toolchain = selected.tools.clone();
         auto configuration   = config::resolve_build_configuration(
             rstd::move(configured), toolchain.compile_target().standard_library);
@@ -727,13 +730,10 @@ auto prepare_project_profile(ResolvedProjectSession&                 session,
         effective.language_standard =
             String::make(lito::manifest::cpp_standard_name(*standards.cpp));
     effective.c_standard = standards.c;
-    const auto format    = lito::artifact::product_format(lito::artifact::ProductKind::Executable,
-                                                          session.platform.effective_target);
-    auto       resolved  = rstd_try(cpp::make_profile_spec(effective,
+    auto resolved        = rstd_try(cpp::make_profile_spec(effective,
                                                            session.project.selection.graph.profile,
                                                            profile,
                                                            rstd::move(session.build_arguments),
-                                                           format,
                                                            role));
     rstd_try(cpp::apply_build_platform(resolved, session.platform));
     session.prepared_profile = Some(rstd::move(resolved));
@@ -1033,20 +1033,18 @@ auto prepare_resolved_build_project(ResolvedBuildProject      project,
 }
 
 struct PreparedProjectEnvironment {
-    cpp::BuildConfiguration           configuration;
-    config::BuildConfigurationRequest host_request;
-    ClangToolchain                    toolchain;
-    ResolvedBuildContext              context;
-    Option<AndroidCmakeProjection>    cmake_projection;
-    Vec<BuiltTargetRuntime>           target_runtimes;
-    Option<PathBuf>                   target_stripper;
-    Option<AndroidNdkLease>           android_sdk;
+    cpp::BuildConfiguration        configuration;
+    ClangToolchain                 toolchain;
+    ResolvedBuildContext           context;
+    Option<AndroidCmakeProjection> cmake_projection;
+    Vec<BuiltTargetRuntime>        target_runtimes;
+    Option<PathBuf>                target_stripper;
+    Option<AndroidNdkLease>        android_sdk;
 };
 
 auto prepare_project_environment(const config::BuildConfigurationRequest& configuration,
                                  const ResolvedProcessEnvironment&        environment)
     -> ProjectResult<PreparedProjectEnvironment> {
-    auto host_request    = host_configuration_request(configuration);
     auto selected        = rstd_try(resolve_configured_toolchain(configuration, environment));
     auto target_runtimes = Vec<BuiltTargetRuntime>::make();
     auto target_stripper = Option<PathBuf> {};
@@ -1078,13 +1076,13 @@ auto prepare_project_environment(const config::BuildConfigurationRequest& config
             rstd::format("toolchain.wasm requires a WebAssembly target, got '{}'",
                          toolchain.target_info().triple.as_str())));
     }
-    host_request.global_options = rstd_try(cpp::project_host_profile_options(
+    auto arguments        = rstd_try(cpp::parse_build_arguments(
         configuration.global_options,
         toolchain.argument_parser(),
         lito::artifact::product_format(lito::artifact::ProductKind::Executable,
                                        toolchain.target_info())));
-    auto platform               = Option<BuildPlatform> {};
-    auto cmake_projection       = Option<AndroidCmakeProjection> {};
+    auto platform         = Option<BuildPlatform> {};
+    auto cmake_projection = Option<AndroidCmakeProjection> {};
     if (selected.android.is_some()) {
         auto& android = *selected.android;
         auto  resolved =
@@ -1094,7 +1092,7 @@ auto prepare_project_environment(const config::BuildConfigurationRequest& config
         platform              = Some(rstd::move(resolved));
         cmake_projection      = Some(android.cmake.clone());
     }
-    auto context = resolve_build_context(configuration.global_options,
+    auto context = resolve_build_context(rstd::move(arguments),
                                          toolchain,
                                          platform.is_some() ? rstd::addressof(*platform) : nullptr);
     if (context.is_err()) return Err(rstd::move(context).unwrap_err());
@@ -1103,7 +1101,6 @@ auto prepare_project_environment(const config::BuildConfigurationRequest& config
     auto resolved_configuration = config::resolve_build_configuration(
         rstd::move(resolved_request), toolchain.compile_target().standard_library);
     return Ok(PreparedProjectEnvironment { rstd::move(resolved_configuration),
-                                           rstd::move(host_request),
                                            rstd::move(toolchain),
                                            rstd::move(context).unwrap(),
                                            rstd::move(cmake_projection),
@@ -1148,9 +1145,10 @@ auto resolve_inspection_project(const lito::package::PackageSelection&   selecti
     -> ProjectResult<ProjectResolution> {
     auto prepared = rstd_try(prepare_project_environment(configuration, environment));
     auto host     = HostConditionProvider {
-        .request     = rstd::addressof(prepared.host_request),
-        .environment = rstd::addressof(environment),
-        .profile     = profile.as_str(),
+        .request          = rstd::addressof(configuration),
+        .target_arguments = rstd::addressof(prepared.context.build_arguments),
+        .environment      = rstd::addressof(environment),
+        .profile          = profile.as_str(),
     };
     auto conditions = project_condition_environment(prepared, profile, host);
     auto project    = rstd_try(resolve_project(
@@ -1200,9 +1198,10 @@ auto resolve_build_project(const ProjectBuildInputs&                 inputs,
     const auto& profile     = inputs.profile;
     auto        prepared = rstd_try(prepare_project_environment(inputs.configuration, environment));
     auto        host_conditions = HostConditionProvider {
-        .request     = rstd::addressof(prepared.host_request),
-        .environment = rstd::addressof(environment),
-        .profile     = profile.as_str(),
+        .request          = rstd::addressof(inputs.configuration),
+        .target_arguments = rstd::addressof(prepared.context.build_arguments),
+        .environment      = rstd::addressof(environment),
+        .profile          = profile.as_str(),
     };
     auto conditions = project_condition_environment(prepared, profile, host_conditions);
     auto project    = rstd_try(resolve_project(
@@ -1224,7 +1223,11 @@ auto resolve_build_project(const ProjectBuildInputs&                 inputs,
         inputs.resolver,
         inputs.overrides,
         recipe));
-    auto session    = ResolvedProjectSession {
+    if (! project.selection.host_package_names.is_empty()) {
+        conditions.host =
+            rstd_try(HostConditionProvider::resolve(rstd::addressof(host_conditions)));
+    }
+    auto session = ResolvedProjectSession {
         .project         = rstd::move(project),
         .build_cache     = inputs.registries != nullptr ? inputs.registries->build_cache().clone()
                                                         : config::UserBuildCacheConfig {},
@@ -1234,8 +1237,6 @@ auto resolve_build_project(const ProjectBuildInputs&                 inputs,
     };
     auto plugin_host = Option<Box<ResolvedBuildProject>> {};
     if (! session.project.selection.host_package_names.is_empty()) {
-        conditions.host =
-            rstd_try(HostConditionProvider::resolve(rstd::addressof(host_conditions)));
         auto& context      = host_conditions.resolved->context;
         auto  host_session = ResolvedProjectSession {
             .project     = rstd_try(session.project.for_host(context.platform.effective_target)),

@@ -535,12 +535,22 @@ auto source_compile_context(const CompileContext&                      base,
 auto preprocessor_projection(const CompileContext& context)
     -> licrypto::CryptoResult<PreprocessorProjection> {
     auto       result         = PreprocessorProjection {};
-    const auto append_include = [&](const auto& include) {
+    const auto append_include = [&](const CppIncludeDirectory& include) {
         auto text = include.path.as_path().to_string_lossy();
-        if (include.kind == decltype(include.kind)::System)
-            result.system_include_directories.push(rstd::move(text));
-        else
+        switch (include.kind) {
+        case CppIncludeDirectoryKind::Quote:
+            result.quote_include_directories.push(rstd::move(text));
+            break;
+        case CppIncludeDirectoryKind::User:
             result.user_include_directories.push(rstd::move(text));
+            break;
+        case CppIncludeDirectoryKind::System:
+            result.system_include_directories.push(rstd::move(text));
+            break;
+        case CppIncludeDirectoryKind::After:
+            result.after_include_directories.push(rstd::move(text));
+            break;
+        }
     };
     const auto append_macro = [&](const auto& macro) {
         if (macro.action == decltype(macro.action)::Define)
@@ -560,10 +570,14 @@ auto preprocessor_projection(const CompileContext& context)
             append_macro(macro);
     }
     auto identity = "lito-preprocessor-projection-v2\n"_Str;
+    for (const auto& value : result.quote_include_directories)
+        identity.push_str(rstd::format("quote:{}:{}\n", value.len(), value.as_str()).as_str());
     for (const auto& value : result.user_include_directories)
         identity.push_str(rstd::format("include:{}:{}\n", value.len(), value.as_str()).as_str());
     for (const auto& value : result.system_include_directories)
         identity.push_str(rstd::format("system:{}:{}\n", value.len(), value.as_str()).as_str());
+    for (const auto& value : result.after_include_directories)
+        identity.push_str(rstd::format("after:{}:{}\n", value.len(), value.as_str()).as_str());
     for (const auto& value : result.framework_include_directories)
         identity.push_str(rstd::format("framework:{}:{}\n", value.len(), value.as_str()).as_str());
     for (const auto& value : result.definitions)
@@ -716,19 +730,22 @@ auto add_private_definition(ResolvedTarget& target, CompileContext& context, Str
     if (present && (context.c_source.is_none() || c_present)) return Ok(false);
     if (! present) {
         if (context.language.is_C()) {
-            context.language.as_C().options.macros.push(lito::c::CMacroDirective {
-                .value = definition.clone(),
-            });
+            lito::compiler::append_macro(context.language.as_C().options.macros,
+                                         lito::c::CMacroDirective {
+                                             .value = definition.clone(),
+                                         });
         } else {
-            context.language.as_Cpp().options.preprocessor.macros.push(CppMacroDirective {
-                .value = definition.clone(),
-            });
+            lito::compiler::append_macro(context.language.as_Cpp().options.preprocessor.macros,
+                                         CppMacroDirective {
+                                             .value = definition.clone(),
+                                         });
         }
     }
     if (context.c_source.is_some() && ! c_present) {
-        context.c_source->options.macros.push(lito::c::CMacroDirective {
-            .value = definition.clone(),
-        });
+        lito::compiler::append_macro(context.c_source->options.macros,
+                                     lito::c::CMacroDirective {
+                                         .value = definition.clone(),
+                                     });
     }
     append_unique(target.usage.private_definitions, definition.as_str());
     refresh_compile_context_identity(context);
@@ -1400,10 +1417,11 @@ auto resolve_native_targets(const PackageMetadata& package, SourceTargetSelectio
                 cpp.options.language.exceptions = false;
                 cpp.options.language.rtti       = false;
                 if (! ordinary_targets[target])
-                    cpp.options.preprocessor.macros.push(CppMacroDirective {
-                        .action = CppMacroAction::Define,
-                        .value  = "LITO_COMPILER_EXTENSION=1"_Str,
-                    });
+                    lito::compiler::append_macro(cpp.options.preprocessor.macros,
+                                                 CppMacroDirective {
+                                                     .action = CppMacroAction::Define,
+                                                     .value  = "LITO_COMPILER_EXTENSION=1"_Str,
+                                                 });
             }
         }
         const auto& cpp_requirements = spec.usage.cpp_requirements;

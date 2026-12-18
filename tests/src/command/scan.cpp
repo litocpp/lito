@@ -14,6 +14,50 @@ using namespace lito_test;
 
 class ScanCommand : public ProjectFixture {};
 
+TEST_F(ScanCommand, AppliesForwardedMacrosAndBuiltinFlagsToConditionalHeaders) {
+    const ProjectFile files[] = {
+        { "lito.toml"_str, R"toml([package]
+name = "scan-options"
+version = "0.1.0"
+
+[[bin]]
+name = "scan-options"
+link-stdlib = false
+sources = ["main.cpp"]
+
+[usage]
+options = ["-DMARK=1"]
+)toml"_str },
+        { "main.cpp"_str, R"cpp(#if MARK == 3 && OTHER && !defined(__DEPRECATED) && \
+    __has_builtin(__builtin_memcpy) && !__has_builtin(memcpy)
+#include "selected.h"
+#endif
+int main() { return 0; }
+)cpp"_str },
+        { "selected.h"_str, "#pragma once\n"_str },
+    };
+    auto project = materialize("scan-options"_str, files);
+    ASSERT_TRUE(project.is_ok());
+    auto request = lito::config::build_configuration_request(configuration());
+    request.global_options.cpp.push(lito::config::BuildOptionInput {
+        .arguments = strings("-Wp,-UMARK,-DMARK=3"_str,
+                             "-Xpreprocessor"_str,
+                             "-DOTHER"_str,
+                             "-Wno-deprecated"_str,
+                             "-fno-builtin"_str),
+        .source    = "CXXFLAGS"_Str,
+    });
+    auto scanned = lito::scan(lito::ScanRequest {
+        .selection     = lito::package::PackageSelection { .root = project->root.clone() },
+        .source        = PathBuf::from("main.cpp"_str),
+        .configuration = rstd::move(request),
+    });
+    ASSERT_TRUE(scanned.is_ok());
+    auto json = lito::scan_report_json(*scanned);
+    ASSERT_TRUE(json.is_ok());
+    EXPECT_TRUE(json->as_str().contains("selected.h"_str));
+}
+
 auto scan_command_tree() -> lito::source::SourceTreeResult<lito::source::SourceTree> {
     const ProjectFile files[] = {
         { "lito.toml"_str, R"scan([workspace]
@@ -76,7 +120,7 @@ LITO_OPTIONAL_IMPORT(LITO_PARTITION)
 import :missing;
 #endif
 
-#if !__has_builtin(__builtin_assume) || \
+#if !__has_builtin(__builtin_assume) || !__has_builtin(sqrt) || \
     !__has_cpp_attribute(_Clang::__lifetimebound__) || \
     !__has_attribute(__type_visibility__) || \
     !__has_warning("-Winvalid-specialization") || \
