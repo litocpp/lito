@@ -398,6 +398,11 @@ auto validate_link_lto(const Option<lito::manifest::Lto>& compile,
                      language)));
 }
 
+// Type erasure in the parser template crashes Windows Clang during dyn thunk emission.
+auto profile_option_error(CompilerOptionError error) -> lito::manifest::BuildProfileError {
+    return lito::manifest::BuildProfileError::Options(erase_error(rstd::move(error)));
+}
+
 template<typename Layer, typename Parse>
 auto parse_language_arguments(const Vec<lito::config::BuildOptionInput>& inputs, Parse parse)
     -> lito::manifest::BuildProfileResult<Layer> {
@@ -405,10 +410,7 @@ auto parse_language_arguments(const Vec<lito::config::BuildOptionInput>& inputs,
     auto forwarded = Layer {};
     for (const auto& input : inputs) {
         auto parsed = parse(input.arguments, input.source.as_str());
-        if (parsed.is_err()) {
-            return Err(lito::manifest::BuildProfileError::Options(
-                erase_error(rstd::move(parsed).unwrap_err())));
-        }
+        if (parsed.is_err()) return Err(profile_option_error(rstd::move(parsed).unwrap_err()));
         for (auto& occurrence : parsed->occurrences) {
             auto& layer =
                 occurrence.argument.is_Macro() && occurrence.argument.as_Macro().directive.forwarded
@@ -746,10 +748,7 @@ auto make_profile_spec(const BuildConfiguration&               configuration,
                                                                   ? *configuration.c_standard
                                                                   : lito::manifest::CStandard::C99),
                                       rstd::move(c_layer));
-    if (c.is_err()) {
-        return Err(
-            lito::manifest::BuildProfileError::Options(erase_error(rstd::move(c).unwrap_err())));
-    }
+    if (c.is_err()) return Err(profile_option_error(rstd::move(c).unwrap_err()));
 
     auto cpp_layer = CppOptionLayer {};
     if (selected.ndebug.fixed.is_some() && *selected.ndebug.fixed) {
@@ -763,8 +762,7 @@ auto make_profile_spec(const BuildConfiguration&               configuration,
                                            rstd::move(cpp_codegen),
                                            rstd::move(cpp_layer));
     if (cpp_result.is_err()) {
-        return Err(lito::manifest::BuildProfileError::Options(
-            erase_error(rstd::move(cpp_result).unwrap_err())));
+        return Err(profile_option_error(rstd::move(cpp_result).unwrap_err()));
     }
     auto        cpp    = rstd::move(cpp_result).unwrap();
     const auto& safety = configuration.global_options.safety;
