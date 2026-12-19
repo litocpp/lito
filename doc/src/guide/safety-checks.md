@@ -80,6 +80,24 @@ Keep each block small. An enclosing unsafe block does not cover the body of a ne
 or a local class method. The checker also requires explicit blocks for pointer arithmetic
 and raw indirect calls. An unsafe block adds no runtime checks.
 
+## Index fixed-size arrays
+
+The checker accepts a built-in array subscript when it can prove the index is in bounds.
+For example, the unsigned remainder below is always less than the array extent.
+
+```cpp
+int lookup(const int (&entries)[8], unsigned key) {
+    return entries[key % 8u];
+}
+```
+
+The checker recognizes in-range integer constants such as literals and named constants.
+It also accepts unsigned remainders with a positive constant divisor at most the extent,
+and unsigned bitwise AND with a constant mask smaller than the extent. A signed remainder
+can be negative. Ordinary pointer parameters, including array parameters adjusted to
+pointers, have no array extent. These cases still require an unsafe block or a checked
+container. The checker continues to check both operands for unsafe operations and moves.
+
 ## Track ownership across moves
 
 Mark a class with `[[safety::owner]]` when transferring a value should prevent further use of
