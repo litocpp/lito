@@ -733,6 +733,23 @@ public:
         return true;
     }
 
+    auto TraverseTranslationUnitDecl(clang::TranslationUnitDecl* unit) -> bool {
+        const auto scope = unit->getASTContext().getTraversalScope();
+        if (scope.size() != 1 || scope.front() != unit)
+            return Visitor::TraverseTranslationUnitDecl(unit);
+
+        if (! shouldTraversePostOrder() && ! WalkUpFromTranslationUnitDecl(unit)) return false;
+        // Loading imported top-level declarations here also adds their module initializers to IR.
+        for (auto* child : unit->noload_decls()) {
+            if (! canIgnoreChildDeclWhileTraversingDeclContext(child) && ! TraverseDecl(child))
+                return false;
+        }
+        for (auto* attribute : unit->attrs()) {
+            if (! TraverseAttr(attribute)) return false;
+        }
+        return ! shouldTraversePostOrder() || WalkUpFromTranslationUnitDecl(unit);
+    }
+
     auto TraverseDecl(clang::Decl* node) -> bool {
         if (node == nullptr || node->isInvalidDecl() || node->isFromASTFile() ||
             (node->getLocation().isValid() && ! local(node->getLocation())))

@@ -92,6 +92,49 @@ def function(ir, name):
     return body
 
 
+def check_module_initializers(root, run, clang, ast, backend):
+    (root / "state.cppm").write_text("""\
+export module state;
+extern "C" int next_id();
+export int first = next_id();
+export template<class T> [[unsafe]] T bump(T n) { return n + 1; }
+""")
+    (root / "api.cppm").write_text("""\
+export module api;
+export import state;
+extern "C" int next_id();
+export int second = next_id();
+""")
+    flags = [*clang, "-O3", "-fmodules-reduced-bmi"]
+    for module in ("state", "api"):
+        run([*flags, ast, backend, "-c", f"{module}.cppm", f"-fmodule-output={module}.pcm",
+             "-o", f"{module}.o"], f"init-{module}")
+        flags.append(f"-fmodule-file={module}={module}.pcm")
+
+    (root / "init.cpp").write_text("""\
+import api;
+static int count;
+extern "C" int next_id() { return ++count; }
+int main() { return first != 1 || second != 2 || count != 2; }
+""")
+    for label, plugins in (("off", []), ("on", [ast, backend])):
+        output = f"init-{label}"
+        run([*flags, *plugins, "-S", "-emit-llvm", "init.cpp", "-o", f"{output}.ll"], output)
+        ir = (root / f"{output}.ll").read_text()
+        calls = re.findall(r"call void @(_ZGI\w+)\(", ir)
+        assert calls == ["_ZGIW3api"], (label, calls)
+        run([clang[0], f"{output}.ll", "api.o", "state.o", "-o", output], f"link-{output}")
+        run([root / output], f"run-{output}")
+
+    (root / "bad-init.cpp").write_text("""\
+import api;
+template<class T> T local(T n) { return bump(n); }
+int use() { return local(3); }
+""")
+    run([*flags, ast, backend, "-fsyntax-only", "bad-init.cpp"], "init-invalid",
+        "unsafe function call requires an unsafe block")
+
+
 def check_annotations(root, run, clang, ast, backend):
     source = root / "tag.cpp"
     source.write_text("""\
@@ -299,6 +342,7 @@ rtti = false
     (root / "probe.cpp").write_text(PROBE)
     clang = [llvm / "clang++", "-std=c++23", "-fno-exceptions"]
     check_annotations(root, run, clang, ast, backend)
+    check_module_initializers(root, run, clang, ast, backend)
     check_inferred(root, run, clang, ast, backend)
     compile_ir = [*clang, "-S", "-emit-llvm", "probe.cpp"]
     run([*compile_ir, "-O0", ast, backend, "-o", "proof-o0.ll"], "proof-o0")
