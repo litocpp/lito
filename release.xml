@@ -1,3 +1,18 @@
+<release version="0.8.22" date="2026-12-19">
+  <description>
+    <ul>
+      <li>Set host-tool = "both" to use a binary in build scripts and install it as a regular executable.</li>
+      <li>Map file macros such as __FILE__ to stable /local/ and /litocpp/ package paths by default. Debug information keeps the original paths.</li>
+      <li>Customize Registry paths with prefix-map-name and support Clang's -fmacro-prefix-map, -fdebug-prefix-map, and -ffile-prefix-map options.</li>
+      <li>Default SOURCE_DATE_EPOCH to 0 for tools and honor the caller's value during scanning, compilation, and linking.</li>
+      <li>Follow Clang's header search and preprocessor option order when scanning dependencies. Preserve ordered linker groups and repeated libraries.</li>
+      <li>Support -fveclib for selecting a vector math library in C and C++ builds.</li>
+      <li>Use --precompile-reduced-bmi for standard library modules when Clang supports it.</li>
+      <li>Track headers found by __has_include so builds using libstdc++ can reuse the shared compile cache across build directories.</li>
+      <li>Find llvm-config using Clang's resource directory when a compiler wrapper such as ccache has no adjacent llvm-config.</li>
+    </ul>
+  </description>
+</release>
 <release version="0.8.21" date="2026-12-16">
   <description>
     <ul>
