@@ -24,10 +24,24 @@ struct ManagedSourceEntry {
     ResolvedPackageSource source;
 };
 
+struct GitRepositoryId {
+    String      url;
+    String      hash_prefix;
+    Vec<String> keys;
+
+    static auto from_url(ref<str> url) -> SourceResult<GitRepositoryId>;
+};
+
+struct CachedGitRevision {
+    String  key;
+    PathBuf repository;
+    String  commit;
+};
+
 class EffectivePackageSource {
     RSTD_ENUM(EffectivePackageSource,
               (Path, (PathBuf root;)),
-              (Git, (String url; GitReference reference;)))
+              (Git, (GitRepositoryId repository; GitReference reference;)))
 };
 
 struct EffectiveSourceFetchRequest {
@@ -135,26 +149,13 @@ class SourceManager {
     auto select_effective_request(PackageSourceFetchRequest request)
         -> SourceResult<EffectiveSourceFetchRequest>;
 
-    auto git_checkout_receipt(ref<str> url, ref<str> commit) const -> String {
-        return rstd::format("lito-git-checkout-v1\n{}\n{}\n", url, commit);
-    }
+    auto cached_git_checkout(const GitRepositoryId& id, ref<str> commit)
+        -> SourceResult<Option<PathBuf>>;
 
-    auto reusable_git_checkout(const GitCacheLayout& layout,
-                               ref<str>              repository_key,
-                               ref<str>              url,
-                               ref<str>              commit) -> SourceResult<Option<PathBuf>>;
-
-    auto write_git_checkout_receipt(const GitCacheLayout& layout,
-                                    ref<str>              repository_key,
-                                    ref<str>              url,
-                                    ref<str>              commit) -> SourceResult<empty>;
-
-    auto cached_git_checkout(ref<str> url, ref<str> commit) -> SourceResult<Option<PathBuf>>;
-
-    auto prepared_exact_git_input(ref<str>         url,
-                                  Option<ref<str>> commit,
-                                  ref<str>         owner  = "Git"_str,
-                                  ref<str>         source = ""_str)
+    auto prepared_exact_git_input(const GitRepositoryId& id,
+                                  Option<ref<str>>       commit,
+                                  ref<str>               owner  = "Git"_str,
+                                  ref<str>               source = ""_str)
         -> SourceResult<Option<ResolvedGitInput>>;
 
     auto prepared_git_input(const EffectiveSourceFetchRequest& request)
@@ -170,28 +171,16 @@ class SourceManager {
         return Some(cache_session_->clone());
     }
 
-    auto repository_directory_key(ref<str> url) const -> SourceResult<String>;
-
-    auto repository(const GitCacheLayout& layout, ref<str> repository_key, ref<str> url)
-        -> SourceResult<PathBuf>;
-
-    auto object_exists(ref<rstd::path::Path> repository, ref<str> commit) -> SourceResult<bool>;
-
     auto fetch(ref<rstd::path::Path> repository, ref<str> url, ref<str> revision)
         -> SourceResult<String>;
 
-    auto rev_parse(ref<rstd::path::Path> repository, ref<str> revision) -> SourceResult<String>;
+    auto resolve_revision(const GitCacheLayout&  layout,
+                          const GitRepositoryId& id,
+                          const GitReference&    reference,
+                          Option<ref<str>>       exact) -> SourceResult<CachedGitRevision>;
 
-    auto resolve_commit(ref<rstd::path::Path>     repository,
-                        ref<str>                  url,
-                        const GitReference&       reference,
-                        Option<ref<GitSourcePin>> locked) -> SourceResult<String>;
-
-    auto checkout(const GitCacheLayout& layout,
-                  ref<str>              repository_key,
-                  ref<rstd::path::Path> repository,
-                  ref<str>              url,
-                  ref<str>              commit) -> SourceResult<PathBuf>;
+    auto checkout(const GitCacheLayout& layout, const CachedGitRevision& revision, ref<str> url)
+        -> SourceResult<PathBuf>;
 
     auto acquire_path_root(PathBuf source_root) -> SourceResult<usize>;
 
@@ -204,7 +193,8 @@ class SourceManager {
                              String              precise_commit,
                              PathBuf             checkout_root) -> SourceResult<usize>;
 
-    auto acquire_git(ref<str> url, const GitReference& reference) -> SourceResult<usize>;
+    auto acquire_git(const GitRepositoryId& id, const GitReference& reference)
+        -> SourceResult<usize>;
 
     auto acquire_effective(EffectivePackageSource source) -> SourceResult<usize>;
 
@@ -213,7 +203,7 @@ class SourceManager {
 
     auto external_source(usize index) const -> AcquiredSource;
 
-    auto resolve_git(ref<str> url, const GitReference& reference)
+    auto resolve_git(const GitRepositoryId& id, const GitReference& reference)
         -> SourceResult<ResolvedPackageSource>;
 
 public:

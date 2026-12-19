@@ -105,12 +105,20 @@ public:
         arguments.push("--git-dir"_Str);
         rstd_try(command::push_path(arguments, repository));
         arguments.push("config"_Str);
+        arguments.push("--local"_Str);
         arguments.push("--get"_Str);
         arguments.push("remote.origin.url"_Str);
         auto output = rstd_try(
             git_run(rstd::move(arguments), "Git cache remote inspection"_str, *environment_));
         if (output.exit_code != i32 {}) return Ok(Option<String> {});
         return Ok(Some(trim_ascii(rstd::move(output.standard_output))));
+    }
+
+    auto worktree_remote_origin(ref<rstd::path::Path> worktree) const
+        -> ToolResult<Option<String>> {
+        // Pin the Git directory so an empty checkout cannot inherit its parent's origin.
+        auto repository = rstd::path::PathBuf::from(worktree).join(".git"_str);
+        return remote_origin(repository.as_path());
     }
 
     auto set_remote_origin(ref<rstd::path::Path> repository, ref<str> url) const

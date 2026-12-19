@@ -74,6 +74,11 @@ struct SourceCacheState {
 export namespace lito::system
 {
 
+struct GitCheckoutPaths {
+    PathBuf directory;
+    PathBuf receipt;
+};
+
 class GitCacheLayout {
     PathBuf root_;
 
@@ -83,17 +88,26 @@ public:
     auto clone() const -> GitCacheLayout { return GitCacheLayout { root_.clone() }; }
 
     auto root() const noexcept -> ref<rstd::path::Path> { return root_.as_path(); }
+    auto database() const -> PathBuf { return join(root_.as_path(), "db"_str); }
     auto repository(ref<str> repository_key) const -> PathBuf {
-        return join(join(root_.as_path(), "db"_str).as_path(), repository_key);
+        return join(database().as_path(), repository_key);
     }
-    auto checkout(ref<str> repository_key, ref<str> commit) const -> PathBuf {
-        auto checkouts = join(root_.as_path(), "checkouts"_str);
-        return join(join(checkouts.as_path(), repository_key).as_path(), commit);
+    auto checkout_root(ref<str> repository_key) const -> PathBuf {
+        return join(join(root_.as_path(), "checkouts"_str).as_path(), repository_key);
     }
-    auto checkout_receipt(ref<str> repository_key, ref<str> commit) const -> PathBuf {
-        auto checkouts  = join(root_.as_path(), "checkouts"_str);
-        auto repository = join(checkouts.as_path(), repository_key);
-        return join(repository.as_path(), rstd::format("{}.lito-receipt", commit).as_str());
+    auto checkout(ref<str> repository_key, ref<str> commit_key) const -> PathBuf {
+        return checkout_paths(repository_key, commit_key).directory;
+    }
+    auto checkout_receipt(ref<str> repository_key, ref<str> commit_key) const -> PathBuf {
+        return checkout_paths(repository_key, commit_key).receipt;
+    }
+    auto checkout_paths(ref<str> repository_key, ref<str> commit_key) const -> GitCheckoutPaths {
+        auto repository = checkout_root(repository_key);
+        return GitCheckoutPaths {
+            .directory = join(repository.as_path(), commit_key),
+            .receipt =
+                join(repository.as_path(), rstd::format("{}.lito-receipt", commit_key).as_str()),
+        };
     }
 };
 

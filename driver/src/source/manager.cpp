@@ -74,21 +74,64 @@ auto source_tool_result(ref<str> operation, lito::tools::ToolResult<T> result) -
     return Ok(rstd::move(result).unwrap());
 }
 
+auto GitRepositoryId::from_url(ref<str> url) -> SourceResult<GitRepositoryId> {
+    auto source = url;
+    auto end    = source.len();
+    auto query  = source.find("?"_str);
+    if (query.is_some() && *query < end) end = *query;
+    auto fragment = source.find("#"_str);
+    if (fragment.is_some() && *fragment < end) end = *fragment;
+    source         = *source.get(usize {}, end);
+    auto component = ""_str;
+    auto scheme    = source.split_once("://"_str);
+    if (scheme.is_some()) {
+        auto path = scheme->get<1>().split_once("/"_str);
+        if (path.is_some()) component = path->get<1>();
+    } else {
+        component = source;
+    }
+    while (component.ends_with("/"_str)) {
+        component = *component.get(usize {}, component.len() - usize(1));
+    }
+    auto slash = component.rsplit_once("/"_str);
+    if (slash.is_some()) component = slash->get<1>();
+    if (slash.is_none() && scheme.is_none()) {
+        auto colon = component.rsplit_once(":"_str);
+        if (colon.is_some()) component = colon->get<1>();
+    }
+    auto without_suffix = component.strip_suffix(".git"_str);
+    if (without_suffix.is_some()) component = *without_suffix;
+
+    auto prefix = String::make();
+    for (auto value : component) {
+        if (prefix.len() == usize(32)) break;
+        const auto ascii = value.to_primitive();
+        const auto safe  = (ascii >= 'a' && ascii <= 'z') || (ascii >= 'A' && ascii <= 'Z') ||
+                           (ascii >= '0' && ascii <= '9') || ascii == '-' || ascii == '_';
+        prefix.push_ascii(safe ? static_cast<char>(ascii) : '-');
+    }
+    if (prefix.is_empty() || prefix.as_str() == "-"_str) {
+        prefix = "repository"_Str;
+    }
+    constexpr usize lengths[] = { usize(16), usize(32), usize(48) };
+    auto            digest    = rstd_try(licrypto::sha256_hex(url));
+    auto            keys      = Vec<String>::make();
+    for (auto length : lengths) {
+        keys.push(rstd::format("{}-{}", prefix.as_str(), *digest.as_str().get(usize {}, length)));
+    }
+    auto short_hash = *digest.as_str().get(usize {}, lengths[0]);
+    return Ok(GitRepositoryId { String::make(url), String::make(short_hash), rstd::move(keys) });
+}
+
 namespace lito::source
 {
-
-auto SourceManager::object_exists(ref<rstd::path::Path> repository, ref<str> commit)
-    -> SourceResult<bool> {
-    auto git = rstd_try(git_client());
-    return source_tool_result("inspect Git object"_str, git.commit_exists(repository, commit));
-}
 
 auto SourceManager::source_request_key(const EffectivePackageSource& source) -> String {
     if (source.is_Path()) {
         return rstd::format("path\n{}", source.as_Path().root.as_path());
     }
     const auto& git = source.as_Git();
-    return git_requirement_identity(git.url.as_str(), git.reference);
+    return git_requirement_identity(git.repository.url.as_str(), git.reference);
 }
 
 auto SourceManager::source_work_groups(const Vec<EffectiveSourceFetchRequest>& requests)
@@ -97,13 +140,14 @@ auto SourceManager::source_work_groups(const Vec<EffectiveSourceFetchRequest>& r
     auto git_groups = rstd::collections::BTreeMap<String, usize>::make();
     for (usize index {}; index < requests.len(); ++index) {
         if (requests[index].source.is_Git()) {
-            const auto& url      = requests[index].source.as_Git().url;
-            auto        existing = git_groups.get(url.as_str());
+            // Workers sharing a short directory key must agree on its owner before writing.
+            const auto& prefix   = requests[index].source.as_Git().repository.hash_prefix;
+            auto        existing = git_groups.get(prefix.as_str());
             if (existing.is_some()) {
                 groups[**existing].push(usize(index));
                 continue;
             }
-            git_groups.insert(url.clone(), groups.len());
+            git_groups.insert(prefix.clone(), groups.len());
         }
         auto group = Vec<usize>::make();
         group.push(usize(index));
@@ -275,11 +319,8 @@ auto SourceManager::select_effective_source(const PackageSourceRequirement& requ
     if (patch.is_some()) {
         return Ok(EffectivePackageSource::Path(rstd_try(canonical_path_source(*patch))));
     }
-    return Ok(EffectivePackageSource::Git(git.url.clone(),
-                                          GitReference {
-                                              .kind  = git.reference.kind,
-                                              .value = git.reference.value.clone(),
-                                          }));
+    return Ok(EffectivePackageSource::Git(rstd_try(GitRepositoryId::from_url(git.url.as_str())),
+                                          git.reference.clone()));
 }
 
 auto SourceManager::select_effective_request(PackageSourceFetchRequest request)
@@ -293,89 +334,98 @@ auto SourceManager::select_effective_request(PackageSourceFetchRequest request)
     });
 }
 
-auto SourceManager::reusable_git_checkout(const GitCacheLayout& layout,
-                                          ref<str>              repository_key,
-                                          ref<str>              url,
-                                          ref<str> commit) -> SourceResult<Option<PathBuf>> {
-    auto receipt  = layout.checkout_receipt(repository_key, commit);
-    auto metadata = rstd::fs::symlink_metadata(receipt.as_path());
-    if (metadata.is_err()) {
-        auto error = rstd::move(metadata).unwrap_err();
-        if (error.kind() == rstd::io::error::ErrorKind { rstd::io::error::ErrorKind::NotFound }) {
-            return Ok(Option<PathBuf> {});
+auto git_cache_metadata(ref<rstd::path::Path> path) -> SourceResult<Option<rstd::fs::Metadata>> {
+    auto metadata = rstd::fs::symlink_metadata(path);
+    if (metadata.is_ok()) return Ok(Some(rstd::move(metadata).unwrap()));
+    auto error = rstd::move(metadata).unwrap_err();
+    if (error.kind() == rstd::io::error::ErrorKind { rstd::io::error::ErrorKind::NotFound }) {
+        return Ok(None());
+    }
+    return Err(
+        SourceError::Io("inspect Git cache entry"_Str, PathBuf::from(path), rstd::move(error)));
+}
+
+enum class GitCheckoutState
+{
+    Vacant,
+    StaleReceipt,
+    Unverified,
+    Occupied,
+    Ready
+};
+
+auto inspect_git_checkout(const GitCheckoutPaths& paths, ref<str> expected)
+    -> SourceResult<GitCheckoutState> {
+    auto receipt = rstd_try(git_cache_metadata(paths.receipt.as_path()));
+    if (receipt.is_some()) {
+        if (! receipt->is_file()) {
+            return Err(SourceError::Message(rstd::format(
+                "Git checkout receipt '{}' must be an ordinary file", paths.receipt.as_path())));
         }
-        return Err(SourceError::Io("inspect Git checkout receipt"_Str,
-                                   PathBuf::from(receipt.as_path()),
-                                   rstd::move(error)));
-    }
-    if (! metadata->is_file()) {
-        return Err(SourceError::Message(
-            rstd::format("Git checkout receipt '{}' must be an ordinary file", receipt.as_path())));
-    }
-    auto contents = rstd::fs::read_to_string(receipt.as_path());
-    if (contents.is_err()) {
-        return Err(SourceError::Io("read Git checkout receipt"_Str,
-                                   PathBuf::from(receipt.as_path()),
-                                   rstd::move(contents).unwrap_err()));
-    }
-    if (contents->as_str() != git_checkout_receipt(url, commit).as_str()) {
-        return Ok(Option<PathBuf> {});
-    }
-    auto checkout          = layout.checkout(repository_key, commit);
-    auto checkout_metadata = rstd::fs::symlink_metadata(checkout.as_path());
-    if (checkout_metadata.is_err()) {
-        auto error = rstd::move(checkout_metadata).unwrap_err();
-        if (error.kind() == rstd::io::error::ErrorKind { rstd::io::error::ErrorKind::NotFound }) {
-            return Ok(Option<PathBuf> {});
+        auto contents = rstd::fs::read_to_string(paths.receipt.as_path());
+        if (contents.is_err()) {
+            return Err(SourceError::Io("read Git checkout receipt"_Str,
+                                       paths.receipt.clone(),
+                                       rstd::move(contents).unwrap_err()));
         }
-        return Err(SourceError::Io(
-            "inspect Git checkout"_Str, PathBuf::from(checkout.as_path()), rstd::move(error)));
+        if (contents->as_str() != expected) return Ok(GitCheckoutState::Occupied);
     }
-    if (! checkout_metadata->is_dir()) {
+    auto directory = rstd_try(git_cache_metadata(paths.directory.as_path()));
+    if (directory.is_none()) {
+        return Ok(receipt.is_some() ? GitCheckoutState::StaleReceipt : GitCheckoutState::Vacant);
+    }
+    if (! directory->is_dir()) {
         return Err(SourceError::Message(
-            rstd::format("Git checkout '{}' must be a directory", checkout.as_path())));
+            rstd::format("Git checkout '{}' must be a directory", paths.directory.as_path())));
     }
-    auto canonical = rstd::fs::canonicalize(checkout.as_path());
+    return Ok(receipt.is_some() ? GitCheckoutState::Ready : GitCheckoutState::Unverified);
+}
+
+auto canonical_git_checkout(ref<rstd::path::Path> checkout) -> SourceResult<PathBuf> {
+    auto canonical = rstd::fs::canonicalize(checkout);
     if (canonical.is_err()) {
         return Err(SourceError::Io("resolve Git checkout"_Str,
-                                   PathBuf::from(checkout.as_path()),
+                                   PathBuf::from(checkout),
                                    rstd::move(canonical).unwrap_err()));
     }
-    return Ok(Some(rstd::move(canonical).unwrap()));
+    return Ok(rstd::move(canonical).unwrap());
 }
 
-auto SourceManager::write_git_checkout_receipt(const GitCacheLayout& layout,
-                                               ref<str>              repository_key,
-                                               ref<str>              url,
-                                               ref<str> commit) -> SourceResult<empty> {
-    auto receipt = layout.checkout_receipt(repository_key, commit);
-    auto written = rstd::fs::write_atomic(receipt.as_path(),
-                                          git_checkout_receipt(url, commit).as_str().as_bytes());
-    if (written.is_err()) {
-        return Err(SourceError::Io("write Git checkout receipt"_Str,
-                                   PathBuf::from(receipt.as_path()),
-                                   rstd::move(written).unwrap_err()));
-    }
-    return Ok(empty {});
+auto git_checkout_receipt(ref<str> url, ref<str> commit) -> String {
+    return rstd::format("lito-git-checkout-v1\n{}\n{}\n", url, commit);
 }
 
-auto SourceManager::cached_git_checkout(ref<str> url, ref<str> commit)
+constexpr usize git_commit_lengths[] = { usize(12), usize(20), usize(40) };
+
+auto SourceManager::cached_git_checkout(const GitRepositoryId& id, ref<str> commit)
     -> SourceResult<Option<PathBuf>> {
+    if (! git_commit_is_valid(commit)) return Ok(None());
     auto session = rstd_try(source_cache_session());
     auto cache   = session.open_git_cache();
     if (cache.is_err()) return Err(rstd::into<SourceError>(rstd::move(cache).unwrap_err()));
-    auto layout         = rstd::move(cache).unwrap();
-    auto repository_key = rstd_try(repository_directory_key(url));
-    return reusable_git_checkout(layout, repository_key.as_str(), url, commit);
+    auto expected = git_checkout_receipt(id.url.as_str(), commit);
+    for (const auto& key : id.keys) {
+        auto parent   = cache->checkout_root(key.as_str());
+        auto metadata = rstd_try(git_cache_metadata(parent.as_path()));
+        if (metadata.is_none() || ! metadata->is_dir()) continue;
+        for (auto length : git_commit_lengths) {
+            auto paths = cache->checkout_paths(key.as_str(), *commit.get(usize {}, length));
+            if (rstd_try(inspect_git_checkout(paths, expected.as_str())) ==
+                GitCheckoutState::Ready) {
+                return Ok(Some(rstd_try(canonical_git_checkout(paths.directory.as_path()))));
+            }
+        }
+    }
+    return Ok(None());
 }
 
-auto SourceManager::prepared_exact_git_input(ref<str>         url,
-                                             Option<ref<str>> commit,
-                                             ref<str>         owner,
-                                             ref<str>         source)
+auto SourceManager::prepared_exact_git_input(const GitRepositoryId& id,
+                                             Option<ref<str>>       commit,
+                                             ref<str>               owner,
+                                             ref<str>               source)
     -> SourceResult<Option<ResolvedGitInput>> {
     if (commit.is_none()) return Ok(None());
-    auto bundled = rstd_try(bundle_checkout(url, *commit, owner, source));
+    auto bundled = rstd_try(bundle_checkout(id.url.as_str(), *commit, owner, source));
     if (bundled.is_some()) {
         return Ok(Some(ResolvedGitInput {
             .kind   = ResolvedGitInput::Kind::SourceBundle,
@@ -383,7 +433,7 @@ auto SourceManager::prepared_exact_git_input(ref<str>         url,
             .path   = rstd::move(bundled).unwrap(),
         }));
     }
-    auto cached = rstd_try(cached_git_checkout(url, *commit));
+    auto cached = rstd_try(cached_git_checkout(id, *commit));
     if (cached.is_none()) return Ok(None());
     return Ok(Some(ResolvedGitInput {
         .kind   = ResolvedGitInput::Kind::Cache,
@@ -395,12 +445,13 @@ auto SourceManager::prepared_exact_git_input(ref<str>         url,
 auto SourceManager::prepared_git_input(const EffectiveSourceFetchRequest& request)
     -> SourceResult<Option<ResolvedGitInput>> {
     if (! request.source.is_Git()) return Ok(None());
-    const auto& git       = request.source.as_Git();
-    auto        selection = rstd_try(select_git_source(options_, git.url.as_str(), git.reference));
-    auto        commit = selection.exact_commit.is_some() ? Some(selection.exact_commit->as_str())
-                                                          : Option<ref<str>> {};
+    const auto& git = request.source.as_Git();
+    auto        selection =
+        rstd_try(select_git_source(options_, git.repository.url.as_str(), git.reference));
+    auto commit = selection.exact_commit.is_some() ? Some(selection.exact_commit->as_str())
+                                                   : Option<ref<str>> {};
     return prepared_exact_git_input(
-        git.url.as_str(), commit, request.owner.as_str(), request.name.as_str());
+        git.repository, commit, request.owner.as_str(), request.name.as_str());
 }
 
 auto SourceManager::prepare_frontier_inputs(const Vec<EffectiveSourceFetchRequest>& requests)
@@ -426,15 +477,17 @@ auto SourceManager::prepare_frontier_inputs(const Vec<EffectiveSourceFetchReques
         const auto requirement = lito::tools::external_source_tool_requirement(
             lito::tools::HostToolCapability::GitCheckout,
             request.owner.is_empty() ? "Git"_str : request.owner.as_str(),
-            request.name.is_empty() ? request.source.as_Git().url.as_str() : request.name.as_str());
+            request.name.is_empty() ? request.source.as_Git().repository.url.as_str()
+                                    : request.name.as_str());
         if (resolver_ != nullptr) {
             resolver_->report_not_required(requirement, "Git checkout cache is reusable"_str);
         }
     }
     if (git_request.is_some() && git_.is_none()) {
         const auto& request = requests[*git_request];
-        (void)rstd_try(git_client(request.name.is_empty() ? request.source.as_Git().url.as_str()
-                                                          : request.name.as_str(),
+        (void)rstd_try(git_client(request.name.is_empty()
+                                      ? request.source.as_Git().repository.url.as_str()
+                                      : request.name.as_str(),
                                   request.owner.is_empty() ? "Git"_str : request.owner.as_str()));
     }
     return Ok(rstd::move(inputs));
@@ -457,87 +510,6 @@ auto SourceManager::source_cache_session() -> SourceResult<SourceCacheSession> {
     return Ok(cache_session_->clone());
 }
 
-auto SourceManager::repository_directory_key(ref<str> url) const -> SourceResult<String> {
-    auto source = url;
-    auto end    = source.len();
-    auto query  = source.find("?"_str);
-    if (query.is_some() && *query < end) end = *query;
-    auto fragment = source.find("#"_str);
-    if (fragment.is_some() && *fragment < end) end = *fragment;
-    source         = *source.get(usize {}, end);
-    auto component = ""_str;
-    auto scheme    = source.split_once("://"_str);
-    if (scheme.is_some()) {
-        auto path = scheme->get<1>().split_once("/"_str);
-        if (path.is_some()) component = path->get<1>();
-    } else {
-        component = source;
-    }
-    while (component.ends_with("/"_str)) {
-        component = *component.get(usize {}, component.len() - usize(1));
-    }
-    auto slash = component.rsplit_once("/"_str);
-    if (slash.is_some()) component = slash->get<1>();
-    if (slash.is_none() && scheme.is_none()) {
-        auto colon = component.rsplit_once(":"_str);
-        if (colon.is_some()) component = colon->get<1>();
-    }
-    auto without_suffix = component.strip_suffix(".git"_str);
-    if (without_suffix.is_some()) component = *without_suffix;
-
-    auto prefix = String::make();
-    for (auto value : component) {
-        if (prefix.len() == usize(48)) break;
-        const auto ascii = value.to_primitive();
-        const auto safe  = (ascii >= 'a' && ascii <= 'z') || (ascii >= 'A' && ascii <= 'Z') ||
-                           (ascii >= '0' && ascii <= '9') || ascii == '-' || ascii == '_';
-        prefix.push_ascii(safe ? static_cast<char>(ascii) : '-');
-    }
-    if (prefix.is_empty() || prefix.as_str() == "-"_str) {
-        prefix = "repository"_Str;
-    }
-    prefix.push('-');
-    prefix.push_str(rstd_try(licrypto::sha256_hex(url)).as_str());
-    return Ok(rstd::move(prefix));
-}
-
-auto SourceManager::repository(const GitCacheLayout& layout, ref<str> repository_key, ref<str> url)
-    -> SourceResult<PathBuf> {
-    auto database = PathBuf::from(layout.root()).join(PathBuf::from("db"_str).as_path());
-    auto created  = rstd::fs::create_dir_all(database.as_path());
-    if (created.is_err()) {
-        return Err(SourceError::Io("create Git database cache"_Str,
-                                   PathBuf::from(database.as_path()),
-                                   rstd::move(created).unwrap_err()));
-    }
-    auto repository = layout.repository(repository_key);
-    auto exists     = rstd::fs::exists(repository.as_path());
-    if (exists.is_err()) {
-        return Err(SourceError::Io("inspect Git cache repository"_Str,
-                                   PathBuf::from(repository.as_path()),
-                                   rstd::move(exists).unwrap_err()));
-    }
-    if (! *exists) {
-        auto git = rstd_try(git_client(url));
-        rstd_try(source_tool_result("initialize Git cache"_str,
-                                    git.initialize_bare(repository.as_path())));
-    }
-
-    auto git        = rstd_try(git_client(url));
-    auto configured = rstd_try(source_tool_result("inspect Git cache remote"_str,
-                                                  git.remote_origin(repository.as_path())));
-    if (configured.is_none()) {
-        rstd_try(source_tool_result("configure Git cache remote"_str,
-                                    git.set_remote_origin(repository.as_path(), url)));
-        configured = Some(String::make(url));
-    }
-    if (configured->as_str() != url) {
-        return Err(SourceError::Message(rstd::format(
-            "Git cache key collision between '{}' and '{}'", configured->as_str(), url)));
-    }
-    return Ok(rstd::move(repository));
-}
-
 auto SourceManager::fetch(ref<rstd::path::Path> repository, ref<str> url, ref<str> revision)
     -> SourceResult<String> {
     auto local_reference =
@@ -553,89 +525,130 @@ auto SourceManager::fetch(ref<rstd::path::Path> repository, ref<str> url, ref<st
     return Ok(rstd::move(local_reference));
 }
 
-auto SourceManager::rev_parse(ref<rstd::path::Path> repository, ref<str> revision)
-    -> SourceResult<String> {
-    auto git = rstd_try(git_client());
-    return source_tool_result("resolve Git source revision"_str,
-                              git.rev_parse_commit(repository, revision));
-}
-
-auto SourceManager::resolve_commit(ref<rstd::path::Path>     repository,
-                                   ref<str>                  url,
-                                   const GitReference&       reference,
-                                   Option<ref<GitSourcePin>> locked) -> SourceResult<String> {
-    if (locked.is_some()) {
-        auto present = object_exists(repository, (*locked)->commit.as_str());
-        if (present.is_err()) return Err(rstd::move(present).unwrap_err());
-        if (! *present) {
-            (void)rstd_try(fetch(repository, url, (*locked)->commit.as_str()));
-        }
-        return rev_parse(repository, (*locked)->commit.as_str());
-    }
-
-    auto revision = "HEAD"_Str;
+auto git_fetch_revision(const GitReference& reference, Option<ref<str>> exact) -> String {
+    if (exact.is_some()) return String::make(*exact);
     if (reference.kind == GitReferenceKind::Branch) {
-        revision = rstd::format("refs/heads/{}", reference.value.as_str());
-    } else if (reference.kind == GitReferenceKind::Tag) {
-        revision = rstd::format("refs/tags/{}", reference.value.as_str());
-    } else if (reference.kind == GitReferenceKind::Rev ||
-               reference.kind == GitReferenceKind::Commit) {
-        revision = reference.value.clone();
+        return rstd::format("refs/heads/{}", reference.value.as_str());
     }
-    auto fetched = rstd_try(fetch(repository, url, revision.as_str()));
-    return rev_parse(repository, fetched.as_str());
+    if (reference.kind == GitReferenceKind::Tag) {
+        return rstd::format("refs/tags/{}", reference.value.as_str());
+    }
+    if (reference.kind == GitReferenceKind::Rev) return reference.value.clone();
+    return "HEAD"_Str;
 }
 
-auto SourceManager::checkout(const GitCacheLayout& layout,
-                             ref<str>              repository_key,
-                             ref<rstd::path::Path> repository,
-                             ref<str>              url,
-                             ref<str>              commit) -> SourceResult<PathBuf> {
-    auto checkout = layout.checkout(repository_key, commit);
-    auto parent   = checkout.as_path().parent();
-    if (parent.is_none()) {
-        return Err(SourceError::Message("Git checkout cache has no parent directory"_Str));
-    }
-    auto created = rstd::fs::create_dir_all(*parent);
-    if (created.is_err()) {
-        return Err(SourceError::Io("create Git checkout cache"_Str,
-                                   PathBuf::from(*parent),
-                                   rstd::move(created).unwrap_err()));
-    }
-    auto exists = rstd::fs::exists(checkout.as_path());
-    if (exists.is_err()) {
-        return Err(SourceError::Io("inspect Git checkout"_Str,
-                                   PathBuf::from(checkout.as_path()),
-                                   rstd::move(exists).unwrap_err()));
-    }
-    if (*exists) {
-        auto reusable = rstd_try(reusable_git_checkout(layout, repository_key, url, commit));
-        if (reusable.is_some()) return Ok(rstd::move(reusable).unwrap());
-        auto git     = rstd_try(git_client());
-        auto current = rstd_try(
-            source_tool_result("inspect Git checkout"_str,
-                               git.try_head(checkout.as_path(), "Git checkout inspection"_str)));
-        if (current.is_some() && current->as_str() == commit) {
-            rstd_try(write_git_checkout_receipt(layout, repository_key, url, commit));
-            return Ok(rstd::move(checkout));
+auto SourceManager::resolve_revision(const GitCacheLayout&  layout,
+                                     const GitRepositoryId& id,
+                                     const GitReference&    reference,
+                                     Option<ref<str>> exact) -> SourceResult<CachedGitRevision> {
+    auto url = id.url.as_str();
+    auto git = rstd_try(git_client(url));
+    for (const auto& key : id.keys) {
+        auto path     = layout.repository(key.as_str());
+        auto metadata = rstd_try(git_cache_metadata(path.as_path()));
+        if (metadata.is_some()) {
+            if (! metadata->is_dir()) continue;
+            auto origin = rstd_try(source_tool_result("inspect Git cache remote"_str,
+                                                      git.remote_origin(path.as_path())));
+            if (origin.is_none() || origin->as_str() != url) continue;
         }
-        auto removed = rstd::fs::remove_dir_all(checkout.as_path());
-        if (removed.is_err()) {
-            return Err(SourceError::Io("recover Git checkout"_Str,
-                                       PathBuf::from(checkout.as_path()),
-                                       rstd::move(removed).unwrap_err()));
-        }
-    }
 
-    auto git = rstd_try(git_client());
-    rstd_try(source_tool_result("create Git source checkout"_str,
-                                git.clone_shared(repository, checkout.as_path())));
-    rstd_try(source_tool_result("configure Git source checkout remote"_str,
-                                git.set_worktree_remote_origin(checkout.as_path(), url)));
-    rstd_try(source_tool_result("checkout Git source commit"_str,
-                                git.checkout_detached(checkout.as_path(), commit)));
-    rstd_try(write_git_checkout_receipt(layout, repository_key, url, commit));
-    return Ok(rstd::move(checkout));
+        const auto present =
+            metadata.is_some() && exact.is_some() &&
+            rstd_try(source_tool_result("inspect Git object"_str,
+                                        git.commit_exists(path.as_path(), *exact)));
+        if (! present && options_.sources.network == NetworkPolicy::Offline) {
+            return Err(SourceError::Message(
+                rstd::format("offline source resolution cannot fetch Git source '{}'",
+                             git_requirement_identity(url, reference).as_str())));
+        }
+        if (metadata.is_none()) {
+            auto database = layout.database();
+            auto created  = rstd::fs::create_dir_all(database.as_path());
+            if (created.is_err()) {
+                return Err(SourceError::Io("create Git database cache"_Str,
+                                           rstd::move(database),
+                                           rstd::move(created).unwrap_err()));
+            }
+            rstd_try(source_tool_result("initialize Git cache"_str,
+                                        git.initialize_bare(path.as_path())));
+            rstd_try(source_tool_result("configure Git cache remote"_str,
+                                        git.set_remote_origin(path.as_path(), url)));
+        }
+        auto revision = git_fetch_revision(reference, exact);
+        if (! present) {
+            auto fetched = rstd_try(fetch(path.as_path(), url, revision.as_str()));
+            if (exact.is_none()) revision = rstd::move(fetched);
+        }
+        auto commit =
+            rstd_try(source_tool_result("resolve Git source revision"_str,
+                                        git.rev_parse_commit(path.as_path(), revision.as_str())));
+        return Ok(CachedGitRevision { key.clone(), rstd::move(path), rstd::move(commit) });
+    }
+    return Err(SourceError::Message(rstd::format("Git cache key collision for '{}'", url)));
+}
+
+auto SourceManager::checkout(const GitCacheLayout&    layout,
+                             const CachedGitRevision& revision,
+                             ref<str>                 url) -> SourceResult<PathBuf> {
+    auto git      = rstd_try(git_client());
+    auto commit   = revision.commit.as_str();
+    auto expected = git_checkout_receipt(url, commit);
+    auto parent   = layout.checkout_root(revision.key.as_str());
+    auto metadata = rstd_try(git_cache_metadata(parent.as_path()));
+    if (metadata.is_some() && ! metadata->is_dir()) {
+        return Err(SourceError::Message(
+            rstd::format("Git checkout root '{}' must be a directory", parent.as_path())));
+    }
+    for (auto length : git_commit_lengths) {
+        auto paths = layout.checkout_paths(revision.key.as_str(), *commit.get(usize {}, length));
+        auto directory = paths.directory.as_path();
+        auto state     = rstd_try(inspect_git_checkout(paths, expected.as_str()));
+        if (state == GitCheckoutState::Ready) return canonical_git_checkout(directory);
+        if (state == GitCheckoutState::Occupied) continue;
+        if (state == GitCheckoutState::Unverified) {
+            auto origin = rstd_try(source_tool_result("inspect Git checkout remote"_str,
+                                                      git.worktree_remote_origin(directory)));
+            if (origin.is_none() || origin->as_str() != url) continue;
+            auto current = rstd_try(
+                source_tool_result("inspect Git checkout"_str,
+                                   git.try_head(directory, "Git checkout inspection"_str)));
+            if (current.is_none() || current->as_str() != commit) continue;
+        } else {
+            if (state == GitCheckoutState::StaleReceipt) {
+                // A failed clone must not inherit a receipt for a removed checkout.
+                auto removed = rstd::fs::remove_file(paths.receipt.as_path());
+                if (removed.is_err()) {
+                    return Err(SourceError::Io("remove stale Git checkout receipt"_Str,
+                                               rstd::move(paths.receipt),
+                                               rstd::move(removed).unwrap_err()));
+                }
+            }
+            auto created = rstd::fs::create_dir_all(parent.as_path());
+            if (created.is_err()) {
+                return Err(SourceError::Io("create Git checkout cache"_Str,
+                                           rstd::move(parent),
+                                           rstd::move(created).unwrap_err()));
+            }
+            rstd_try(
+                source_tool_result("create Git source checkout"_str,
+                                   git.clone_shared(revision.repository.as_path(), directory)));
+            rstd_try(source_tool_result("configure Git source checkout remote"_str,
+                                        git.set_worktree_remote_origin(directory, url)));
+            rstd_try(source_tool_result("checkout Git source commit"_str,
+                                        git.checkout_detached(directory, commit)));
+        }
+        auto written =
+            rstd::fs::write_atomic(paths.receipt.as_path(), expected.as_str().as_bytes());
+        if (written.is_err()) {
+            return Err(SourceError::Io("write Git checkout receipt"_Str,
+                                       rstd::move(paths.receipt),
+                                       rstd::move(written).unwrap_err()));
+        }
+        return canonical_git_checkout(directory);
+    }
+    return Err(
+        SourceError::Message(rstd::format("Git checkout key collision for commit '{}'", commit)));
 }
 
 auto SourceManager::acquire_path_root(PathBuf source_root) -> SourceResult<usize> {
@@ -701,20 +714,16 @@ auto SourceManager::register_git_source(ref<str>            url,
     return Ok(index);
 }
 
-auto SourceManager::acquire_git(ref<str> url, const GitReference& reference)
+auto SourceManager::acquire_git(const GitRepositoryId& id, const GitReference& reference)
     -> SourceResult<usize> {
+    auto url         = id.url.as_str();
     auto request_key = git_requirement_identity(url, reference);
     auto requested   = source_requests_.get(request_key.as_str());
     if (requested.is_some()) return Ok(**requested);
-    auto selection = rstd_try(select_git_source(options_, url, reference));
-    auto pin       = Option<ref<GitSourcePin>> {};
-    if (selection.pin.is_some()) {
-        pin = Some(ref<GitSourcePin>::from_raw_parts(
-            rstd::addressof(options_.git_sources[*selection.pin])));
-    }
+    auto selection    = rstd_try(select_git_source(options_, url, reference));
     auto exact_commit = selection.exact_commit.is_some() ? Some(selection.exact_commit->as_str())
                                                          : Option<ref<str>> {};
-    auto input        = rstd_try(prepared_exact_git_input(url, exact_commit));
+    auto input        = rstd_try(prepared_exact_git_input(id, exact_commit));
     if (input.is_some()) {
         auto resolved   = rstd::move(input).unwrap();
         auto registered = rstd_try(register_git_source(
@@ -734,46 +743,11 @@ auto SourceManager::acquire_git(ref<str> url, const GitReference& reference)
     if (cache.is_err()) {
         return Err(rstd::into<SourceError>(rstd::move(cache).unwrap_err()));
     }
-    auto layout          = rstd::move(cache).unwrap();
-    auto repository_key  = rstd_try(repository_directory_key(url));
-    auto repository_path = rstd_try(repository(layout, repository_key.as_str(), url));
-    if (exact_commit.is_some()) {
-        auto present = rstd_try(object_exists(repository_path.as_path(), *exact_commit));
-        if (present) {
-            auto precise_commit = rstd_try(rev_parse(repository_path.as_path(), *exact_commit));
-            auto local          = rstd_try(checkout(layout,
-                                                    repository_key.as_str(),
-                                                    repository_path.as_path(),
-                                                    url,
-                                                    precise_commit.as_str()));
-            auto canonical      = rstd::fs::canonicalize(local.as_path());
-            if (canonical.is_err()) {
-                return Err(SourceError::Io("resolve Git checkout"_Str,
-                                           PathBuf::from(local.as_path()),
-                                           rstd::move(canonical).unwrap_err()));
-            }
-            auto registered = rstd_try(register_git_source(
-                url, reference, rstd::move(precise_commit), rstd::move(canonical).unwrap()));
-            source_requests_.insert(rstd::move(request_key), registered);
-            return Ok(registered);
-        }
-    }
-    if (options_.sources.network == NetworkPolicy::Offline) {
-        auto requirement = git_requirement_identity(url, reference);
-        return Err(SourceError::Message(rstd::format(
-            "offline source resolution cannot fetch Git source '{}'", requirement.as_str())));
-    }
-    auto precise_commit = rstd_try(resolve_commit(repository_path.as_path(), url, reference, pin));
-    auto local          = rstd_try(checkout(
-        layout, repository_key.as_str(), repository_path.as_path(), url, precise_commit.as_str()));
-    auto canonical      = rstd::fs::canonicalize(local.as_path());
-    if (canonical.is_err()) {
-        return Err(SourceError::Io("resolve Git checkout"_Str,
-                                   PathBuf::from(local.as_path()),
-                                   rstd::move(canonical).unwrap_err()));
-    }
-    auto registered = rstd_try(register_git_source(
-        url, reference, rstd::move(precise_commit), rstd::move(canonical).unwrap()));
+    auto layout     = rstd::move(cache).unwrap();
+    auto revision   = rstd_try(resolve_revision(layout, id, reference, exact_commit));
+    auto canonical  = rstd_try(checkout(layout, revision, url));
+    auto registered = rstd_try(
+        register_git_source(url, reference, rstd::move(revision.commit), rstd::move(canonical)));
     source_requests_.insert(rstd::move(request_key), registered);
     return Ok(registered);
 }
@@ -783,15 +757,17 @@ auto SourceManager::acquire_effective(EffectivePackageSource source) -> SourceRe
         return acquire_path_root(rstd::move(source).as_Path().root);
     }
     auto git = rstd::move(source).as_Git();
-    return acquire_git(git.url.as_str(), git.reference);
+    return acquire_git(git.repository, git.reference);
 }
 
 auto SourceManager::acquire_prepared_git(const EffectivePackageSource& source,
                                          ResolvedGitInput input) -> SourceResult<usize> {
     const auto& git         = source.as_Git();
-    auto        registered  = rstd_try(register_git_source(
-        git.url.as_str(), git.reference, rstd::move(input.commit), rstd::move(input.path)));
-    auto        request_key = git_requirement_identity(git.url.as_str(), git.reference);
+    auto        registered  = rstd_try(register_git_source(git.repository.url.as_str(),
+                                                           git.reference,
+                                                           rstd::move(input.commit),
+                                                           rstd::move(input.path)));
+    auto        request_key = git_requirement_identity(git.repository.url.as_str(), git.reference);
     source_requests_.insert(rstd::move(request_key), registered);
     return Ok(registered);
 }
@@ -805,21 +781,14 @@ auto SourceManager::external_source(usize index) const -> AcquiredSource {
     };
 }
 
-auto SourceManager::resolve_git(ref<str> url, const GitReference& reference)
+auto SourceManager::resolve_git(const GitRepositoryId& id, const GitReference& reference)
     -> SourceResult<ResolvedPackageSource> {
-    auto selection = rstd_try(select_git_source(options_, url, reference));
-    auto pin       = Option<ref<GitSourcePin>> {};
-    if (selection.pin.is_some()) {
-        pin = Some(ref<GitSourcePin>::from_raw_parts(
-            rstd::addressof(options_.git_sources[*selection.pin])));
-    }
+    auto url            = id.url.as_str();
+    auto selection      = rstd_try(select_git_source(options_, url, reference));
     auto precise_commit = String::make();
-    auto exact_commit   = selection.exact_commit.is_some() ? Some(selection.exact_commit->as_str())
-                                                           : Option<ref<str>> {};
-    if (exact_commit.is_some()) {
-        precise_commit = String::make(*exact_commit);
-    }
-    if (precise_commit.is_empty()) {
+    if (selection.exact_commit.is_some()) {
+        precise_commit = rstd::move(selection.exact_commit).unwrap();
+    } else {
         if (options_.materialization == SourceMaterializationPolicy::ExistingOnly) {
             return Err(SourceError::Message(
                 rstd::format("existing-only source resolution cannot materialize Git source '{}'",
@@ -830,24 +799,9 @@ auto SourceManager::resolve_git(ref<str> url, const GitReference& reference)
         if (cache.is_err()) {
             return Err(rstd::into<SourceError>(rstd::move(cache).unwrap_err()));
         }
-        auto layout          = rstd::move(cache).unwrap();
-        auto repository_key  = rstd_try(repository_directory_key(url));
-        auto repository_path = rstd_try(repository(layout, repository_key.as_str(), url));
-        if (exact_commit.is_some()) {
-            auto present = rstd_try(object_exists(repository_path.as_path(), *exact_commit));
-            if (present) {
-                precise_commit = rstd_try(rev_parse(repository_path.as_path(), *exact_commit));
-            }
-        }
-        if (precise_commit.is_empty() && options_.sources.network == NetworkPolicy::Offline) {
-            auto requirement = git_requirement_identity(url, reference);
-            return Err(SourceError::Message(rstd::format(
-                "offline source resolution cannot fetch Git source '{}'", requirement.as_str())));
-        }
-        if (precise_commit.is_empty()) {
-            precise_commit = rstd_try(
-                resolve_commit(repository_path.as_path(), url, reference, rstd::move(pin)));
-        }
+        auto layout    = rstd::move(cache).unwrap();
+        auto revision  = rstd_try(resolve_revision(layout, id, reference, None()));
+        precise_commit = rstd::move(revision.commit);
     }
     return Ok(ResolvedPackageSource {
         .identity = git_source_identity(url, precise_commit.as_str()),
@@ -868,7 +822,7 @@ auto SourceManager::resolve_external_source(const PackageSourceRequirement& requ
     auto source = rstd_try(select_effective_source(requirement, declaring_root));
     if (source.is_Git()) {
         const auto& git = source.as_Git();
-        return resolve_git(git.url.as_str(), git.reference);
+        return resolve_git(git.repository, git.reference);
     }
     auto acquired = rstd_try(acquire_path_root(rstd::move(source).as_Path().root));
     return Ok(clone_source(entries_[acquired].source));

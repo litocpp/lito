@@ -1,6 +1,7 @@
 #include <rstd/test/gtest.hpp>
 
 import rstd;
+import licrypto;
 import lito.tools;
 import rstd.test;
 import lito.driver;
@@ -461,7 +462,7 @@ TEST_F(GitSource, GitPatchManifestChangesConfiguredLock) {
         "name = \"changed\"\n"
         "source = \"archive+https://example.invalid/changed.tar.gz\"\n"
         "checksum = "
-        "\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\""_str));
+        "\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\""_str));
     EXPECT_FALSE(lock_text->as_str().contains(*url));
     EXPECT_FALSE(lock_text->as_str().contains(commit->as_str()));
     EXPECT_FALSE(lock_text->as_str().contains("url = "_str));
@@ -722,15 +723,19 @@ TEST_F(GitSource, GitUpdateRefreshesFloatingReferencesButKeepsCommitPins) {
         ASSERT_TRUE(repository_key.is_empty());
         repository_key = String::make(name.as_str());
     }
-    EXPECT_TRUE(repository_key.as_str().contains("git-resolution-"_str));
+    auto digest = licrypto::sha256_hex(*url).unwrap();
+    EXPECT_EQ(repository_key,
+              rstd::format("git-resolution-{}", *digest.as_str().get(usize {}, usize(16))));
     auto cached_repository = database.join(PathBuf::from(repository_key.as_str()).as_path());
     EXPECT_TRUE(
         rstd::fs::exists(cached_repository.join(PathBuf::from("HEAD"_str).as_path()).as_path())
             .unwrap());
-    auto checkout_root     = data_home.join(PathBuf::from("lito/git/checkouts"_str).as_path())
-                                 .join(PathBuf::from(repository_key.as_str()).as_path());
-    auto previous_checkout = checkout_root.join(PathBuf::from(previous->as_str()).as_path());
-    auto current_checkout  = checkout_root.join(PathBuf::from(current->as_str()).as_path());
+    auto checkout_root = data_home.join(PathBuf::from("lito/git/checkouts"_str).as_path())
+                             .join(PathBuf::from(repository_key.as_str()).as_path());
+    auto previous_checkout =
+        checkout_root.join(PathBuf::from(*previous->as_str().get(usize {}, usize(12))).as_path());
+    auto current_checkout =
+        checkout_root.join(PathBuf::from(*current->as_str().get(usize {}, usize(12))).as_path());
     EXPECT_TRUE(rstd::fs::exists(previous_checkout.as_path()).unwrap());
     EXPECT_TRUE(rstd::fs::exists(current_checkout.as_path()).unwrap());
     auto previous_origin = git_remote_origin(previous_checkout.as_path());
@@ -755,4 +760,135 @@ TEST_F(GitSource, GitUpdateRefreshesFloatingReferencesButKeepsCommitPins) {
     auto pinned_commit = resolved_git_commit(pinned_graph);
     ASSERT_TRUE(pinned_commit.is_some());
     EXPECT_EQ(*pinned_commit, previous->as_str());
+}
+
+auto acquire_cached_git(ref<rstd::path::Path>                 root,
+                        ref<str>                              url,
+                        ref<str>                              commit,
+                        lito::source::SourceResolutionOptions options = {}) {
+    using namespace lito::source;
+    auto environment = ResolvedProcessEnvironment::resolve(ProcessEnvironmentSpec {}).unwrap();
+    auto resolver    = lito::tools::ToolResolver(environment);
+    auto tools       = options.materialization == SourceMaterializationPolicy::ExistingOnly
+                           ? nullptr
+                           : rstd::addressof(resolver);
+    auto manager     = SourceManager(root, rstd::move(options), tools, environment);
+    return manager.acquire_external(
+        PackageSourceRequirement::Git(
+            String::make(url),
+            GitReference { .kind = GitReferenceKind::Commit, .value = String::make(commit) }),
+        root);
+}
+
+auto init_git_source(ref<rstd::path::Path> upstream) -> bool {
+    return rstd::fs::create_dir_all(upstream).is_ok() && git_succeeds(upstream, "init"_str) &&
+           git_succeeds(upstream,
+                        "-c"_str,
+                        "user.name=Test"_str,
+                        "-c"_str,
+                        "user.email=test@example.invalid"_str,
+                        "-c"_str,
+                        "commit.gpgsign=false"_str,
+                        "commit"_str,
+                        "--allow-empty"_str,
+                        "-m"_str,
+                        "first"_str);
+}
+
+TEST_F(GitSource, ShortDirectoryCollisionsPreserveOtherRepositoriesAndCheckouts) {
+    using namespace lito::source;
+    auto                     data = cache_root("collision"_str);
+    EnvironmentVariableGuard home("XDG_DATA_HOME"_str, *data.as_path().to_str());
+    auto                     name     = "01234567890123456789012345678901"_str;
+    auto                     upstream = source_root(rstd::format("{}-extra.git", name).as_str());
+    ASSERT_TRUE(init_git_source(upstream.as_path()));
+    auto url        = git_url(upstream.as_path()).unwrap();
+    auto commit     = git_revision(upstream.as_path(), "HEAD"_str).unwrap();
+    auto digest     = licrypto::sha256_hex(url.as_str()).unwrap();
+    auto short_key  = rstd::format("{}-{}", name, *digest.as_str().get(usize {}, usize(16)));
+    auto longer_key = rstd::format("{}-{}", name, *digest.as_str().get(usize {}, usize(32)));
+    auto layout     = GitCacheLayout(data.join(PathBuf::from("lito/git"_str).as_path()));
+    auto occupied   = layout.repository(short_key.as_str());
+    ASSERT_TRUE(rstd::fs::create_dir_all(occupied.as_path()).is_ok());
+    ASSERT_TRUE(git_succeeds(occupied.as_path(), "init"_str, "--bare"_str));
+    ASSERT_TRUE(
+        git_succeeds(occupied.as_path(), "remote"_str, "add"_str, "origin"_str, "other"_str));
+
+    auto first =
+        layout.checkout_paths(longer_key.as_str(), *commit.as_str().get(usize {}, usize(12)));
+    ASSERT_TRUE(rstd::fs::create_dir_all(first.directory.as_path()).is_ok());
+    auto other = String::make(*commit.as_str().get(usize {}, usize(39)));
+    other.push(commit.as_str().ends_with("0"_str) ? '1' : '0');
+    auto foreign = rstd::format("lito-git-checkout-v1\n{}\n{}\n", url.as_str(), other.as_str());
+    ASSERT_TRUE(rstd::fs::write(first.receipt.as_path(), foreign.as_str().as_bytes()).is_ok());
+
+    auto second =
+        layout.checkout_paths(longer_key.as_str(), *commit.as_str().get(usize {}, usize(20)));
+    ASSERT_TRUE(
+        git_succeeds(temp_root(), "clone"_str, url.as_str(), *second.directory.as_path().to_str()));
+    ASSERT_TRUE(git_succeeds(
+        second.directory.as_path(), "remote"_str, "set-url"_str, "origin"_str, "other"_str));
+
+    auto result = acquire_cached_git(temp_root(), url.as_str(), commit.as_str());
+    ASSERT_TRUE(result.is_ok());
+    auto selected = layout.checkout_paths(longer_key.as_str(), commit.as_str());
+    EXPECT_EQ(result->root.as_path(),
+              rstd::fs::canonicalize(selected.directory.as_path()).unwrap().as_path());
+    EXPECT_EQ(result->identity, rstd::format("git+{}#{}", url.as_str(), commit.as_str()));
+    EXPECT_EQ(git_remote_origin(occupied.as_path()).unwrap().as_str(), "other"_str);
+    EXPECT_EQ(git_remote_origin(second.directory.as_path()).unwrap().as_str(), "other"_str);
+    EXPECT_FALSE(rstd::fs::exists(second.receipt.as_path()).unwrap());
+    EXPECT_TRUE(rstd::fs::exists(first.directory.as_path()).unwrap());
+    EXPECT_EQ(rstd::fs::read_to_string(first.receipt.as_path()).unwrap(), foreign);
+    auto read_only =
+        SourceResolutionOptions { .materialization = SourceMaterializationPolicy::ExistingOnly };
+    auto cached = acquire_cached_git(temp_root(), url.as_str(), commit.as_str(), read_only.clone());
+    ASSERT_TRUE(cached.is_ok());
+    EXPECT_EQ(cached->root.as_path(), result->root.as_path());
+
+    ASSERT_TRUE(rstd::fs::remove_file(selected.receipt.as_path()).is_ok());
+    EXPECT_TRUE(
+        acquire_cached_git(temp_root(), url.as_str(), commit.as_str(), rstd::move(read_only))
+            .is_err());
+    EXPECT_FALSE(rstd::fs::exists(selected.receipt.as_path()).unwrap());
+    auto offline            = SourceResolutionOptions {};
+    offline.sources.network = NetworkPolicy::Offline;
+    auto repaired =
+        acquire_cached_git(temp_root(), url.as_str(), commit.as_str(), rstd::move(offline));
+    ASSERT_TRUE(repaired.is_ok());
+    EXPECT_EQ(repaired->root.as_path(), result->root.as_path());
+    EXPECT_EQ(rstd::fs::read_to_string(selected.receipt.as_path()).unwrap(),
+              rstd::format("lito-git-checkout-v1\n{}\n{}\n", url.as_str(), commit.as_str()));
+
+    ASSERT_TRUE(rstd::fs::write(selected.receipt.as_path(), foreign.as_str().as_bytes()).is_ok());
+    auto blocked = acquire_cached_git(temp_root(), url.as_str(), commit.as_str());
+    ASSERT_TRUE(blocked.is_err());
+    EXPECT_TRUE(
+        error_chain_text(blocked.unwrap_err()).as_str().contains("Git checkout key collision"_str));
+    EXPECT_EQ(rstd::fs::read_to_string(selected.receipt.as_path()).unwrap(), foreign);
+    EXPECT_EQ(git_revision(selected.directory.as_path(), "HEAD"_str).unwrap(), commit);
+}
+
+TEST_F(GitSource, UnverifiedDirectoryCannotInheritParentCheckout) {
+    auto                     data = cache_root("nested"_str);
+    EnvironmentVariableGuard home("XDG_DATA_HOME"_str, *data.as_path().to_str());
+    auto                     upstream = source_root("nested.git"_str);
+    ASSERT_TRUE(init_git_source(upstream.as_path()));
+    auto url    = git_url(upstream.as_path()).unwrap();
+    auto commit = git_revision(upstream.as_path(), "HEAD"_str).unwrap();
+    auto digest = licrypto::sha256_hex(url.as_str()).unwrap();
+    auto key    = rstd::format("nested-{}", *digest.as_str().get(usize {}, usize(16)));
+    auto layout = GitCacheLayout(data.join(PathBuf::from("lito/git"_str).as_path()));
+    auto parent = layout.checkout_root(key.as_str());
+    ASSERT_TRUE(git_succeeds(temp_root(), "clone"_str, url.as_str(), *parent.as_path().to_str()));
+    auto child = layout.checkout_paths(key.as_str(), *commit.as_str().get(usize {}, usize(12)));
+    ASSERT_TRUE(rstd::fs::create_dir_all(child.directory.as_path()).is_ok());
+
+    auto acquired = acquire_cached_git(temp_root(), url.as_str(), commit.as_str());
+    ASSERT_TRUE(acquired.is_ok());
+    EXPECT_FALSE(rstd::fs::exists(child.receipt.as_path()).unwrap());
+    auto longer = layout.checkout(key.as_str(), *commit.as_str().get(usize {}, usize(20)));
+    ASSERT_TRUE(rstd::fs::exists(longer.as_path()).unwrap());
+    EXPECT_EQ(acquired->root.as_path(),
+              rstd::fs::canonicalize(longer.as_path()).unwrap().as_path());
 }
