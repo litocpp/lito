@@ -1428,11 +1428,48 @@ TEST(ClangToolchain, AttachesResolvedCompilerPluginUsageToCompileIdentity) {
                                                     });
     ASSERT_TRUE(attached.is_ok());
     EXPECT_TRUE(has_argument(invocation.arguments, "-fplugin=fixture.so"_str));
+    EXPECT_FALSE(has_argument(invocation.arguments, "-fpass-plugin=fixture.so"_str));
     EXPECT_TRUE(has_argument(invocation.arguments, "-fplugin-arg-fixture-mode=define"_str));
     EXPECT_TRUE(has_argument(invocation.arguments, "-fplugin-arg-fixture-provider=fixture"_str));
     ASSERT_EQ(invocation.identity_inputs.len(), usize(1));
     EXPECT_EQ(invocation.identity_inputs[usize {}].as_str(), "fixture-plugin-identity"_str);
     EXPECT_NE(invocation.identity().as_str(), original_identity.as_str());
+}
+
+TEST(ClangToolchain, LoadsPluginPassOnlyForObjectGeneration) {
+    auto created = ClangToolchain::create(lito::config::ToolchainSpec {
+        .cxx = PathBuf::from("clang++"_str),
+        .ar  = PathBuf::from("llvm-ar"_str),
+    });
+    ASSERT_TRUE(created.is_ok());
+    auto toolchain  = rstd::move(created).unwrap();
+    auto invocation = CompileInvocation {
+        .arguments     = strings("clang++"_str, "-c"_str, "source.cpp"_str),
+        .staged_object = Some(PathBuf::from("object.o.building"_str)),
+    };
+    auto plain        = invocation.clone();
+    auto manual       = invocation.clone();
+    auto bmi          = invocation.clone();
+    bmi.staged_object = None();
+    bmi.staged_bmi    = Some(PathBuf::from("module.pcm.building"_str));
+    auto usage        = ResolvedCompilerPluginUsage {
+        .plugin   = PathBuf::from("both.so"_str),
+        .name     = "both"_Str,
+        .identity = "both"_Str,
+    };
+    ASSERT_TRUE(toolchain.attach_compile_plugin(plain, usage).is_ok());
+    usage.llvm_pass = true;
+    ASSERT_TRUE(toolchain.attach_compile_plugin(invocation, usage).is_ok());
+    EXPECT_NE(plain.identity().as_str(), invocation.identity().as_str());
+    EXPECT_TRUE(has_argument(invocation.arguments, "-fpass-plugin=both.so"_str));
+    auto frontend = ClangToolchain::analysis_arguments(invocation);
+    EXPECT_TRUE(has_argument(frontend, "-fplugin=both.so"_str));
+    EXPECT_FALSE(has_argument(frontend, "-fpass-plugin=both.so"_str));
+    manual.arguments.push("-fpass-plugin=both.so"_Str);
+    ASSERT_TRUE(toolchain.attach_compile_plugin(manual, usage).is_ok());
+    EXPECT_EQ(manual.arguments.len(), invocation.arguments.len());
+    ASSERT_TRUE(toolchain.attach_compile_plugin(bmi, usage).is_ok());
+    EXPECT_FALSE(has_argument(bmi.arguments, "-fpass-plugin=both.so"_str));
 }
 
 TEST(ClangToolchain, TracksPluginOutputsWithoutWritingDuringAnalysis) {

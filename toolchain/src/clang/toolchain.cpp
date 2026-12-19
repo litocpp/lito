@@ -1273,6 +1273,20 @@ auto ClangToolchain::attach_compile_plugin(CompileInvocation&                 in
                                            const ResolvedCompilerPluginUsage& usage) const
     -> ToolchainResult<empty> {
     rstd_try(append_plugin_arguments(invocation.arguments, usage));
+    if (usage.llvm_pass && invocation.staged_object.is_some()) {
+        const auto path   = usage.plugin.as_path().to_str().unwrap();
+        bool       loaded = false;
+        for (const auto& argument : invocation.arguments) {
+            auto existing = argument.as_str().strip_prefix("-fpass-plugin="_str);
+            if (existing && *existing == path) {
+                loaded = true;
+                break;
+            }
+        }
+        if (! loaded)
+            rstd_try(toolchain::command::push_path_option(
+                invocation.arguments, "-fpass-plugin="_str, usage.plugin.as_path()));
+    }
     invocation.identity_inputs.push(usage.identity.clone());
     invocation.shared_cache_inputs.push(usage.plugin.clone());
     invocation.relocatable_cache_arguments.clear();
@@ -1339,6 +1353,7 @@ auto ClangToolchain::analysis_arguments(const CompileInvocation& invocation) -> 
         } else if (argument != toolchain::clang_options::COMPILE &&
                    argument != toolchain::clang_options::PRECOMPILE_REDUCED_BMI &&
                    ! argument.starts_with(toolchain::clang_options::MODULE_OUTPUT) &&
+                   ! argument.starts_with("-fpass-plugin="_str) &&
                    argument != toolchain::clang_options::EMBED_ALL_FILES) {
             arguments.push(invocation.arguments[i].clone());
         }

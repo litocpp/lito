@@ -118,9 +118,10 @@ auto safety_artifact_path(ref<rstd::path::Path> root, ref<str> digest, ref<str> 
 
 auto safety_usage(PathBuf artifact, ref<str> key, ref<str> digest) -> ResolvedCompilerPluginUsage {
     return ResolvedCompilerPluginUsage {
-        .plugin   = rstd::move(artifact),
-        .name     = "safety"_Str,
-        .identity = rstd::format("lito-safety-plugin-v1\n{}\n{}", key, digest),
+        .plugin    = rstd::move(artifact),
+        .name      = "safety"_Str,
+        .identity  = rstd::format("lito-safety-plugin-v2\n{}\n{}", key, digest),
+        .llvm_pass = true,
     };
 }
 

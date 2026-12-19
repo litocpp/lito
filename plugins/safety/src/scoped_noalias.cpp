@@ -1,14 +1,6 @@
 module;
-
 #include <clang/AST/ParentMapContext.h>
-#include <llvm/Analysis/ValueTracking.h>
-#include <llvm/IR/IRBuilder.h>
-#include <llvm/IR/Instructions.h>
-#include <llvm/IR/MDBuilder.h>
-#include <llvm/IR/PassManager.h>
-#include <llvm/Passes/PassBuilder.h>
-#include <llvm/Plugins/PassPlugin.h>
-#include <llvm/Transforms/Utils/Mem2Reg.h>
+#include <clang/AST/Mangle.h>
 
 module safety;
 
@@ -19,22 +11,11 @@ import :scoped_noalias;
 
 namespace safety_plugin
 {
-
 namespace
 {
 
-constexpr llvm::StringLiteral begin_name = "__lito_safety_noalias_begin";
-constexpr llvm::StringLiteral end_name   = "__lito_safety_noalias_end";
-
-struct ScopeKey {
-    std::string   function;
-    std::uint64_t id;
-
-    auto operator<=>(const ScopeKey&) const = default;
-};
-
 // The Clang AST action and the LLVM pipeline run on the same frontend thread.
-thread_local std::set<ScopeKey> approved_scopes;
+thread_local ScopeProofs approved_scopes;
 
 template<class Parent, class Child>
 auto parent_of(clang::ASTContext& context, const Child& child) -> const Parent* {
@@ -66,7 +47,7 @@ auto scope_block(clang::ASTContext& context, const clang::CallExpr& call)
     return ScopeBlock { function, block, branch };
 }
 
-auto is_scalar(clang::ASTContext& context, clang::QualType type) -> bool {
+auto marker_scalar(clang::ASTContext& context, clang::QualType type) -> bool {
     return context.hasSameUnqualifiedType(type, context.UnsignedIntTy) &&
            ! type.isVolatileQualified() && type.getAddressSpace() == clang::LangAS::Default &&
            context.getTypeSize(type) == 32 && context.getTypeAlign(type) == 32;
@@ -82,10 +63,20 @@ auto valid_marker(clang::ASTContext& context, const clang::FunctionDecl& decl, b
     const auto write = decl.getParamDecl(1)->getType();
     const auto read  = decl.getParamDecl(2)->getType();
     return write->isLValueReferenceType() && read->isLValueReferenceType() &&
-           is_scalar(context, write->getPointeeType()) &&
-           is_scalar(context, read->getPointeeType()) &&
+           marker_scalar(context, write->getPointeeType()) &&
+           marker_scalar(context, read->getPointeeType()) &&
            ! write->getPointeeType().isConstQualified() &&
            read->getPointeeType().isConstQualified();
+}
+
+auto is_scalar(clang::ASTContext& context, clang::QualType type) -> bool {
+    if (type.isNull() || type->isDependentType() || type.isVolatileQualified() ||
+        type.getAddressSpace() != clang::LangAS::Default ||
+        (! type->isIntegerType() && ! type->isRealFloatingType()) || type->isBooleanType())
+        return false;
+    const auto bits = context.getTypeSize(type);
+    return (bits == 8 || bits == 16 || bits == 32 || bits == 64) &&
+           context.getTypeAlign(type) >= bits;
 }
 
 auto known_storage_expression(const clang::Expr& expression) -> bool {
@@ -93,8 +84,7 @@ auto known_storage_expression(const clang::Expr& expression) -> bool {
     if (const auto* reference = llvm::dyn_cast<clang::DeclRefExpr>(spelled)) {
         const auto* variable = llvm::dyn_cast<clang::VarDecl>(reference->getDecl());
         return variable && (! variable->getType()->isReferenceType() ||
-                            (llvm::isa<clang::ParmVarDecl>(variable) &&
-                             variable->getType()->isLValueReferenceType()));
+                            variable->getType()->isLValueReferenceType());
     }
     if (const auto* member = llvm::dyn_cast<clang::MemberExpr>(spelled))
         return ! member->isArrow() && known_storage_expression(*member->getBase());
@@ -123,7 +113,9 @@ auto proven_place(clang::ASTContext&         context,
             return std::nullopt;
         selected = field->getType();
     }
-    if (! is_scalar(context, selected)) return std::nullopt;
+    if (! is_scalar(context, selected) ||
+        ! context.hasSameUnqualifiedType(selected, expression.getType()))
+        return std::nullopt;
     return place;
 }
 
@@ -157,22 +149,20 @@ auto guarded_disjoint(const ScopeBlock& scope, const Place& write, const Place& 
     return (left == write.root && right == read.root) || (left == read.root && right == write.root);
 }
 
+auto disjoint(const ScopeBlock& scope, const Place& write, const Place& read) -> bool {
+    if (overlap(write, read) != Overlap::Disjoint) return false;
+    if (write.root == read.root ||
+        (! write.root->getType()->isReferenceType() && ! read.root->getType()->isReferenceType()))
+        return true;
+    return guarded_disjoint(scope, write, read);
+}
+
 auto disjoint(clang::ASTContext& context, const ScopeBlock& scope, const clang::CallExpr& begin)
     -> bool {
     auto write = proven_place(context, *scope.function, *begin.getArg(1));
     auto read  = proven_place(context, *scope.function, *begin.getArg(2));
-    if (! write || ! read || overlap(*write, *read) != Overlap::Disjoint) return false;
-    if (write->root == read->root ||
-        (! write->root->getType()->isReferenceType() && ! read->root->getType()->isReferenceType()))
-        return true;
-    return guarded_disjoint(scope, *write, *read);
+    return write && read && disjoint(scope, *write, *read);
 }
-
-template<class Site>
-struct MarkerPair {
-    Site begin {};
-    Site end {};
-};
 
 auto append_marker(MarkerPair<const clang::CallExpr*>& pair,
                    const clang::CallExpr&              call,
@@ -235,126 +225,97 @@ auto lookup_markers(clang::CompilerInstance&               compiler,
     return proofs;
 }
 
-auto collect_ir_markers(llvm::Module&                                    module,
-                        const std::set<ScopeKey>&                        proofs,
-                        std::map<ScopeKey, MarkerPair<llvm::CallInst*>>& pairs,
-                        llvm::StringRef                                  name,
-                        bool                                             begin) -> bool {
-    auto* marker = module.getFunction(name);
-    if (! marker || marker->use_empty()) return true;
-    for (auto* user : marker->users()) {
-        auto* call = llvm::dyn_cast<llvm::CallInst>(user);
-        if (! call || call->getCalledFunction() != marker || call->arg_size() != (begin ? 3u : 1u))
-            return false;
-        const auto* id = llvm::dyn_cast<llvm::ConstantInt>(call->getArgOperand(0));
-        if (! id || ! id->getType()->isIntegerTy(64)) return false;
-        auto key = ScopeKey { call->getFunction()->getName().str(), id->getZExtValue() };
-        if (! proofs.contains(key)) return false;
-        auto& pair  = pairs[key];
-        auto& entry = begin ? pair.begin : pair.end;
-        if (entry) return false;
-        entry = call;
+auto address_of(const clang::ASTContext& context, const Place& place) -> StorageAddress {
+    const auto*   parameter = llvm::dyn_cast<clang::ParmVarDecl>(place.root);
+    std::uint64_t offset    = 0;
+    auto          type      = place.root->getType().getNonReferenceType();
+    for (const auto& step : place.path) {
+        offset += context.getFieldOffset(step.field);
+        type = step.field->getType();
     }
-    return true;
+    return { parameter ? static_cast<int>(parameter->getFunctionScopeIndex()) : -1,
+             offset / context.getCharWidth(),
+             context.getTypeSize(type) / context.getCharWidth() };
 }
 
-auto same_address(const llvm::Value* left, const llvm::Value* right, const llvm::DataLayout& layout)
-    -> bool {
-    if (left == right) return true;
-    if (left->getType() != right->getType()) return false;
-    std::int64_t left_offset  = 0;
-    std::int64_t right_offset = 0;
-    const auto*  left_base =
-        llvm::GetPointerBaseWithConstantOffset(left, left_offset, layout, false);
-    const auto* right_base =
-        llvm::GetPointerBaseWithConstantOffset(right, right_offset, layout, false);
-    return left_base == right_base && left_offset == right_offset;
-}
-
-auto lower_scope(const MarkerPair<llvm::CallInst*>& pair, const llvm::DataLayout& layout) -> bool {
-    auto* begin = pair.begin;
-    auto* end   = pair.end;
-    if (! begin || ! end || begin->getParent() != end->getParent() || ! begin->comesBefore(end))
-        return false;
-    const auto* write = begin->getArgOperand(1);
-    const auto* read  = begin->getArgOperand(2);
-    if (! write->getType()->isPointerTy() || ! read->getType()->isPointerTy() ||
-        same_address(write, read, layout))
-        return false;
-    llvm::SmallVector<llvm::LoadInst*, 4>  loads;
-    llvm::SmallVector<llvm::StoreInst*, 4> stores;
-    for (auto* instruction = begin->getNextNode(); instruction != end;
-         instruction       = instruction->getNextNode()) {
-        if (auto* load = llvm::dyn_cast<llvm::LoadInst>(instruction)) {
-            if (! load->isSimple() || ! load->getType()->isIntegerTy(32) ||
-                ! same_address(load->getPointerOperand(), read, layout))
-                return false;
-            loads.push_back(load);
-        } else if (auto* store = llvm::dyn_cast<llvm::StoreInst>(instruction)) {
-            if (! store->isSimple() || ! store->getValueOperand()->getType()->isIntegerTy(32) ||
-                ! same_address(store->getPointerOperand(), write, layout))
-                return false;
-            stores.push_back(store);
-        } else if (llvm::isa<llvm::CallBase>(instruction) || instruction->mayReadOrWriteMemory()) {
-            return false;
-        }
-    }
-    if (loads.empty() || stores.empty()) return false;
-
-    auto&           context = begin->getContext();
-    llvm::MDBuilder builder(context);
-    auto*           domain = builder.createAnonymousAliasScopeDomain("Lito Safety");
-    auto*           scope  = builder.createAnonymousAliasScope(domain, "proven disjoint borrow");
-    auto*           list   = llvm::MDNode::get(context, { scope });
-    llvm::IRBuilder<>(begin).CreateNoAliasScopeDeclaration(list);
-    auto tag = [list](llvm::Instruction& instruction, unsigned kind) {
-        instruction.setMetadata(kind,
-                                llvm::MDNode::concatenate(instruction.getMetadata(kind), list));
+// Candidate accesses must resolve to direct storage. A different parameter name
+// alone is not evidence that two references point at different bytes.
+auto infer_region(const ScopeBlock& scope, std::set<AliasProof>& result) -> void {
+    const auto&                 function = *scope.function;
+    auto&                       context  = function.getASTContext();
+    llvm::SmallVector<Place, 4> reads, writes;
+    const auto                  access = [&](const clang::Expr* expression, auto& places) {
+        if (auto place = proven_place(context, function, *expression);
+            place && ! llvm::is_contained(places, *place))
+            places.push_back(std::move(*place));
     };
-    for (auto* load : loads) tag(*load, llvm::LLVMContext::MD_alias_scope);
-    for (auto* store : stores) tag(*store, llvm::LLVMContext::MD_noalias);
-    begin->eraseFromParent();
-    end->eraseFromParent();
-    return true;
-}
-
-class ScopedNoAliasPass : public llvm::PassInfoMixin<ScopedNoAliasPass> {
-public:
-    static auto isRequired() -> bool { return true; }
-
-    auto run(llvm::Module& module, llvm::ModuleAnalysisManager& analyses)
-        -> llvm::PreservedAnalyses {
-        const auto                                      proofs = std::exchange(approved_scopes, {});
-        std::map<ScopeKey, MarkerPair<llvm::CallInst*>> pairs;
-        if (! collect_ir_markers(module, proofs, pairs, begin_name, true) ||
-            ! collect_ir_markers(module, proofs, pairs, end_name, false)) {
-            module.getContext().emitError(
-                "safety: scoped noalias IR marker lacks a matching proof");
-            return llvm::PreservedAnalyses::all();
+    const auto inspect = [&](auto&& self, const clang::Stmt* node) -> void {
+        if (! node || llvm::isa<clang::LambdaExpr, clang::CompoundStmt, clang::IfStmt>(node))
+            return;
+        if (const auto* cast = llvm::dyn_cast<clang::ImplicitCastExpr>(node);
+            cast && cast->getCastKind() == clang::CK_LValueToRValue)
+            access(cast->getSubExpr(), reads);
+        if (const auto* assignment = llvm::dyn_cast<clang::BinaryOperator>(node);
+            assignment && assignment->getOpcode() == clang::BO_Assign)
+            access(assignment->getLHS(), writes);
+        for (const auto* child : node->children()) self(self, child);
+    };
+    for (const auto* statement : scope.block->body()) {
+        if (const auto* branch = llvm::dyn_cast<clang::IfStmt>(statement)) {
+            if (const auto* block = llvm::dyn_cast<clang::CompoundStmt>(branch->getThen()))
+                infer_region({ &function, block, branch }, result);
+        } else if (llvm::isa<clang::DeclStmt, clang::Expr, clang::ReturnStmt>(statement)) {
+            inspect(inspect, statement);
         }
-        if (pairs.empty()) return llvm::PreservedAnalyses::all();
-        auto& functions =
-            analyses.getResult<llvm::FunctionAnalysisManagerModuleProxy>(module).getManager();
-        llvm::SmallPtrSet<llvm::Function*, 4> promoted;
-        for (const auto& [key, pair] : pairs) {
-            if (pair.begin) {
-                auto& function = *pair.begin->getFunction();
-                if (promoted.insert(&function).second) {
-                    auto preserved = llvm::PromotePass().run(function, functions);
-                    functions.invalidate(function, preserved);
-                }
-            }
-            if (! lower_scope(pair, module.getDataLayout())) {
-                module.getContext().emitError(
-                    "safety: cannot map scoped noalias proof to the marked IR accesses");
-                return llvm::PreservedAnalyses::none();
-            }
-        }
-        return llvm::PreservedAnalyses::none();
     }
-};
+    for (const auto& write : writes) {
+        for (const auto& read : reads) {
+            if (! disjoint(scope, write, read)) continue;
+            auto out = address_of(context, write);
+            auto in  = address_of(context, read);
+            if (out.bytes != in.bytes) continue;
+            if (out.parameter < 0 || in.parameter < 0) {
+                if (out.parameter < 0 && in.parameter < 0)
+                    result.insert(
+                        { write.root == read.root ? Separation::Fields : Separation::Locals,
+                          out,
+                          in });
+            } else if (write.root->getType()->isLValueReferenceType() &&
+                       read.root->getType()->isLValueReferenceType()) {
+                result.insert({ write.root == read.root ? Separation::Fields : Separation::Guarded,
+                                out,
+                                in });
+            }
+        }
+    }
+}
 
 } // namespace
+
+auto infer_scoped_noalias(const clang::FunctionDecl& function) -> void {
+    if (function.isImplicit() || ! function.getIdentifier() || function.isVariadic() ||
+        function.hasAttr<clang::AsmLabelAttr>() ||
+        (llvm::isa<clang::CXXMethodDecl>(function) &&
+         ! llvm::cast<clang::CXXMethodDecl>(function).isStatic()))
+        return;
+    const auto* block = llvm::dyn_cast_or_null<clang::CompoundStmt>(function.getBody());
+    if (! block || block->body_empty()) return;
+    const auto result = function.getReturnType();
+    if (! result->isVoidType() && ! result->isScalarType()) return;
+    for (const auto* parameter : function.parameters()) {
+        auto type = parameter->getType();
+        if (! type->isLValueReferenceType() && ! type->isScalarType()) return;
+    }
+    std::set<AliasProof> candidates;
+    infer_region({ &function, block, nullptr }, candidates);
+    if (candidates.empty()) return;
+    auto name = clang::ASTNameGenerator(function.getASTContext()).getName(&function);
+    if (! name.empty()) approved_scopes.inferred.emplace(std::move(name), std::move(candidates));
+}
+
+auto take_scoped_noalias_proofs() -> ScopeProofs {
+    return std::exchange(approved_scopes, {});
+}
 
 auto is_scoped_noalias_marker(const clang::FunctionDecl& declaration) -> bool {
     const auto* name = declaration.getIdentifier();
@@ -362,27 +323,14 @@ auto is_scoped_noalias_marker(const clang::FunctionDecl& declaration) -> bool {
 }
 
 auto reset_scoped_noalias_proofs() -> void {
-    approved_scopes.clear();
+    approved_scopes = {};
 }
 
 auto publish_scoped_noalias_proofs(clang::CompilerInstance&               compiler,
                                    llvm::ArrayRef<const clang::CallExpr*> markers) -> void {
     if (markers.empty() || compiler.getDiagnostics().hasErrorOccurred()) return;
     auto proofs = lookup_markers(compiler, markers);
-    if (! compiler.getDiagnostics().hasErrorOccurred()) approved_scopes = std::move(proofs);
+    if (! compiler.getDiagnostics().hasErrorOccurred()) approved_scopes.marked = std::move(proofs);
 }
 
 } // namespace safety_plugin
-
-extern "C" LLVM_ALWAYS_EXPORT LLVM_ATTRIBUTE_WEAK auto llvmGetPassPluginInfo()
-    -> llvm::PassPluginLibraryInfo {
-    return { LLVM_PLUGIN_API_VERSION,
-             "LitoSafetyScopedNoAlias",
-             LLVM_VERSION_STRING,
-             [](llvm::PassBuilder& builder) {
-                 builder.registerPipelineStartEPCallback(
-                     [](llvm::ModulePassManager& passes, llvm::OptimizationLevel) {
-                         passes.addPass(safety_plugin::ScopedNoAliasPass());
-                     });
-             } };
-}

@@ -8,6 +8,7 @@ standard = "c++23"
 module = "safety"
 sources = [
     "src/lib.cppm",
+    "src/annotations.cppm",
     "src/borrow.cppm",
     "src/borrow_escape.cppm",
     "src/checker.cppm",
@@ -34,6 +35,7 @@ sources = [
     "src/type_state.cpp",
     "src/loans.cpp",
     "src/scoped_noalias.cpp",
+    "src/ir.cpp",
     "src/coroutine_frame.cpp",
     "src/coroutine_task.cpp",
 ]

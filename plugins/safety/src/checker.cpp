@@ -2,6 +2,7 @@ module safety;
 
 import std;
 import lito.plugin;
+import :annotations;
 import :borrow;
 import :checker;
 import :effects;
@@ -14,7 +15,7 @@ namespace safety_plugin
 
 auto has_unsafe_annotation(const clang::Decl& declaration) -> bool {
     for (const auto* attribute : declaration.specific_attrs<clang::AnnotateAttr>())
-        if (attribute->getAnnotation() == "unsafe") return true;
+        if (annotation_name(*attribute) == "unsafe") return true;
     return false;
 }
 
@@ -720,6 +721,8 @@ public:
 
     auto publish_scope_proofs() const -> void {
         publish_scoped_noalias_proofs(compiler_, scope_markers_);
+        if (compiler_.getDiagnostics().hasErrorOccurred()) return;
+        for (const auto& entry : checks_) infer_scoped_noalias(*entry.function);
     }
 
     auto shouldVisitTemplateInstantiations() const -> bool { return true; }

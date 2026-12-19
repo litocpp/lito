@@ -2,6 +2,7 @@ module safety;
 
 import std;
 import lito.plugin;
+import :annotations;
 import :borrow;
 import :borrow_escape;
 import :loans;
@@ -15,7 +16,7 @@ namespace
 
 auto has_loan_annotation(const clang::FunctionDecl& function, llvm::StringRef name) -> bool {
     return llvm::any_of(function.specific_attrs<clang::AnnotateAttr>(), [&](const auto* attr) {
-        return attr->getAnnotation() == name;
+        return annotation_name(*attr) == name;
     });
 }
 

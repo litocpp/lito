@@ -2,6 +2,7 @@ module safety;
 
 import std;
 import lito.plugin;
+import :annotations;
 import :borrow;
 import :borrow_escape;
 import :lifetimes;
@@ -21,7 +22,7 @@ auto annotation(const clang::Decl& declaration, llvm::StringRef name, clang::Sem
     -> const Attribute* {
     const Attribute* result = nullptr;
     for (const auto* attr : declaration.specific_attrs<Attribute>()) {
-        if (attr->isInherited() || attr->getAnnotation() != name) continue;
+        if (attr->isInherited() || annotation_name(*attr) != name) continue;
         if (result != nullptr) {
             diagnose(sema, attr->getLocation(), "safety: duplicate lifetime annotation");
             break;

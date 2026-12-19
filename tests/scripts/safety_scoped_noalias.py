@@ -92,6 +92,166 @@ def function(ir, name):
     return body
 
 
+def check_annotations(root, run, clang, ast, backend):
+    source = root / "tag.cpp"
+    source.write_text("""\
+template<class T> [[unsafe]] inline T inc(T n) { return n + 1; }
+int use(int n) { [[unsafe]] { return inc(n); } }
+""")
+    emit = [*clang, "-O3", "-S", "-emit-llvm", "tag.cpp"]
+    run([*emit, ast, "-o", "tag-frontend.ll"], "tag-frontend")
+    run([*emit, ast, backend, "-o", "tag-clean.ll"], "tag-clean")
+    frontend = (root / "tag-frontend.ll").read_text()
+    cleaned = (root / "tag-clean.ll").read_text()
+    assert "@llvm.global.annotations" in frontend and "define linkonce_odr" in frontend
+    assert "@llvm.global.annotations" not in cleaned and "define linkonce_odr" not in cleaned
+    source.write_text("""\
+[[clang::annotate("unsafe")]] inline int native(int n) { return n + 1; }
+[[unsafe, clang::annotate("keep", 42)]] inline int mixed(int n) { return n - 2; }
+[[clang::annotate("__lito_safety_check.foreign")]] int user() { return 1; }
+int use(int n) { [[unsafe]] { return mixed(native(n)); } }
+""")
+    run([*emit, ast, backend, "-o", "tag-mixed.ll"], "tag-mixed")
+    mixed = (root / "tag-mixed.ll").read_text()
+    assert "@llvm.global.annotations = appending global [3 x " in mixed
+    assert all(f'c"{tag}\\00"' in mixed for tag in ("unsafe", "keep", "__lito_safety_check.foreign"))
+    assert "i32 42" in mixed and "__lito_safety_check.unsafe" not in mixed
+
+    (root / "contracts.cppm").write_text("""\
+export module contracts;
+export template<class T> [[unsafe]] inline T inc(T n) { return n + 1; }
+export struct View { int* data; };
+export struct Cell {
+    int n;
+    [[safety::borrow(exclusive), safety::not_invalidating]]
+    View write() [[clang::lifetimebound]] { [[unsafe]] { return {&n}; } }
+};
+""")
+    run([*clang, ast, backend, "-O3", "--precompile", "contracts.cppm", "-o", "contracts.pcm"], "tag-bmi")
+    consumer = [*emit, ast, backend, "-fmodule-file=contracts=contracts.pcm"]
+    source.write_text("import contracts;\nint use(int n) { return inc(n); }\n")
+    run([*consumer, "-o", os.devnull], "tag-invalid", "unsafe function call requires an unsafe block")
+    source.write_text("""\
+import contracts;
+int use(Cell& c) {
+    auto view = c.write();
+    [[unsafe]] { return inc(*view.data); }
+}
+""")
+    run([*consumer, "-o", "tag-import.ll"], "tag-import")
+    assert "@llvm.global.annotations" not in (root / "tag-import.ll").read_text()
+    for case in ("clean", "mixed", "import"):
+        run([clang[0].parent / "opt", "-passes=verify", "-disable-output", f"tag-{case}.ll"],
+            f"verify-tag-{case}")
+
+
+AUTOMATIC = """\
+extern "C" void observe(unsigned&, const unsigned&);
+extern "C" unsigned escaped(unsigned n) {
+    unsigned out = 0;
+    unsigned in = n;
+    observe(out, in);
+    auto before = in;
+    out = 17;
+    return in - before;
+}
+extern "C" unsigned unguarded(unsigned& out, const unsigned& in) {
+    auto before = in;
+    out = 17;
+    return in - before;
+}
+extern "C" unsigned wrong(unsigned& out, const unsigned& in) {
+    if (&out == &in) {
+        auto before = in;
+        out = 17;
+        return in - before;
+    }
+    return 0;
+}
+extern "C" unsigned unknown(unsigned& out, const unsigned& in) {
+    if (&out != &in) {
+        auto before = in;
+        observe(out, in);
+        out = 17;
+        return before;
+    }
+    return 0;
+}
+extern "C" unsigned same(unsigned& value) {
+    auto before = value;
+    value = 17;
+    return value - before;
+}
+union Overlay { unsigned first, second; };
+extern "C" unsigned overlay(Overlay& values) {
+    auto before = values.first;
+    values.second = 17;
+    return before;
+}
+extern "C" unsigned different(unsigned& out, const unsigned& in, const unsigned& other) {
+    if (&out != &other) {
+        auto before = in;
+        out = 17;
+        return in - before;
+    }
+    return 0;
+}
+extern "C" unsigned volatile_input(unsigned& out, const volatile unsigned& in) {
+    if (&out != &in) {
+        auto before = in;
+        out = 17;
+        return in - before;
+    }
+    return 0;
+}
+template<typename T> T borrowed(T& a, const T& b) {
+    if (&a != &b) {
+        T& out = a;
+        const T& in = b;
+        T first = in;
+        out = 17;
+        return in - first;
+    }
+    return 0;
+}
+template unsigned char borrowed(unsigned char&, const unsigned char&);
+template unsigned short borrowed(unsigned short&, const unsigned short&);
+template int borrowed(int&, const int&);
+template double borrowed(double&, const double&);
+"""
+
+
+def check_inferred(root, run, clang, ast, backend):
+    (root / "auto.cpp").write_text("#define BASELINE\n" + PROBE + AUTOMATIC)
+    (root / "observe.cpp").write_text('extern "C" void observe(unsigned&, const unsigned&) {}\n')
+    command = [*clang, ast, backend, "-S", "-emit-llvm", "auto.cpp"]
+    for level in (0, 2):
+        name = f"auto-o{level}"
+        run([*command, f"-O{level}", "-o", f"{name}.ll"], name)
+        run([clang[0].parent / "opt", "-passes=verify", "-disable-output", f"{name}.ll"],
+            f"verify-{name}")
+        run([*clang, "driver.cpp", "observe.cpp", f"{name}.ll", "-o", name], f"link-{name}")
+        run([root / name], f"run-{name}")
+    initial = (root / "auto-o0.ll").read_text()
+    assert "__lito_safety_noalias_" not in initial
+    for name in ("fields", "guarded", "escaped"):
+        body = function(initial, name)
+        assert body.count("!alias.scope") == 2 and body.count("!noalias") == 1, body
+    for name in ("unguarded", "wrong", "different", "same", "volatile_input", "unknown", "overlay"):
+        body = function(initial, name)
+        assert "!alias.scope" not in body and "!noalias" not in body, body
+    templates = re.findall(r"^define [^\n]*@[^ (]*borrowed[^ (]*\(.*?^}", initial, re.M | re.S)
+    assert len(templates) == 4
+    for body in templates:
+        assert body.count("!alias.scope") == 2 and body.count("!noalias") == 1, body
+    optimized = function((root / "auto-o2.ll").read_text(), "guarded")
+    assert re.search(r"phi i32 [^\n]*\[ 0, %", optimized), optimized
+    assert optimized.count("store i32 17") == 1 and optimized.count("load i32") == 3, optimized
+    run([*command, "-O0", "-fplugin-arg-safety-annotations-only", "-o", "auto-tags.ll"],
+        "auto-tags")
+    assert "!alias.scope" not in (root / "auto-tags.ll").read_text()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--lito", type=Path, required=True)
@@ -138,6 +298,8 @@ rtti = false
     backend = ast.replace("-fplugin=", "-fpass-plugin=", 1)
     (root / "probe.cpp").write_text(PROBE)
     clang = [llvm / "clang++", "-std=c++23", "-fno-exceptions"]
+    check_annotations(root, run, clang, ast, backend)
+    check_inferred(root, run, clang, ast, backend)
     compile_ir = [*clang, "-S", "-emit-llvm", "probe.cpp"]
     run([*compile_ir, "-O0", ast, backend, "-o", "proof-o0.ll"], "proof-o0")
     run([*compile_ir, "-O2", ast, backend, "-o", "proof-o2.ll"], "proof-o2")
@@ -198,6 +360,31 @@ rtti = false
 
     run([*build, "--use-env-flags"], "build-proof", environment=env | {"CXXFLAGS": shlex.quote(backend)})
     run([build_dir / "bin/scoped-noalias-probe/scoped-noalias-probe"], "run-lito-proof")
+    # Exercise the embedded plugin with the profile switch and no manually supplied flags.
+    (root / "lito.toml").write_text("""[package]
+name = "scoped-noalias-probe"
+version = "0.1.0"
+[[bin]]
+name = "scoped-noalias-probe"
+sources = ["driver.cpp", "probe.cpp"]
+link-stdlib = false
+[profile.base]
+exceptions = false
+rtti = false
+safety = true
+""")
+    for enabled in (True, False):
+        label = "on" if enabled else "off"
+        (root / "probe.cpp").write_text(PROBE if enabled else "#define BASELINE\n" + PROBE)
+        options = [] if enabled else ["-c", "build.safety=false"]
+        run([*build, *options], f"build-profile-{label}")
+        commands = json.loads((build_dir / "compile_commands.json").read_text())
+        probe = next(item for item in commands if Path(item["file"]).name == "probe.cpp")
+        argv = probe.get("arguments") or shlex.split(probe["command"])
+        frontend = [arg.split("=", 1)[1] for arg in argv if arg.startswith("-fplugin=")]
+        passes = [arg.split("=", 1)[1] for arg in argv if arg.startswith("-fpass-plugin=")]
+        assert frontend == passes and len(passes) == int(enabled)
+        run([build_dir / "bin/scoped-noalias-probe/scoped-noalias-probe"], f"run-profile-{label}")
     print("Safety scoped noalias checks passed")
 
 

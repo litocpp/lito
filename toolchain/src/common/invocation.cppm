@@ -168,6 +168,7 @@ struct ResolvedCompilerPluginUsage {
     String      name;
     Vec<String> arguments;
     String      identity;
+    bool        llvm_pass {};
 };
 
 struct FrontendPluginInvocation {

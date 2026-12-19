@@ -2,6 +2,7 @@ module safety;
 
 import std;
 import lito.plugin;
+import :annotations;
 import :borrow;
 import :checker;
 import :lifetimes;
@@ -45,8 +46,7 @@ public:
                              clang::Decl*             declaration,
                              const clang::ParsedAttr& attribute) const -> AttrHandling override {
         if (! no_arguments(sema, attribute)) return AttributeNotApplied;
-        declaration->addAttr(
-            clang::AnnotateAttr::Create(sema.Context, "unsafe", nullptr, 0, attribute.getRange()));
+        add_contract(sema, *declaration, attribute, "unsafe");
         return AttributeApplied;
     }
 
@@ -144,8 +144,7 @@ public:
                 sema, attribute.getLoc(), "'safety::borrow' requires shared or exclusive");
             return AttributeNotApplied;
         }
-        declaration->addAttr(clang::AnnotateAttr::Create(
-            sema.Context, annotation, nullptr, 0, attribute.getRange()));
+        add_contract(sema, *declaration, attribute, annotation);
         return AttributeApplied;
     }
 };
@@ -221,8 +220,7 @@ public:
             return AttributeNotApplied;
         }
         if (! sema.ConstantFoldAttrArgs(attribute, args)) return AttributeNotApplied;
-        declaration->addAttr(clang::AnnotateAttr::Create(
-            sema.Context, name, args.data(), args.size(), attribute.getRange()));
+        add_contract(sema, *declaration, attribute, name, args.data(), args.size());
         if (! Field && ! mapping)
             declaration->addAttr(clang::AnnotateAttr::Create(
                 sema.Context, borrowed_annotation, nullptr, 0, attribute.getRange()));
@@ -308,8 +306,7 @@ public:
                 sema, attribute.getLoc(), std::format("'{}' accepts no arguments", name));
             return AttributeNotApplied;
         }
-        declaration->addAttr(
-            clang::AnnotateAttr::Create(sema.Context, name, nullptr, 0, attribute.getRange()));
+        add_contract(sema, *declaration, attribute, name);
         return AttributeApplied;
     }
 };

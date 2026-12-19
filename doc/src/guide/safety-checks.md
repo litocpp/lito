@@ -41,6 +41,41 @@ The root setting applies to the C++ targets Lito compiles, including dependencie
 extensions, targets built exclusively for those extensions, and standard library modules are
 exempt. External CMake projects use their own build settings.
 
+## Code generation
+
+When the built-in safety checks are enabled, Lito loads the same library as a Clang
+frontend plugin and an LLVM pass plugin for C++ object generation. Lito supplies both
+flags. Preprocessing and syntax checks need only the frontend. Setting
+`build.safety=false` disables both parts of the built-in plugin.
+
+The frontend preserves contracts in the AST for templates and module imports. Before
+LLVM optimizes the code, the pass removes the plugin's private function entries from
+`llvm.global.annotations`. This lets LLVM discard inlined copies while retaining user
+annotations.
+
+Safety can also prove that individual reads and writes access disjoint storage.
+For example, the two references below can alias on entry. Inside the true branch the
+comparison proves that they refer to distinct unsigned integers.
+
+```cpp
+unsigned difference(unsigned& out, const unsigned& in) {
+    if (&out != &in) {
+        unsigned before = in;
+        out = 17;
+        return in - before;
+    }
+    return 0;
+}
+```
+
+The LLVM pass checks the branch, address origins, byte offsets and access widths before
+attaching scoped alias metadata to the matching loads and stores. It also handles
+separate local objects and disjoint ordinary fields when their storage can be identified.
+Automatic inference covers simple scalar accesses in free functions and static methods.
+Unknown mappings, volatile or atomic operations, and calls limit the region. The
+function's parameter aliasing contract stays unchanged. A borrowing annotation on its
+own does not establish that two different inputs refer to disjoint memory.
+
 ## Mark the unsafe operation
 
 Try adding this function before `main` in the [first project](../quick-start/first-project.md)
