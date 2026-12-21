@@ -161,6 +161,59 @@ auto inspect(pmacro::AttributeInput input, pmacro::Context& context) noexcept
 }
 
 [[pmacro::define("compiler-test")]]
+auto methods(pmacro::AttributeInput input, pmacro::Context& context) noexcept
+    -> std::expected<pmacro::TokenStream, pmacro::Error> {
+    auto reject = [&](std::string_view message) {
+        context.diagnostic(pmacro::DiagnosticLevel::Error, input.item_span, message);
+        return std::unexpected(pmacro::Error::Failure);
+    };
+    const auto members  = input.item[2].children();
+    const auto scaffold = context.parse("using Bound = T; BODY", input.attribute_span);
+    if (! scaffold) return reject("failed to parse scaffold");
+    const std::array bindings { pmacro::TokenSplice { "BODY", members } };
+    auto             combined = context.splice(*scaffold, bindings);
+    if (! combined) return reject("failed to splice members");
+    const std::string_view scope[] { "Self", "Item" };
+    auto                   parsed = context.parse_methods(*combined, scope);
+    if (! parsed || parsed->size() != 2) return reject("failed to parse overloads");
+    const auto& read  = parsed->front();
+    const auto& write = parsed->back();
+    if (read.name != "get" || write.name != "get" || ! read.const_ || ! read.function.constexpr_ ||
+        ! read.function.return_type.dependent ||
+        read.function.exception.state != pmacro::ExceptionState::NonThrowing ||
+        ! write.function.static_ || write.function.parameters.size() != 3)
+        return reject("unexpected method descriptors");
+    const auto& parameters = write.function.parameters;
+    auto        returned   = context.tokens(read.function.return_type.source);
+    auto        unnamed    = context.tokens(parameters[0].source);
+    auto        named      = context.tokens(parameters[1].source);
+    auto        argument   = context.tokens(parameters[2].source);
+    if (! returned || returned->size() < 3 ||
+        (*returned)[returned->size() - 2].spelling() != "Item")
+        return reject("method return type spelling mismatch");
+    if (! unnamed || unnamed->size() != 3 || parameters[0].name || ! named || named->size() != 2 ||
+        (*named)[1].spelling() != "value" ||
+        parameters[2].default_argument.state != pmacro::DefaultArgumentState::Available ||
+        ! argument || argument->size() != 4 || (*argument)[1].spelling() != "count" ||
+        (*argument)[2].spelling() != "=" || (*argument)[3].spelling() != "3")
+        return reject("method parameter spelling mismatch");
+    if (! read.source.diagnostic ||
+        read.source.diagnostic->source() != members[2].span().source() ||
+        read.source.diagnostic->begin() != members[2].span().begin())
+        return reject("missing original method diagnostic");
+    auto                   invalid = context.parse("void broken(unknown_typename);");
+    const auto             error   = std::unexpected(pmacro::DeclarationError::InvalidDeclaration);
+    const std::string_view bad_scope[] { "Self, class Item" };
+    if (! invalid || context.parse_methods(*invalid) != error ||
+        context.parse_methods({}) != error ||
+        context.parse_methods(*combined, bad_scope) != error ||
+        context.tokens(pmacro::SourceInfo {}) !=
+            std::unexpected(pmacro::FragmentError::ForeignSource))
+        return reject("unexpected method parsing error");
+    return context.parse("struct Methods {};");
+}
+
+[[pmacro::define("compiler-test")]]
 auto inspect_template(pmacro::AttributeInput input, pmacro::Context& context) noexcept
     -> std::expected<pmacro::TokenStream, pmacro::Error> {
     auto value = context.declaration();
@@ -292,6 +345,9 @@ auto function(pmacro::AttributeInput input, pmacro::Context& context) noexcept
     if (! f || ! (*first)->name || ! f->default_calling_convention) return fail();
     const auto& name = *(*first)->name;
     if (name == "defaults") {
+        if (context.parse_methods(input.item) !=
+            std::unexpected(pmacro::DeclarationError::UnsupportedDeclaration))
+            return fail();
         if (f->parameters.size() != 2 || f->parameters[0].name ||
             f->parameters[0].default_argument.state != pmacro::DefaultArgumentState::Available ||
             f->parameters[0].default_argument.expression->code->text != "2" ||

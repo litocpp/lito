@@ -620,6 +620,30 @@ record attribute can request an analysis of its input before its members enter t
 derive reads the completed declaration. Repeated queries reuse the snapshot, and a changed record
 input gets a new snapshot.
 
+For an attribute or derive on a named C++ record, `Context::parse_methods(members, type_parameters)`
+analyzes a separate member list in a nested record. Pass a token stream containing ordinary C++
+member declarations, including their semicolons or bodies. The optional second argument is a
+span of additional type parameter names. The fragment sees the enclosing record's template
+parameters and the translation unit's named module imports. Include any local type aliases
+needed by the signatures in the member list.
+
+```cpp
+const std::string_view parameters[] { "Item" };
+auto members = ctx.parse("void put(Item value); void put(Item value, int count = 1);");
+if (!members) return std::unexpected(members.error());
+auto methods = ctx.parse_methods(*members, parameters);
+if (!methods) return std::unexpected(pmacro::Error::Failure);
+auto count = ctx.tokens(methods->back().function.parameters[1].source);
+```
+
+The result owns one `MethodInfo` per method in declaration order, including overloads.
+The example recovers the tokens for `int count = 1`. Use `Context::tokens(source)` to read
+the available spelling and `source.diagnostic` to point back to the original input after
+splicing. The query returns `DeclarationError::InvalidDeclaration` on failed analysis and
+`UnsupportedDeclaration` outside a named record. It leaves the current declaration unchanged.
+These APIs extend the host interface in pmacro 0.12.0. Rebuild providers and aggregate plugins
+with the matching builtin package.
+
 Ordinary named free functions reuse the host's current declaration without a second parse. Parameters
 retain optional names, original and adjusted types, default-argument states, attributes and source
 locations. The function includes its return type, declaration/definition form, language linkage,

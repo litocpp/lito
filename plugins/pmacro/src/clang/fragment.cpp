@@ -1,8 +1,11 @@
 module;
 
 #include <clang/AST/ASTImporter.h>
+#include <clang/Basic/CharInfo.h>
+#include <clang/Basic/Module.h>
 #include <clang/Frontend/CompilerInvocation.h>
 #include <clang/Frontend/FrontendAction.h>
+#include <clang/Lex/HeaderSearchOptions.h>
 #include <clang/Sema/ExternalSemaSource.h>
 #include <clang/Sema/Lookup.h>
 
@@ -137,8 +140,13 @@ public:
           result_(result) {}
 
     auto HandleTagDeclDefinition(clang::TagDecl* declaration) -> void override {
-        if (declaration->getQualifiedNameAsString() == name_)
-            result_ = declarations_.get(*declaration);
+        if (declaration->getQualifiedNameAsString() == name_) record_ = declaration;
+    }
+
+    auto HandleTranslationUnit(clang::ASTContext& context) -> void override {
+        // Nested method defaults are parsed after the enclosing class has closed.
+        if (record_ && ! context.getDiagnostics().hasErrorOccurred())
+            result_ = declarations_.get(*record_);
     }
 
 private:
@@ -146,6 +154,7 @@ private:
     DeclarationStore declarations_;
     std::string      name_;
     Snapshot&        result_;
+    clang::TagDecl*  record_ {};
 };
 
 class FragmentAction final : public clang::ASTFrontendAction {
@@ -182,21 +191,26 @@ private:
     FragmentConsumer::Snapshot& result_;
 };
 
-auto analyze_declaration(clang::CompilerInstance& host,
-                         SourceRegistry&          sources,
-                         const clang::Decl&       declaration,
-                         std::string_view         input,
-                         Span                     span)
-    -> std::expected<std::shared_ptr<const Declaration>, DeclarationError> {
-    const auto* record = llvm::dyn_cast<clang::CXXRecordDecl>(&declaration);
-    if (! record || ! record->isBeingDefined())
-        return std::unexpected(DeclarationError::IncompleteDefinition);
+auto analyze_record(clang::CompilerInstance&                         host,
+                    SourceRegistry&                                  sources,
+                    const clang::CXXRecordDecl&                      record,
+                    std::string_view                                 input,
+                    Span                                             span,
+                    std::optional<std::span<const std::string_view>> method_scope)
+    -> FragmentConsumer::Snapshot {
     auto contexts = std::vector<const clang::DeclContext*> {};
-    for (auto* context = declaration.getLexicalDeclContext();
-         context && ! context->isTranslationUnit();
-         context = context->getLexicalParent())
+    for (auto* context = record.getLexicalDeclContext(); context && ! context->isTranslationUnit();
+         context       = context->getLexicalParent())
         contexts.push_back(context);
     std::string prefix, suffix;
+    if (method_scope) {
+        // Method types may refer to names re-exported across multiple partitions.
+        for (const auto* imported : host.getASTContext().local_imports()) {
+            const auto* module = imported->getImportedModule();
+            if (module && module->isModuleInterfaceUnit())
+                prefix += "import " + module->getFullModuleName() + ";\n";
+        }
+    }
     for (auto context = contexts.rbegin(); context != contexts.rend(); ++context) {
         if (const auto* ns = llvm::dyn_cast<clang::NamespaceDecl>(*context))
             prefix += std::string(ns->isInline() ? "inline namespace " : "namespace ") +
@@ -210,10 +224,28 @@ auto analyze_declaration(clang::CompilerInstance& host,
             continue;
         suffix = (llvm::isa<clang::RecordDecl>(*context) ? "};\n" : "}\n") + suffix;
     }
-    if (auto* templated = record->getDescribedClassTemplate()) {
+    if (auto* templated = record.getDescribedClassTemplate()) {
         llvm::raw_string_ostream out(prefix);
         templated->getTemplateParameters()->print(out, host.getASTContext());
         out.flush();
+    }
+    auto name = record.getQualifiedNameAsString();
+    if (method_scope) {
+        prefix += "struct " + record.getNameAsString() + " {\n";
+        if (! method_scope->empty()) {
+            prefix += "template<";
+            for (auto parameter : *method_scope) {
+                if (! clang::isValidAsciiIdentifier(parameter))
+                    return std::unexpected(DeclarationError::InvalidDeclaration);
+                prefix += "class ";
+                prefix += parameter;
+                prefix += ',';
+            }
+            prefix.back() = '>';
+        }
+        prefix += "struct __pmacro_methods {\n";
+        suffix = "};\n};\n" + suffix;
+        name += "::__pmacro_methods";
     }
     const auto              offset     = static_cast<std::uint32_t>(prefix.size());
     auto                    source     = prefix + std::string(input) + "\n" + suffix;
@@ -228,8 +260,15 @@ auto analyze_declaration(clang::CompilerInstance& host,
         return std::unexpected(DeclarationError::InvalidDeclaration);
     invocation->getDiagnosticOpts().ShowCarets = false;
     invocation->getTargetOpts()                = host.getInvocation().getTargetOpts();
-    auto& language                             = invocation->getLangOpts();
-    language                                   = host.getLangOpts();
+    if (method_scope) {
+        invocation->getHeaderSearchOpts().PrebuiltModuleFiles =
+            host.getInvocation().getHeaderSearchOpts().PrebuiltModuleFiles;
+        invocation->getHeaderSearchOpts().PrebuiltModulePaths =
+            host.getInvocation().getHeaderSearchOpts().PrebuiltModulePaths;
+        invocation->getFrontendOpts().ModuleFiles = host.getFrontendOpts().ModuleFiles;
+    }
+    auto& language = invocation->getLangOpts();
+    language       = host.getLangOpts();
     language.setCompilingModule(clang::LangOptions::CMK_None);
     language.ModuleName.clear();
     language.CurrentModule.clear();
@@ -238,16 +277,36 @@ auto analyze_declaration(clang::CompilerInstance& host,
     invocation->getFrontendOpts().Inputs.emplace_back(buffer->getMemBufferRef(),
                                                       clang::InputKind(clang::Language::CXX));
     FragmentConsumer::Snapshot result = std::unexpected(DeclarationError::InvalidDeclaration);
-    FragmentAction             action(host.getSema(),
-                                      sources,
-                                      offset,
-                                      span,
-                                      declaration,
-                                      record->getQualifiedNameAsString(),
-                                      result);
+    FragmentAction action(host.getSema(), sources, offset, span, record, std::move(name), result);
     if (! child.ExecuteAction(action) || child.getDiagnostics().hasErrorOccurred())
         return std::unexpected(DeclarationError::InvalidDeclaration);
     return result;
+}
+
+auto analyze_declaration(clang::CompilerInstance& host,
+                         SourceRegistry&          sources,
+                         const clang::Decl&       declaration,
+                         std::string_view         input,
+                         Span                     span)
+    -> std::expected<std::shared_ptr<const Declaration>, DeclarationError> {
+    const auto* record = llvm::dyn_cast<clang::CXXRecordDecl>(&declaration);
+    if (! record || ! record->isBeingDefined())
+        return std::unexpected(DeclarationError::IncompleteDefinition);
+    return analyze_record(host, sources, *record, input, span, std::nullopt);
+}
+
+auto analyze_methods(clang::CompilerInstance&          host,
+                     SourceRegistry&                   sources,
+                     const clang::CXXRecordDecl&       record,
+                     RenderedOutput                    members,
+                     std::span<const std::string_view> type_parameters)
+    -> std::expected<std::vector<MethodInfo>, DeclarationError> {
+    auto span     = sources.register_fragment(members.text, std::move(members.origins));
+    auto snapshot = analyze_record(host, sources, record, members.text, span, type_parameters);
+    if (! snapshot) return std::unexpected(snapshot.error());
+    const auto* parsed = std::get_if<RecordInfo>(&(*snapshot)->data);
+    if (! parsed) return std::unexpected(DeclarationError::InvalidDeclaration);
+    return parsed->methods;
 }
 
 } // namespace pmacro::clang_bridge

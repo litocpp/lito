@@ -251,6 +251,15 @@ auto SourceRegistry::fragment_source(const CodeFragment& fragment, Span fallback
     return FragmentSource { anchor, false };
 }
 
+auto SourceRegistry::register_fragment(const std::string& source, std::vector<OutputOrigin> origins)
+    -> Span {
+    // Keep the spelling available to the provider after the nested compiler exits.
+    auto file = compiler_.getSourceManager().createFileID(
+        llvm::MemoryBuffer::getMemBufferCopy(source, "<pmacro-fragment>"));
+    register_output(file, std::move(origins));
+    return Span(identify(file), 0, static_cast<std::uint32_t>(source.size()));
+}
+
 auto SourceRegistry::register_output(clang::FileID file, std::vector<OutputOrigin> origins)
     -> void {
     const auto                buffer = compiler_.getSourceManager().getBufferData(file);
@@ -459,9 +468,13 @@ auto DeclarationStore::function(const clang::FunctionDecl& declaration, Function
                     : function->isThisDeclarationADefinition() ? FunctionForm::Definition
                                                                : FunctionForm::Declaration;
     }
+    auto return_range = function->getReturnTypeSourceRange();
+    if (return_range.isInvalid()) {
+        if (auto location = function->getFunctionTypeLoc())
+            return_range = location.getReturnLoc().getSourceRange();
+    }
     info.return_type =
-        type(function->getReturnType(),
-             sources_.info(function->getReturnTypeSourceRange(), function->getLocation()));
+        type(function->getReturnType(), sources_.info(return_range, function->getLocation()));
     info.language_linkage = function->getLanguageLinkage() == clang::CLanguageLinkage
                                 ? LanguageLinkage::C
                                 : LanguageLinkage::Cxx;

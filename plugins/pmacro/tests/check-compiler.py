@@ -92,7 +92,12 @@ run("ordinary-contexts", flags + plugin + ["-c", str(contexts), "-o", str(build 
 
 interface = build / "interface.cppm"
 dependency = build / "dependency.cppm"
-dependency.write_text("export module available; export namespace foreign { using Count = long; struct Value {}; }\n")
+dependency.write_text('''export module available;
+export namespace foreign { using Count = long; struct Value {}; }
+export namespace api { struct Marker {}; }
+export namespace storage { template<class T> struct Box { T value; }; }
+export namespace api { using storage::Box; }
+''')
 run("dependency-module", flags + ["-c", str(dependency), f"-fmodule-output={build / 'available.pcm'}",
                                  "-o", str(build / "available.o")])
 interface.write_text('''export module generated;
@@ -113,6 +118,12 @@ struct [[pmacro::derive("compiler-test::at_end")]] End {};
 struct Later { long value; };
 struct [[pmacro::attr("compiler-test::inspect")]] Snapshot { foreign::Count value; Snapshot* next; };
 static_assert(__is_same(inspected_type, foreign::Count));
+template<class T>
+struct [[pmacro::attr("compiler-test::methods")]] Methods {
+    constexpr auto get() const noexcept -> api::Box<Item>;
+    static Self get(int(*)(int), Bound value, int count = 3);
+};
+static_assert(sizeof(Methods<int>) == 1);
 }
 export {
 namespace block {

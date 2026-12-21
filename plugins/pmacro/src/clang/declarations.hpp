@@ -28,6 +28,13 @@ struct RenderedOutput {
     std::vector<OutputOrigin> origins;
 };
 
+auto analyze_methods(clang::CompilerInstance&          host,
+                     SourceRegistry&                   sources,
+                     const clang::CXXRecordDecl&       record,
+                     RenderedOutput                    members,
+                     std::span<const std::string_view> type_parameters)
+    -> std::expected<std::vector<MethodInfo>, DeclarationError>;
+
 struct LexicalContext {
     DeclarationScope scope             = DeclarationScope::Other;
     AfterItemExport  after_item_export = AfterItemExport::NotExported;
@@ -58,6 +65,7 @@ public:
     auto fragment_source(const CodeFragment& fragment, Span fallback) const
         -> std::expected<FragmentSource, FragmentError>;
     auto output_source(Span span, bool exact = true) const -> FragmentSource;
+    auto register_fragment(const std::string& source, std::vector<OutputOrigin> origins) -> Span;
     auto register_output(clang::FileID file, std::vector<OutputOrigin> origins) -> void;
     auto output_location(clang::SourceLocation location) const -> clang::SourceLocation;
     auto expand_output(clang::SourceLocation location, unsigned length) -> clang::SourceLocation;

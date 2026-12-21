@@ -424,6 +424,11 @@ class Context {
 public:
     auto declaration() const noexcept
         -> std::expected<std::shared_ptr<const Declaration>, DeclarationError>;
+    auto parse_methods(const TokenStream&                members,
+                       std::span<const std::string_view> type_parameters = {}) const noexcept
+        -> std::expected<std::vector<MethodInfo>, DeclarationError>;
+    auto tokens(const SourceInfo& source) const noexcept
+        -> std::expected<TokenStream, FragmentError>;
     auto tokens(const CodeFragment& fragment) const noexcept
         -> std::expected<TokenStream, FragmentError>;
     auto stream() const noexcept -> std::expected<TokenStream, Error>;
@@ -524,6 +529,14 @@ public:
     virtual auto splice_stream(StreamHandle                   source,
                                std::span<const SpliceBinding> replacements) noexcept
         -> std::expected<StreamHandle, Error> = 0;
+    virtual auto parse_methods(StreamHandle, std::span<const std::string_view>) noexcept
+        -> std::expected<std::vector<MethodInfo>, DeclarationError> {
+        return std::unexpected(DeclarationError::UnsupportedDeclaration);
+    }
+    virtual auto source_stream(const SourceInfo&) noexcept
+        -> std::expected<StreamHandle, FragmentError> {
+        return std::unexpected(FragmentError::InvalidFragment);
+    }
 
 protected:
     friend class pmacro::Context;
@@ -665,6 +678,23 @@ auto Context::declaration() const noexcept
     -> std::expected<std::shared_ptr<const Declaration>, DeclarationError> {
     if (runtime_ == nullptr) return std::unexpected(DeclarationError::NotInInvocation);
     return runtime_->current_declaration();
+}
+
+auto Context::parse_methods(const TokenStream&                members,
+                            std::span<const std::string_view> type_parameters) const noexcept
+    -> std::expected<std::vector<MethodInfo>, DeclarationError> {
+    if (! runtime_) return std::unexpected(DeclarationError::NotInInvocation);
+    const auto handle = runtime_->token_stream_handle(members);
+    if (! handle) return std::unexpected(DeclarationError::InvalidDeclaration);
+    return runtime_->parse_methods(handle, type_parameters);
+}
+
+auto Context::tokens(const SourceInfo& source) const noexcept
+    -> std::expected<TokenStream, FragmentError> {
+    if (! runtime_) return std::unexpected(FragmentError::NotInInvocation);
+    auto handle = runtime_->source_stream(source);
+    if (! handle) return std::unexpected(handle.error());
+    return runtime_->make_token_stream(*handle);
 }
 
 auto Context::tokens(const CodeFragment& fragment) const noexcept
