@@ -48,13 +48,13 @@ struct TokenParseAdapter {
 };
 
 struct ModuleNameRule {
-    using value_type               = parse::Span;
+    using value_type               = parse::UnitSpan<lexical::Token>;
     static constexpr bool nullable = false;
     auto id() const noexcept -> parse::RuleId { return parse::RuleId("module name"_str); }
 
     template<typename Adapter, typename Observer>
     auto match(parse::Driver<lexical::Token, Adapter, Observer>& driver)
-        -> parse::Match<parse::Span, typename Adapter::error_type> {
+        -> parse::Match<value_type, typename Adapter::error_type> {
         auto& cursor = driver.cursor();
         auto  start  = cursor.checkpoint();
         (void)parse::consume_if(cursor, TokenSpelling { ":"_str });
@@ -76,7 +76,7 @@ struct ModuleNameRule {
             if (next.is_err()) return Err(rstd::move(next).unwrap_err());
             if (next->is_none()) break;
         }
-        return Ok(Some(cursor.span_from(start)));
+        return Ok(Some(cursor.unit_span_from(start)));
     }
 };
 

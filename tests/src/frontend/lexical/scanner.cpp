@@ -412,6 +412,22 @@ TEST(LexicalFragment, DistinguishesGlobalScopeFromBracketDigraphs) {
     }
 }
 
+TEST(LexicalSourceStorage, PositionsUsePhysicalBytesAndCompleteLineEndings) {
+    SourcePositionIndex positions("中\r\n\rx\n"_str.as_bytes());
+    auto                between = positions.location(usize(7), 4);
+    EXPECT_EQ(between.source, usize(7));
+    EXPECT_EQ(between.offset, usize(4));
+    EXPECT_EQ(between.line, usize(1));
+    EXPECT_EQ(between.column, usize(5));
+    EXPECT_EQ(positions.location(usize(7), 5).line, usize(2));
+    EXPECT_EQ(positions.location(usize(7), 6).line, usize(3));
+    auto eof = positions.location(usize(7), 8);
+    EXPECT_EQ(eof.line, usize(4));
+    EXPECT_EQ(eof.column, usize(1));
+    EXPECT_EQ(positions.used_bytes(), usize(3 * sizeof(uint32_t)));
+    EXPECT_GE(positions.retained_bytes(), positions.used_bytes());
+}
+
 TEST(LexicalSourceStorage, PreservesTokensAcrossBlocks) {
     auto contents = String::make();
     for (auto line = usize {}; line < usize(300); ++line) contents.push_str("name\n"_str);

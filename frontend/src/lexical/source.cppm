@@ -1,6 +1,7 @@
 export module lito.frontend.lexical:source;
 
 import rstd;
+import rstd.parse.index;
 import lito.frontend.memory;
 import :token;
 
@@ -174,51 +175,19 @@ struct CompactSourceComment {
 };
 
 class SourcePositionIndex {
+    rstd::parse::LineIndex<u8, u32> lines_;
+
 public:
-    explicit SourcePositionIndex(slice<u8> contents) {
-        line_starts_.push(uint32_t {});
-        auto bytes = contents;
-        for (auto index = usize {}; index < bytes.len(); ++index) {
-            if (bytes[index] != u8('\r') && bytes[index] != u8('\n')) continue;
-            if (bytes[index] == u8('\r') && index + usize(1) < bytes.len() &&
-                bytes[index + usize(1)] == u8('\n')) {
-                ++index;
-            }
-            line_starts_.push(static_cast<uint32_t>((index + usize(1)).to_primitive()));
-        }
-    }
+    explicit SourcePositionIndex(slice<u8> contents): lines_(contents) {}
 
     auto location(SourceId source, uint32_t offset) const noexcept -> SourceLocation {
-        auto lower = usize {};
-        auto upper = line_starts_.len();
-        while (lower < upper) {
-            auto middle = lower + (upper - lower) / usize(2);
-            if (line_starts_[middle] <= offset) {
-                lower = middle + usize(1);
-            } else {
-                upper = middle;
-            }
-        }
-        auto line_index = lower - usize(1);
-        auto line_start = line_starts_[line_index];
-        return SourceLocation {
-            .source = source,
-            .offset = usize(static_cast<rstd::size_t>(offset)),
-            .line   = line_index + usize(1),
-            .column = usize(static_cast<rstd::size_t>(offset - line_start)) + usize(1),
-        };
+        auto index    = usize(static_cast<rstd::size_t>(offset));
+        auto position = lines_.position(index);
+        return { source, index, position.line, position.column };
     }
 
-    auto retained_bytes() const noexcept -> usize {
-        return line_starts_.capacity() * usize(sizeof(uint32_t));
-    }
-
-    auto used_bytes() const noexcept -> usize {
-        return line_starts_.len() * usize(sizeof(uint32_t));
-    }
-
-private:
-    Vec<uint32_t> line_starts_;
+    auto retained_bytes() const noexcept -> usize { return lines_.retained_bytes(); }
+    auto used_bytes() const noexcept -> usize { return lines_.used_bytes(); }
 };
 
 class SourceTokenStorage {

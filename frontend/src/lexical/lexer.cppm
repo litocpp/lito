@@ -1,7 +1,7 @@
 export module lito.frontend.lexical:lexer;
 
 import rstd;
-import rstd.parse.core;
+import rstd.parse.cursor;
 import lito.frontend.memory;
 import :token;
 import :source;

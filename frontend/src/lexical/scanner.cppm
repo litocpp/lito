@@ -1,7 +1,7 @@
 export module lito.frontend.lexical:scanner;
 
 import rstd;
-import rstd.parse.core;
+import rstd.parse.cursor;
 import :symbol;
 import :token;
 import :source;
@@ -45,9 +45,6 @@ class ScannerCursor {
 public:
     ScannerCursor(const ScannerCursor&)                    = delete;
     auto operator=(const ScannerCursor&) -> ScannerCursor& = delete;
-    ~ScannerCursor() {
-        if (! committed_) cursor_.rewind(start_.checkpoint);
-    }
 
     auto lookahead() const noexcept -> Option<u8> {
         auto value = cursor_.peek();
@@ -78,7 +75,7 @@ public:
 
 private:
     ScannerCursor(rstd::parse::PositionedCursor& cursor, SourceId source) noexcept
-        : cursor_(cursor), source_(source), start_(point()), begin_(start_), marked_(start_) {}
+        : cursor_(cursor), source_(source), begin_(point()), marked_(begin_) {}
 
     auto point() const noexcept -> Point {
         auto position = cursor_.source_position();
@@ -87,18 +84,12 @@ private:
     }
 
     auto selected_end() const noexcept -> Point { return has_marked_ ? marked_ : point(); }
-    void commit() noexcept {
-        cursor_.rewind(selected_end().checkpoint);
-        committed_ = true;
-    }
 
     rstd::parse::PositionedCursor& cursor_;
     SourceId                       source_;
-    Point                          start_;
     Point                          begin_;
     Point                          marked_;
     bool                           has_marked_ {};
-    bool                           committed_ {};
 
     friend class ScannerSession;
 };
@@ -143,6 +134,7 @@ public:
             return Err(Error::at("valid symbol belongs to another language"_Str, position()));
         }
 
+        auto trial   = rstd::parse::attempt(cursor_);
         auto cursor  = ScannerCursor { cursor_, source_.id };
         auto scanned = as<Scanner>(scanner).scan(cursor, valid_symbols);
         if (scanned.is_err()) return Err(rstd::move(scanned).unwrap_err());
@@ -150,18 +142,17 @@ public:
 
         auto symbol = **scanned;
         if (symbol.language() != language_) {
-            return Err(Error::at("scanner returned a symbol from another language"_Str,
-                                 cursor.start_.location));
+            return Err(
+                Error::at("scanner returned a symbol from another language"_Str, position()));
         }
         if (! valid_symbols.contains(symbol)) {
-            return Err(Error::at("scanner returned a symbol that is not valid"_Str,
-                                 cursor.start_.location));
+            return Err(Error::at("scanner returned a symbol that is not valid"_Str, position()));
         }
 
         auto end = cursor.selected_end();
         if (end.location.offset <= cursor.begin_.location.offset) {
-            return Err(Error::at("scanner returned a token without consuming input"_Str,
-                                 cursor.start_.location));
+            return Err(
+                Error::at("scanner returned a token without consuming input"_Str, position()));
         }
 
         auto token = ScannedToken {
@@ -169,7 +160,8 @@ public:
             .begin  = cursor.begin_.location,
             .end    = end.location,
         };
-        cursor.commit();
+        cursor_.rewind(end.checkpoint);
+        trial.commit();
         committed_ = end.location;
         return Ok(Some(token));
     }
