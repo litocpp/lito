@@ -72,7 +72,7 @@ struct BuiltArtifactFile {
     }
 };
 
-struct RecordedElfLink : DefaultInClass<RecordedElfLink, Clone> {
+struct RecordedElfLink : Clone::Members<RecordedElfLink> {
     ClangLinkInvocation       invocation;
     Vec<PathBuf>              inputs;
     Vec<String>               configured_runpath;

@@ -38,7 +38,6 @@ struct Impl<fmt::Debug, lito::InstallMaterializeError> : ImplBase<lito::InstallM
 };
 
 template<>
-struct Impl<error::Error, lito::InstallMaterializeError>
-    : DefaultInImpl<error::Error, lito::InstallMaterializeError> {};
+struct Impl<error::Error, lito::InstallMaterializeError> {};
 
 } // namespace rstd

@@ -122,7 +122,7 @@ struct CPublicRequirements {
     }
 };
 
-class CCompilerArgument : public DefaultInClass<CCompilerArgument, Clone> {
+class CCompilerArgument : public Clone::Members<CCompilerArgument> {
     RSTD_ENUM(CCompilerArgument,
               (Macro, (CMacroDirective directive;)),
               (IncludeDirectory, (CIncludeDirectory directory;)),

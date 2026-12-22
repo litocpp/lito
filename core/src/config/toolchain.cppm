@@ -167,7 +167,7 @@ auto parse_sdk_kind(ref<str> value) noexcept -> Option<SdkKind> {
     return None();
 }
 
-class ToolchainSdkSelection : public DefaultInClass<ToolchainSdkSelection, Clone> {
+class ToolchainSdkSelection : public Clone::Members<ToolchainSdkSelection> {
     RSTD_ENUM(ToolchainSdkSelection,
               (Managed, (SdkKind kind; String version;)),
               (Directory, (SdkKind kind; PathBuf path;)))
@@ -200,7 +200,7 @@ public:
     }
 };
 
-class ToolchainTargetSelection : public DefaultInClass<ToolchainTargetSelection, Clone> {
+class ToolchainTargetSelection : public Clone::Members<ToolchainTargetSelection> {
     RSTD_ENUM(ToolchainTargetSelection,
               (CompilerDefault),
               (Config,

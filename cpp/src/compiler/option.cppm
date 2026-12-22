@@ -138,7 +138,7 @@ enum class CppCompilerArgumentKind
     VendorPreprocessorUnsupported,
 };
 
-struct CppMacroDirective : DefaultInClass<CppMacroDirective, Clone> {
+struct CppMacroDirective : Clone::Members<CppMacroDirective> {
     CppMacroAction action { CppMacroAction::Define };
     String         value;
     bool           forwarded { false };
@@ -146,14 +146,14 @@ struct CppMacroDirective : DefaultInClass<CppMacroDirective, Clone> {
     auto clone() const -> CppMacroDirective;
 };
 
-struct CppFamilyOption : DefaultInClass<CppFamilyOption, Clone> {
+struct CppFamilyOption : Clone::Members<CppFamilyOption> {
     String family;
     String value;
 
     auto clone() const -> CppFamilyOption;
 };
 
-struct CppVendorOption : DefaultInClass<CppVendorOption, Clone> {
+struct CppVendorOption : Clone::Members<CppVendorOption> {
     String                value;
     Vec<String>           raw_tokens;
     CppVendorOptionEffect effect { CppVendorOptionEffect::Unknown };
@@ -171,7 +171,7 @@ struct CppLanguageOptions {
     Vec<CppFamilyOption> modes;
 };
 
-struct ResolvedStandardLibrary : DefaultInClass<ResolvedStandardLibrary, Clone> {
+struct ResolvedStandardLibrary : Clone::Members<ResolvedStandardLibrary> {
     lito::config::StandardLibrary          family { lito::config::StandardLibrary::Libstdcxx };
     String                                 target;
     PathBuf                                artifact;
@@ -224,7 +224,7 @@ struct CppCodegenOptions {
     Vec<String>          instrumentation;
 };
 
-struct CppCompileOptions : DefaultInClass<CppCompileOptions, Clone> {
+struct CppCompileOptions : Clone::Members<CppCompileOptions> {
     lito::compiler::CommonCompileOptions common;
     CppLanguageOptions                   language;
     CppAbiOptions                        abi;
@@ -237,7 +237,7 @@ struct CppCompileOptions : DefaultInClass<CppCompileOptions, Clone> {
     auto clone() const -> CppCompileOptions;
 };
 
-struct CppPublicRequirements : DefaultInClass<CppPublicRequirements, Clone> {
+struct CppPublicRequirements : Clone::Members<CppPublicRequirements> {
     Vec<CppIncludeDirectory> include_directories;
     Vec<CppMacroDirective>   macros;
 
@@ -249,7 +249,7 @@ struct CppPublicRequirements : DefaultInClass<CppPublicRequirements, Clone> {
     }
 };
 
-class CppCompilerArgument : public DefaultInClass<CppCompilerArgument, Clone> {
+class CppCompilerArgument : public Clone::Members<CppCompilerArgument> {
     RSTD_ENUM(CppCompilerArgument,
               (Macro, (CppMacroDirective directive;)),
               (IncludeDirectory, (CppIncludeDirectory directory;)),
@@ -269,7 +269,7 @@ public:
     auto clone() const -> CppCompilerArgument;
 };
 
-struct CppCompilerArgumentOccurrence : DefaultInClass<CppCompilerArgumentOccurrence, Clone> {
+struct CppCompilerArgumentOccurrence : Clone::Members<CppCompilerArgumentOccurrence> {
     CppCompilerArgument         argument;
     Vec<String>                 raw_tokens;
     CompilerArgumentSourceRange range;
@@ -278,7 +278,7 @@ struct CppCompilerArgumentOccurrence : DefaultInClass<CppCompilerArgumentOccurre
     auto clone() const -> CppCompilerArgumentOccurrence;
 };
 
-struct CppArgumentLayer : DefaultInClass<CppArgumentLayer, Clone> {
+struct CppArgumentLayer : Clone::Members<CppArgumentLayer> {
     Vec<CppCompilerArgumentOccurrence> occurrences;
 
     auto clone() const -> CppArgumentLayer;

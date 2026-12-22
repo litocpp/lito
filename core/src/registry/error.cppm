@@ -39,7 +39,6 @@ struct Impl<fmt::Debug, lito::registry::RegistryValueError>
 };
 
 template<>
-struct Impl<error::Error, lito::registry::RegistryValueError>
-    : DefaultInImpl<error::Error, lito::registry::RegistryValueError> {};
+struct Impl<error::Error, lito::registry::RegistryValueError> {};
 
 } // namespace rstd

@@ -495,8 +495,7 @@ struct Impl<fmt::Debug, lito::system::PlatformError> : ImplBase<lito::system::Pl
 };
 
 template<>
-struct Impl<error::Error, lito::system::PlatformError>
-    : DefaultInImpl<error::Error, lito::system::PlatformError> {
+struct Impl<error::Error, lito::system::PlatformError> : ImplBase<lito::system::PlatformError> {
     auto source() const noexcept -> Option<error::ErrorRef> {
         const auto& value = this->self().crypto();
         if (value) return Some(dyn<error::Error>::from_ref(*value));

@@ -10,7 +10,7 @@ using namespace rstd::literals;
 export namespace lito::registry
 {
 
-class RegistryId : public DefaultInClass<RegistryId, Clone> {
+class RegistryId : public Clone::Members<RegistryId> {
     lito::parse::HttpsUrl value_;
 
     explicit RegistryId(lito::parse::HttpsUrl value): value_(rstd::move(value)) {}
@@ -34,7 +34,7 @@ public:
     }
 };
 
-class RegistryPackageName : public DefaultInClass<RegistryPackageName, Clone> {
+class RegistryPackageName : public Clone::Members<RegistryPackageName> {
     String value_;
 
     explicit RegistryPackageName(String value): value_(rstd::move(value)) {}

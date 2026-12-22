@@ -11,7 +11,7 @@ using namespace rstd::prelude;
 export namespace lito::cpp
 {
 
-class HeaderOwner : public DefaultInClass<HeaderOwner, Clone> {
+class HeaderOwner : public Clone::Members<HeaderOwner> {
     RSTD_ENUM_DEFAULT(HeaderOwner,
                       (Unknown),
                       (Unknown),
@@ -54,7 +54,7 @@ public:
     }
 };
 
-class HeaderAccess : public DefaultInClass<HeaderAccess, Clone> {
+class HeaderAccess : public Clone::Members<HeaderAccess> {
     RSTD_ENUM_DEFAULT(HeaderAccess,
                       (Global),
                       (Global),
@@ -81,7 +81,7 @@ enum class HeaderIncludeKind
     System,
 };
 
-struct ResolvedHeaderRoot : DefaultInClass<ResolvedHeaderRoot, Clone> {
+struct ResolvedHeaderRoot : Clone::Members<ResolvedHeaderRoot> {
     PathBuf           root;
     HeaderOwner       owner;
     HeaderAccess      access;
@@ -99,7 +99,7 @@ struct ResolvedHeaderRoot : DefaultInClass<ResolvedHeaderRoot, Clone> {
     }
 };
 
-struct HeaderClassification : DefaultInClass<HeaderClassification, Clone> {
+struct HeaderClassification : Clone::Members<HeaderClassification> {
     HeaderOwner  owner;
     HeaderAccess access;
 

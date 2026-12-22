@@ -10,7 +10,7 @@ using namespace rstd::literals;
 export namespace lito::registry
 {
 
-class PackageChecksum : public DefaultInClass<PackageChecksum, Clone> {
+class PackageChecksum : public Clone::Members<PackageChecksum> {
     licrypto::Sha256Digest value_;
 
 public:

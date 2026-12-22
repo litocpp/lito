@@ -73,7 +73,7 @@ struct AndroidTargetRequest {
     }
 };
 
-class BuildTargetRequest : public DefaultInClass<BuildTargetRequest, Clone> {
+class BuildTargetRequest : public Clone::Members<BuildTargetRequest> {
     RSTD_ENUM_DEFAULT(BuildTargetRequest,
                       (Default),
                       (Default),

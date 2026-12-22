@@ -61,7 +61,7 @@ struct CppLanguageRequirements {
     }
 };
 
-struct ExceptionSystemLibrary : DefaultInClass<ExceptionSystemLibrary, Clone> {
+struct ExceptionSystemLibrary : Clone::Members<ExceptionSystemLibrary> {
     String name;
     String source;
     bool   exceptions {};

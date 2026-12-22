@@ -55,7 +55,7 @@ auto merge_cpp_import_requirements(CppCompileOptions& left, CppCompileOptions& r
     return changed;
 }
 
-class LanguageArgumentLayer : public DefaultInClass<LanguageArgumentLayer, Clone> {
+class LanguageArgumentLayer : public Clone::Members<LanguageArgumentLayer> {
     RSTD_ENUM_DEFAULT(LanguageArgumentLayer,
                       (Cpp),
                       (C, (lito::c::CArgumentLayer layer;)),

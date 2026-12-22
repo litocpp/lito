@@ -13,7 +13,7 @@ export namespace lito::cpp
 {
 
 struct StandardLibraryModuleManifestCandidate
-    : DefaultInClass<StandardLibraryModuleManifestCandidate, Clone> {
+    : Clone::Members<StandardLibraryModuleManifestCandidate> {
     Vec<PathBuf> paths;
 
     auto clone() const -> StandardLibraryModuleManifestCandidate {
@@ -21,7 +21,7 @@ struct StandardLibraryModuleManifestCandidate
     }
 };
 
-struct StandardLibraryModuleEntry : DefaultInClass<StandardLibraryModuleEntry, Clone> {
+struct StandardLibraryModuleEntry : Clone::Members<StandardLibraryModuleEntry> {
     String       logical_name;
     PathBuf      source;
     String       source_identity;
@@ -37,7 +37,7 @@ struct StandardLibraryModuleEntry : DefaultInClass<StandardLibraryModuleEntry, C
     }
 };
 
-struct StandardLibraryModuleCatalog : DefaultInClass<StandardLibraryModuleCatalog, Clone> {
+struct StandardLibraryModuleCatalog : Clone::Members<StandardLibraryModuleCatalog> {
     lito::config::StandardLibrary   family { lito::config::StandardLibrary::Libstdcxx };
     PathBuf                         manifest;
     String                          manifest_identity;
@@ -67,7 +67,7 @@ struct StandardLibraryModuleCatalog : DefaultInClass<StandardLibraryModuleCatalo
     }
 };
 
-struct StandardLibraryModuleUnit : DefaultInClass<StandardLibraryModuleUnit, Clone> {
+struct StandardLibraryModuleUnit : Clone::Members<StandardLibraryModuleUnit> {
     String logical_name;
     String manifest_identity;
     String context_identity;
@@ -81,7 +81,7 @@ struct StandardLibraryModuleUnit : DefaultInClass<StandardLibraryModuleUnit, Clo
     }
 };
 
-class CompileUnitOwner : public DefaultInClass<CompileUnitOwner, Clone> {
+class CompileUnitOwner : public Clone::Members<CompileUnitOwner> {
     RSTD_ENUM_DEFAULT(CompileUnitOwner,
                       (Project),
                       (Project, (usize target;)),

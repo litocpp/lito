@@ -53,7 +53,7 @@ struct Compatibility {
     }
 };
 
-struct SystemLibraryRequirement : DefaultInClass<SystemLibraryRequirement, Clone> {
+struct SystemLibraryRequirement : Clone::Members<SystemLibraryRequirement> {
     String name;
     String source;
 
@@ -62,7 +62,7 @@ struct SystemLibraryRequirement : DefaultInClass<SystemLibraryRequirement, Clone
     }
 };
 
-struct FrameworkRequirement : DefaultInClass<FrameworkRequirement, Clone> {
+struct FrameworkRequirement : Clone::Members<FrameworkRequirement> {
     String name;
     String source;
 
@@ -71,7 +71,7 @@ struct FrameworkRequirement : DefaultInClass<FrameworkRequirement, Clone> {
     }
 };
 
-struct RuntimeSearchRequirement : DefaultInClass<RuntimeSearchRequirement, Clone> {
+struct RuntimeSearchRequirement : Clone::Members<RuntimeSearchRequirement> {
     String path;
     String source;
 
@@ -201,8 +201,7 @@ struct Impl<fmt::Debug, lito::link::ArgumentError> : ImplBase<lito::link::Argume
 };
 
 template<>
-struct Impl<error::Error, lito::link::ArgumentError>
-    : DefaultInImpl<error::Error, lito::link::ArgumentError> {};
+struct Impl<error::Error, lito::link::ArgumentError> {};
 
 } // namespace rstd
 

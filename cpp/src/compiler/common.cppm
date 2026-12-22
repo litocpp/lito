@@ -21,7 +21,7 @@ enum class IncludeDirectoryKind
     After,
 };
 
-struct IncludeDirectory : DefaultInClass<IncludeDirectory, Clone> {
+struct IncludeDirectory : Clone::Members<IncludeDirectory> {
     rstd::path::PathBuf  path;
     IncludeDirectoryKind kind { IncludeDirectoryKind::User };
 
@@ -168,7 +168,7 @@ enum class PrefixMapKind
     File,
 };
 
-struct PathPrefixMap : DefaultInClass<PathPrefixMap, Clone> {
+struct PathPrefixMap : Clone::Members<PathPrefixMap> {
     PrefixMapKind kind;
     String        from;
     String        to;
@@ -208,7 +208,7 @@ enum class CompilerDriverOptionEffect
     Language,
 };
 
-struct CompilerDriverOption : DefaultInClass<CompilerDriverOption, Clone> {
+struct CompilerDriverOption : Clone::Members<CompilerDriverOption> {
     String                     value;
     CompilerDriverOptionEffect effect { CompilerDriverOptionEffect::Codegen };
 
@@ -229,7 +229,7 @@ struct CodegenOptions {
     PositionIndependentMode        position_independent_code { PositionIndependentMode::Default };
 };
 
-class CodegenCompilerSetting : public DefaultInClass<CodegenCompilerSetting, Clone> {
+class CodegenCompilerSetting : public Clone::Members<CodegenCompilerSetting> {
     RSTD_ENUM(CodegenCompilerSetting,
               (Optimization, (manifest::Optimization value;)),
               (DebugInfo, (manifest::DebugInfo value;)),
@@ -307,7 +307,7 @@ struct CommonCompileOptions {
     }
 };
 
-class CommonCompilerArgument : public DefaultInClass<CommonCompilerArgument, Clone> {
+class CommonCompilerArgument : public Clone::Members<CommonCompilerArgument> {
     RSTD_ENUM(CommonCompilerArgument,
               (Target, (String value;)),
               (Sysroot, (String value;)),

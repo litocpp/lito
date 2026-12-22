@@ -72,7 +72,7 @@ struct CppToolchainCapabilities {
     bool source_embedding { false };
 };
 
-struct BmiFormatIdentity : DefaultInClass<BmiFormatIdentity, Clone> {
+struct BmiFormatIdentity : Clone::Members<BmiFormatIdentity> {
     String         family;
     String         compiler_build;
     String         target;

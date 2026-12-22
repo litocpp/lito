@@ -37,7 +37,7 @@ struct BuildResultProjection {
     bool documentation { false };
 };
 
-struct InstallArtifactLinkPolicy : DefaultInClass<InstallArtifactLinkPolicy, Clone> {
+struct InstallArtifactLinkPolicy : Clone::Members<InstallArtifactLinkPolicy> {
     lito::artifact::ElfRunpath             runtime_search;
     Option<lito::manifest::ProfileRunpath> profile_runpath;
     String                                 identity;

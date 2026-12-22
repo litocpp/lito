@@ -39,7 +39,7 @@ class UrlError {
               (HttpsRequired, (String scheme;)))
 };
 
-class Url : public DefaultInClass<Url, Clone> {
+class Url : public Clone::Members<Url> {
     String value_;
     usize  scheme_end_ {};
     usize  authority_begin_ {};
@@ -86,7 +86,7 @@ public:
     }
 };
 
-class FetchUrl : public DefaultInClass<FetchUrl, Clone> {
+class FetchUrl : public Clone::Members<FetchUrl> {
     Url value_;
 
     explicit FetchUrl(Url value): value_(rstd::move(value)) {}
@@ -112,7 +112,7 @@ public:
     }
 };
 
-class HttpsUrl : public DefaultInClass<HttpsUrl, Clone> {
+class HttpsUrl : public Clone::Members<HttpsUrl> {
     FetchUrl value_;
 
     explicit HttpsUrl(FetchUrl value): value_(rstd::move(value)) {}
@@ -145,7 +145,7 @@ class PathValueError {
     RSTD_ENUM(PathValueError, (Empty), (Absolute), (NonNormalComponent), (MultipleComponents))
 };
 
-class NormalRelativePath : public DefaultInClass<NormalRelativePath, Clone> {
+class NormalRelativePath : public Clone::Members<NormalRelativePath> {
     rstd::path::PathBuf value_;
 
     explicit NormalRelativePath(rstd::path::PathBuf value): value_(rstd::move(value)) {}
@@ -164,7 +164,7 @@ public:
     auto clone() const -> NormalRelativePath { return NormalRelativePath(value_.clone()); }
 };
 
-class PathComponent : public DefaultInClass<PathComponent, Clone> {
+class PathComponent : public Clone::Members<PathComponent> {
     rstd::path::PathBuf value_;
 
     explicit PathComponent(rstd::path::PathBuf value): value_(rstd::move(value)) {}
@@ -269,8 +269,7 @@ struct Impl<fmt::Debug, lito::parse::UrlError> : ImplBase<lito::parse::UrlError>
 };
 
 template<>
-struct Impl<error::Error, lito::parse::UrlError>
-    : DefaultInImpl<error::Error, lito::parse::UrlError> {};
+struct Impl<error::Error, lito::parse::UrlError> {};
 
 template<>
 struct Impl<fmt::Display, lito::parse::PathValueError> : ImplBase<lito::parse::PathValueError> {
@@ -283,8 +282,7 @@ struct Impl<fmt::Debug, lito::parse::PathValueError> : ImplBase<lito::parse::Pat
 };
 
 template<>
-struct Impl<error::Error, lito::parse::PathValueError>
-    : DefaultInImpl<error::Error, lito::parse::PathValueError> {};
+struct Impl<error::Error, lito::parse::PathValueError> {};
 
 template<>
 struct Impl<fmt::Display, lito::parse::DecimalError> : ImplBase<lito::parse::DecimalError> {
@@ -297,8 +295,7 @@ struct Impl<fmt::Debug, lito::parse::DecimalError> : ImplBase<lito::parse::Decim
 };
 
 template<>
-struct Impl<error::Error, lito::parse::DecimalError>
-    : DefaultInImpl<error::Error, lito::parse::DecimalError> {};
+struct Impl<error::Error, lito::parse::DecimalError> {};
 
 template<mtp::any<lito::parse::Url, lito::parse::FetchUrl, lito::parse::HttpsUrl> T>
 struct Impl<cmp::PartialEq<T>, T> : cmp::PartialEqFromOperator<T> {};

@@ -16,7 +16,7 @@ struct CompileCommandResult {
     rstd::time::Duration elapsed;
 };
 
-struct CompileSharedCacheArgument : DefaultInClass<CompileSharedCacheArgument, Clone> {
+struct CompileSharedCacheArgument : Clone::Members<CompileSharedCacheArgument> {
     usize  index;
     String identity;
 
@@ -25,7 +25,7 @@ struct CompileSharedCacheArgument : DefaultInClass<CompileSharedCacheArgument, C
     }
 };
 
-struct CompilePluginOutput : DefaultInClass<CompilePluginOutput, Clone> {
+struct CompilePluginOutput : Clone::Members<CompilePluginOutput> {
     String  plugin;
     String  name;
     String  version;

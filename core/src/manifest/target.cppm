@@ -69,7 +69,7 @@ struct RuntimeResourceManifest {
     PathBuf             path;
 };
 
-struct PluginAttributeManifest : DefaultInClass<PluginAttributeManifest, Clone> {
+struct PluginAttributeManifest : Clone::Members<PluginAttributeManifest> {
     String scope;
     String name;
 
@@ -78,7 +78,7 @@ struct PluginAttributeManifest : DefaultInClass<PluginAttributeManifest, Clone> 
     }
 };
 
-struct PluginOutputManifest : DefaultInClass<PluginOutputManifest, Clone> {
+struct PluginOutputManifest : Clone::Members<PluginOutputManifest> {
     String name;
     String extension;
     u32    version;

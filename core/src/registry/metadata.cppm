@@ -17,7 +17,7 @@ using namespace rstd::literals;
 export namespace lito::registry
 {
 
-class RegistryTimestamp : public DefaultInClass<RegistryTimestamp, Clone> {
+class RegistryTimestamp : public Clone::Members<RegistryTimestamp> {
     String value_;
 
     explicit RegistryTimestamp(String value): value_(rstd::move(value)) {}
@@ -65,7 +65,7 @@ struct RegistryReleaseProjection {
     auto clone() const -> RegistryReleaseProjection;
 };
 
-class RegistryPackageIndex : public DefaultInClass<RegistryPackageIndex, Clone> {
+class RegistryPackageIndex : public Clone::Members<RegistryPackageIndex> {
     RegistryPackageId              package_;
     Vec<RegistryReleaseProjection> releases_;
 

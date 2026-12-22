@@ -12,7 +12,7 @@ using namespace rstd::literals;
 export namespace lito::registry
 {
 
-class RegistryIndexEndpointTemplate : public DefaultInClass<RegistryIndexEndpointTemplate, Clone> {
+class RegistryIndexEndpointTemplate : public Clone::Members<RegistryIndexEndpointTemplate> {
     String value_;
 
     explicit RegistryIndexEndpointTemplate(String value): value_(rstd::move(value)) {}
@@ -32,8 +32,7 @@ public:
     }
 };
 
-class RegistryDownloadEndpointTemplate
-    : public DefaultInClass<RegistryDownloadEndpointTemplate, Clone> {
+class RegistryDownloadEndpointTemplate : public Clone::Members<RegistryDownloadEndpointTemplate> {
     String value_;
 
     explicit RegistryDownloadEndpointTemplate(String value): value_(rstd::move(value)) {}
@@ -53,7 +52,7 @@ public:
     }
 };
 
-class RegistryFixedEndpoint : public DefaultInClass<RegistryFixedEndpoint, Clone> {
+class RegistryFixedEndpoint : public Clone::Members<RegistryFixedEndpoint> {
     lito::parse::FetchUrl value_;
 
     explicit RegistryFixedEndpoint(lito::parse::FetchUrl value): value_(rstd::move(value)) {}

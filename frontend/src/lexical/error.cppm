@@ -58,7 +58,6 @@ struct Impl<fmt::Debug, lito::frontend::lexical::Error> : ImplBase<lito::fronten
 };
 
 template<>
-struct Impl<error::Error, lito::frontend::lexical::Error>
-    : DefaultInImpl<error::Error, lito::frontend::lexical::Error> {};
+struct Impl<error::Error, lito::frontend::lexical::Error> {};
 
 } // namespace rstd

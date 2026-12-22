@@ -32,7 +32,7 @@ enum class CppStandard
     Cpp26,
 };
 
-class PackageStandardRequirement : public DefaultInClass<PackageStandardRequirement, Clone> {
+class PackageStandardRequirement : public Clone::Members<PackageStandardRequirement> {
     RSTD_ENUM(PackageStandardRequirement, (C, (CStandard minimum;)), (Cpp, (CppStandard minimum;)))
 
 public:
@@ -41,7 +41,7 @@ public:
     }
 };
 
-class FixedSourceStandard : public DefaultInClass<FixedSourceStandard, Clone> {
+class FixedSourceStandard : public Clone::Members<FixedSourceStandard> {
     RSTD_ENUM(FixedSourceStandard, (C, (CStandard standard;)), (Cpp, (CppStandard standard;)))
 
 public:

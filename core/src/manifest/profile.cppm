@@ -97,7 +97,7 @@ struct BooleanProfileSetting {
     auto default_value() const noexcept -> bool { return value; }
 };
 
-class ProfileRunpath : public DefaultInClass<ProfileRunpath, Clone> {
+class ProfileRunpath : public Clone::Members<ProfileRunpath> {
     Vec<String> paths_;
 
     explicit ProfileRunpath(Vec<String> paths): paths_(rstd::move(paths)) {}

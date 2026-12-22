@@ -113,8 +113,7 @@ struct Impl<fmt::Debug, lito::cpp::CompilerArgumentError>
 };
 
 template<>
-struct Impl<error::Error, lito::cpp::CompilerArgumentError>
-    : DefaultInImpl<error::Error, lito::cpp::CompilerArgumentError> {};
+struct Impl<error::Error, lito::cpp::CompilerArgumentError> {};
 
 } // namespace rstd
 

@@ -101,6 +101,6 @@ struct Impl<fmt::Debug, lito::parse::Error> : ImplBase<lito::parse::Error> {
 };
 
 template<>
-struct Impl<error::Error, lito::parse::Error> : DefaultInImpl<error::Error, lito::parse::Error> {};
+struct Impl<error::Error, lito::parse::Error> {};
 
 } // namespace rstd

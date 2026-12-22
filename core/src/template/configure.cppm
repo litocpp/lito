@@ -67,7 +67,6 @@ struct Impl<fmt::Debug, lito::TemplateError> : ImplBase<lito::TemplateError> {
 };
 
 template<>
-struct Impl<error::Error, lito::TemplateError> : DefaultInImpl<error::Error, lito::TemplateError> {
-};
+struct Impl<error::Error, lito::TemplateError> {};
 
 } // namespace rstd

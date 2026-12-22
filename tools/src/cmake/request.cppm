@@ -55,7 +55,7 @@ struct Provider {
     Vec<PathBuf> search_paths;
 };
 
-struct TargetToolchainConfiguration : DefaultInClass<TargetToolchainConfiguration, Clone> {
+struct TargetToolchainConfiguration : Clone::Members<TargetToolchainConfiguration> {
     Option<PathBuf> file;
     Vec<CacheEntry> cache;
     String          identity;

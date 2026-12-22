@@ -8,21 +8,21 @@ using namespace rstd::prelude;
 export namespace lito::frontend
 {
 
-struct ProvidedModule : DefaultInClass<ProvidedModule, Clone> {
+struct ProvidedModule : Clone::Members<ProvidedModule> {
     String logical_name;
     bool   is_interface { false };
 
     auto clone() const -> ProvidedModule;
 };
 
-struct DependencyLocation : DefaultInClass<DependencyLocation, Clone> {
+struct DependencyLocation : Clone::Members<DependencyLocation> {
     rstd::path::PathBuf path;
     usize               line {};
 
     auto clone() const -> DependencyLocation;
 };
 
-struct ModuleImport : DefaultInClass<ModuleImport, Clone> {
+struct ModuleImport : Clone::Members<ModuleImport> {
     String             logical_name;
     DependencyLocation location;
     bool               exported { false };
@@ -30,7 +30,7 @@ struct ModuleImport : DefaultInClass<ModuleImport, Clone> {
     auto clone() const -> ModuleImport;
 };
 
-struct ScopedAttributeUse : DefaultInClass<ScopedAttributeUse, Clone> {
+struct ScopedAttributeUse : Clone::Members<ScopedAttributeUse> {
     String scope;
     String name;
 
@@ -44,7 +44,7 @@ enum class AttributeSyntax
     Declspec,
 };
 
-struct AttributeUse : DefaultInClass<AttributeUse, Clone> {
+struct AttributeUse : Clone::Members<AttributeUse> {
     AttributeSyntax    syntax { AttributeSyntax::Cpp };
     String             scope;
     String             name;
@@ -117,7 +117,7 @@ auto lookup_candidate_exists(ref<rstd::path::Path> path) -> rstd::io::Result<boo
     return Err(rstd::move(error));
 }
 
-struct EmbeddedInput : DefaultInClass<EmbeddedInput, Clone> {
+struct EmbeddedInput : Clone::Members<EmbeddedInput> {
     rstd::path::PathBuf path;
     u64                 size {};
     String              digest;
@@ -133,7 +133,7 @@ enum class ExternalMacroState
     Undefined,
 };
 
-struct ExternalMacroMaterialization : DefaultInClass<ExternalMacroMaterialization, Clone> {
+struct ExternalMacroMaterialization : Clone::Members<ExternalMacroMaterialization> {
     String             name;
     String             dependency_key;
     String             value_identity;
@@ -143,7 +143,7 @@ struct ExternalMacroMaterialization : DefaultInClass<ExternalMacroMaterializatio
     auto clone() const -> ExternalMacroMaterialization;
 };
 
-struct AttributeScopeUsage : DefaultInClass<AttributeScopeUsage, Clone> {
+struct AttributeScopeUsage : Clone::Members<AttributeScopeUsage> {
     Vec<String> scopes;
     bool        complete {};
 
@@ -167,7 +167,7 @@ struct AttributeScopeUsage : DefaultInClass<AttributeScopeUsage, Clone> {
     }
 };
 
-struct FrontendResult : DefaultInClass<FrontendResult, Clone> {
+struct FrontendResult : Clone::Members<FrontendResult> {
     rstd::path::PathBuf               source;
     Option<ProvidedModule>            provided;
     Option<String>                    implementation_module;
@@ -184,7 +184,7 @@ struct FrontendResult : DefaultInClass<FrontendResult, Clone> {
     auto clone() const -> FrontendResult;
 };
 
-struct FrontendSnapshot : DefaultInClass<FrontendSnapshot, Clone> {
+struct FrontendSnapshot : Clone::Members<FrontendSnapshot> {
     rstd::path::PathBuf               source;
     Option<ProvidedModule>            provided;
     Option<String>                    implementation_module;
@@ -224,7 +224,7 @@ enum class FrontendAnalysisOrigin
     Uncacheable,
 };
 
-struct FrontendAnalysis : DefaultInClass<FrontendAnalysis, Clone> {
+struct FrontendAnalysis : Clone::Members<FrontendAnalysis> {
     FrontendResult         result;
     String                 context_identity;
     String                 receipt;

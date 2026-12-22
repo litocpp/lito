@@ -56,7 +56,7 @@ struct PackageSpec {
     Vec<TargetSpec>                     targets;
 };
 
-class LanguageCompileContext : public DefaultInClass<LanguageCompileContext, Clone> {
+class LanguageCompileContext : public Clone::Members<LanguageCompileContext> {
     RSTD_ENUM_DEFAULT(
         LanguageCompileContext,
         (Cpp),
@@ -78,7 +78,7 @@ public:
     }
 };
 
-struct CSourceCompileContext : DefaultInClass<CSourceCompileContext, Clone> {
+struct CSourceCompileContext : Clone::Members<CSourceCompileContext> {
     lito::c::CCompileOptions     options;
     lito::c::CPublicRequirements public_requirements;
 

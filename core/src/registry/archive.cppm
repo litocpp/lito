@@ -11,7 +11,7 @@ using namespace rstd::literals;
 export namespace lito::registry
 {
 
-class RegistryBlobSize : public DefaultInClass<RegistryBlobSize, Clone> {
+class RegistryBlobSize : public Clone::Members<RegistryBlobSize> {
     u64 value_ {};
 
 public:
@@ -37,7 +37,7 @@ public:
     }
 };
 
-class RegistryArchiveFormat : public DefaultInClass<RegistryArchiveFormat, Clone> {
+class RegistryArchiveFormat : public Clone::Members<RegistryArchiveFormat> {
 public:
     static constexpr auto TAR_ZSTD_V1 = "lito.package.tar-zstd.v1"_str;
 

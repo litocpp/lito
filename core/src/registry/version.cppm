@@ -10,7 +10,7 @@ using namespace rstd::literals;
 export namespace lito::registry
 {
 
-class SemanticVersion : public DefaultInClass<SemanticVersion, Clone> {
+class SemanticVersion : public Clone::Members<SemanticVersion> {
     u64         major_ {};
     u64         minor_ {};
     u64         patch_ {};
@@ -63,7 +63,7 @@ struct VersionComparator {
     }
 };
 
-class VersionRequirement : public DefaultInClass<VersionRequirement, Clone> {
+class VersionRequirement : public Clone::Members<VersionRequirement> {
     String                 text_;
     Vec<VersionComparator> comparators_;
     bool                   admits_prerelease_ {};
