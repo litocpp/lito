@@ -78,11 +78,22 @@ auto constant_size(const clang::FunctionDecl& function, const clang::Expr* expre
     auto        value   = expression->getIntegerConstantExpr(context);
     if (! value) {
         expression          = expression->IgnoreUnlessSpelledInSource();
-        const auto* wrapper = expression->getType()->getAsCXXRecordDecl();
-        if (wrapper == nullptr || wrapper->getQualifiedNameAsString() != "Usize")
+        const auto* wrapper = llvm::dyn_cast_or_null<clang::ClassTemplateSpecializationDecl>(
+            expression->getType()->getAsCXXRecordDecl());
+        if (wrapper == nullptr ||
+            wrapper->getSpecializedTemplate()->getQualifiedNameAsString() != "Integer")
             return std::nullopt;
         const auto* module = wrapper->getOwningModuleForLinkage();
         if (module == nullptr || module->getPrimaryModuleInterfaceName() != "rstd.core")
+            return std::nullopt;
+        const auto& args = wrapper->getTemplateArgs();
+        if (args.size() != 2 || args[0].getKind() != clang::TemplateArgument::Type ||
+            args[1].getKind() != clang::TemplateArgument::Type ||
+            ! context.hasSameType(args[0].getAsType(), context.getSizeType()))
+            return std::nullopt;
+        const auto* tag = args[1].getAsType()->getAsCXXRecordDecl();
+        if (tag == nullptr || tag->getQualifiedNameAsString() != "usize_tag" ||
+            tag->getOwningModuleForLinkage() != module)
             return std::nullopt;
         if (const auto* cast = llvm::dyn_cast<clang::CXXFunctionalCastExpr>(expression);
             cast != nullptr && cast->getCastKind() == clang::CK_ConstructorConversion)

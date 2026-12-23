@@ -66,11 +66,10 @@ auto forwards_poll_source(const clang::CallExpr& call) -> bool {
             llvm::dyn_cast<clang::ClassTemplateSpecializationDecl>(method->getParent());
         const auto* result = class_specialization(call.getType());
         if (owner == nullptr || result == nullptr) return false;
-        const auto& owner_pattern  = template_record(*owner);
-        const auto& result_pattern = template_record(*result);
-        return in_module(owner_pattern, "rstd.core") && in_module(result_pattern, "rstd.core") &&
-               owner_pattern.getQualifiedNameAsString() == "rstd::ref_base" &&
-               result_pattern.getQualifiedNameAsString() == "rstd::mut_ref";
+        const auto& pattern = template_record(*owner);
+        return owner->getCanonicalDecl() == result->getCanonicalDecl() &&
+               in_module(pattern, "rstd.core") &&
+               pattern.getQualifiedNameAsString() == "rstd::mut_ref";
     }
 
     if (callee->getName() != "as_mut_ref") return false;

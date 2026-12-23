@@ -323,6 +323,20 @@ auto change_after_suspension(FrameCell& cell) -> rstd::async::coro<void> {
     cell.value = 9;
 }
 
+namespace unrelated {
+template<typename T>
+struct mut_ref {
+    static auto from_ref(T&) -> rstd::mut_ref<T>;
+};
+}
+
+void poll_unrelated(rstd::task::Context& context) {
+    auto expired = read_external(4).into_future();
+    int n = 1;
+    auto live = read_external(n).into_future();
+    live.poll(unrelated::mut_ref<decltype(expired)>::from_ref(expired), context);
+}
+
 int building_frame_does_not_invalidate() {
     FrameCell cell {7};
     auto old = cell.view();
@@ -458,6 +472,11 @@ int poll_after_external_leaves_scope() {
 int poll_after_temporary_is_destroyed() {
     auto task = read_external(4);
     return rstd::async::block_on(rstd::move(task)); // expect: safety: use of a coroutine with an expired capture
+}
+
+void poll_expired_capture(rstd::task::Context& context) {
+    auto future = read_external(4).into_future();
+    future.poll(rstd::mut_ref<decltype(future)>::from_ref(future), context); // expect: safety: use of a coroutine with an expired capture
 }
 
 void take_frame_twice() {
