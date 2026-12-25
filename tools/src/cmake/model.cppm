@@ -134,20 +134,6 @@ struct CMakePackagePlan {
     usize                      jobs { usize(1) };
 };
 
-template<typename T>
-auto with_operation_context(lito::tools::ToolResult<T> result,
-                            const CMakePackagePlan&    plan,
-                            CMakePackageOperation      operation) -> lito::tools::ToolResult<T> {
-    if (result.is_ok()) return result;
-    auto error = rstd::move(result).unwrap_err();
-    return Err(
-        lito::tools::ToolError::Context(rstd::format("CMake dependency '{}' {} failed in '{}'",
-                                                     plan.requirement.alias.as_str(),
-                                                     operation,
-                                                     plan.area.root.as_path()),
-                                        Box<lito::tools::ToolError>::make(rstd::move(error))));
-}
-
 auto clone_cmake_source(const Source& source) -> Source {
     if (source.is_Directory()) {
         return Source::Directory(source.as_Directory().root.clone(),
@@ -427,3 +413,22 @@ struct Impl<fmt::Display, lito::tools::cmake::CMakePackageOperation>
 };
 
 } // namespace rstd
+
+export namespace lito::tools::cmake
+{
+
+template<typename T>
+auto with_operation_context(lito::tools::ToolResult<T> result,
+                            const CMakePackagePlan&    plan,
+                            CMakePackageOperation      operation) -> lito::tools::ToolResult<T> {
+    if (result.is_ok()) return result;
+    auto error = rstd::move(result).unwrap_err();
+    return Err(
+        lito::tools::ToolError::Context(rstd::format("CMake dependency '{}' {} failed in '{}'",
+                                                     plan.requirement.alias.as_str(),
+                                                     operation,
+                                                     plan.area.root.as_path()),
+                                        Box<lito::tools::ToolError>::make(rstd::move(error))));
+}
+
+} // namespace lito::tools::cmake

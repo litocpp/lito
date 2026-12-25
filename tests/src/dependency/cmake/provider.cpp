@@ -689,6 +689,7 @@ TEST_F(CMakeProvider, CMakeProviderReportsFindAdapterTargetContractFailure) {
     EXPECT_TRUE(message.as_str().contains("LitoFindFixture"_str));
     EXPECT_TRUE(message.as_str().contains("alias fixture"_str));
     EXPECT_TRUE(message.as_str().contains("find adapter"_str));
+    EXPECT_TRUE(message.as_str().contains("CMake dependency 'fixture' query configure failed"_str));
     EXPECT_TRUE(message.as_str().contains("LitoFindFixture::missing"_str));
     EXPECT_TRUE(message.as_str().contains("cmake-find-adapter-missing-target-work"_str));
 }
