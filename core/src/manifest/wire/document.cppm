@@ -62,6 +62,7 @@ struct Document {
                                                                        runtime_dependencies;
     Option<ExternalDependencies<false>>                                external_dependencies;
     Option<rstd::collections::BTreeMap<String, ExternalSource<false>>> external_sources;
+    Option<SourceOptions>                                              source_options;
     Option<SourceGroups>                                               source_groups;
     Option<BuildTools>                                                 build_tools;
     Option<NpmDependencies>                                            npm_dependencies;

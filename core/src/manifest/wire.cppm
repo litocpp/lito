@@ -49,7 +49,8 @@ struct SourceGroup {
     Vec<String>    sources;
 };
 
-using SourceGroups = rstd::collections::BTreeMap<String, SourceGroup>;
+using SourceOptions = rstd::collections::BTreeMap<String, Vec<String>>;
+using SourceGroups  = rstd::collections::BTreeMap<String, SourceGroup>;
 
 struct RuntimeResource {
     String name;

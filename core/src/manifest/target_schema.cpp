@@ -18,6 +18,7 @@ import lito.system;
 import :manifest.profile;
 import :manifest.language;
 import :manifest.primitives;
+import :manifest.source_convention;
 import :manifest.convention;
 import :manifest.wire;
 import :manifest.wire.target;
@@ -456,6 +457,32 @@ auto validate_target_layouts(const Vec<PackageTargetManifest>&     targets,
         if (source.module_root.is_some()) rstd_try(validate(*source.module_root, true));
     }
     return Ok(empty {});
+}
+
+auto parse_source_options(Option<wire::SourceOptions> value)
+    -> ManifestSchemaResult<Vec<SourceOptionsManifest>> {
+    auto result = Vec<SourceOptionsManifest>::make();
+    if (value.is_none()) return Ok(rstd::move(result));
+    auto path    = DataPath().with_field("source-options"_str);
+    auto entries = rstd::move(value).unwrap();
+    for (auto key : entries.keys()) {
+        auto name   = key->as_str();
+        auto source = PathBuf::from(name);
+        if (! source.as_path().is_safe_relative() ||
+            ! supported_manifest_source(source.as_path()) || name.contains("\0"_str) ||
+            name.contains("*"_str) || name.contains("?"_str)) {
+            return Err(ManifestSchemaError::Data(rstd::serde::Error::invalid_value(
+                path.with_map_key(name), "expected a safe relative source file path"_str)));
+        }
+        for (const auto& previous : result) {
+            if (previous.path.as_path() == source.as_path())
+                return Err(ManifestSchemaError::Data(rstd::serde::Error::invalid_value(
+                    path.with_map_key(name), "duplicate source path"_str)));
+        }
+        auto options = entries.get_mut(name).unwrap_unchecked();
+        result.push(SourceOptionsManifest { rstd::move(source), rstd::move(*options) });
+    }
+    return Ok(rstd::move(result));
 }
 
 auto parse_source_groups(Option<wire::SourceGroups> value)

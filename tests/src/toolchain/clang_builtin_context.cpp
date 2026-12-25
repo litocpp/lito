@@ -203,6 +203,7 @@ TEST(ClangBuiltinContext, ProjectsOrderedDriverOptionsForCAndCpp) {
                          "-ffile-prefix-map=/old=/three"_str,
                          "-ffunction-sections"_str,
                          "-fveclib=libmvec"_str,
+                         "-falign-loops=32"_str,
                          "-fdata-sections"_str,
                          "-fveclib=none"_str,
                          "-fstack-protector-strong"_str,
@@ -231,7 +232,7 @@ TEST(ClangBuiltinContext, ProjectsOrderedDriverOptionsForCAndCpp) {
     const auto check       = [&](const cpp::CompileContext& context, usize default_warnings) {
         auto builtin = toolchain.builtin_context(context);
         ASSERT_TRUE(builtin.is_ok());
-        EXPECT_EQ(builtin->ignored_options, default_warnings + usize(8));
+        EXPECT_EQ(builtin->ignored_options, default_warnings + usize(9));
         EXPECT_TRUE(contains_ordered(
             builtin->query_command,
             options("-fmacro-prefix-map=/old=/one"_str, "-ffile-prefix-map=/old=/three"_str)));
@@ -250,6 +251,7 @@ TEST(ClangBuiltinContext, ProjectsOrderedDriverOptionsForCAndCpp) {
                                              "-Wno-deprecated"_str)));
         EXPECT_FALSE(contains_ordered(builtin->query_command, options("-ffunction-sections"_str)));
         EXPECT_FALSE(contains_ordered(builtin->query_command, options("-fveclib=libmvec"_str)));
+        EXPECT_FALSE(contains_ordered(builtin->query_command, options("-falign-loops=32"_str)));
         EXPECT_FALSE(contains_ordered(builtin->query_command, options("-fveclib=none"_str)));
         EXPECT_FALSE(contains_ordered(builtin->query_command, options("-Werror=unused"_str)));
     };

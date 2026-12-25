@@ -115,6 +115,7 @@ struct PackageManifest {
     Option<ScriptPackageManifest>                      script;
     Vec<PackageExternalSourceDeclaration>              external_sources;
     Vec<WorkspaceExternalSourceReference>              workspace_external_sources;
+    Vec<SourceOptionsManifest>                         source_options;
     Vec<SourceGroupManifest>                           source_groups;
     Vec<PackageTargetManifest>                         targets;
     TargetPredicate                                    target;

@@ -2583,6 +2583,10 @@
         "external-sources": {
           "$ref": "#/definitions/packageExternalSources"
         },
+        "source-options": {
+          "type": "object",
+          "additionalProperties": { "type": "array", "items": { "type": "string" } }
+        },
         "source-groups": {
           "$ref": "#/definitions/sourceGroups"
         },

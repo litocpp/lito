@@ -274,6 +274,104 @@ extern "C" int bridge_value() { return 35; }
     EXPECT_EQ(warm->compiled, usize());
 }
 
+TEST_F(BuildCommand, SourceOptionsMatchPackageFilesAndInvalidateOneObject) {
+    const auto        manifest = R"toml([package]
+name = "file-options"
+version = "0.1.0"
+
+[lib]
+name = "file-options"
+module = "file.options"
+archive = "file-options"
+source-groups = ["native"]
+
+[source-groups.native]
+standard = "c99"
+sources = ["native/value.c"]
+
+[[bin]]
+name = "file-options"
+sources = ["main.cpp", "other/main.cpp"]
+link-stdlib = false
+
+[source-options]
+"src/lib.cppm" = ["-DMODULE_ONLY"]
+"native/value.c" = ["-DC_ONLY"]
+"main.cpp" = ["-DMAIN_ONLY", "-falign-loops=16"]
+)toml"_str;
+    const ProjectFile files[]  = {
+        { "lito.toml"_str, manifest },
+        { "src/lib.cppm"_str, R"cpp(export module file.options;
+#ifdef MODULE_ONLY
+export import :value;
+#endif
+)cpp"_str },
+        { "src/value.cppm"_str, R"cpp(export module file.options:value;
+#ifdef MODULE_ONLY
+#error module options leaked to a partition
+#endif
+export int value() { return 42; }
+)cpp"_str },
+        { "native/value.c"_str, R"c(#ifndef C_ONLY
+#error missing C options
+#endif
+int native_value(void) { return 0; }
+)c"_str },
+        { "main.cpp"_str, R"cpp(#ifndef MAIN_ONLY
+#error missing main options
+#endif
+import file.options;
+int main() { return value() == 42 ? 0 : 1; }
+)cpp"_str },
+        { "other/main.cpp"_str,
+          R"cpp(#if defined(MAIN_ONLY) || defined(C_ONLY) || defined(MODULE_ONLY)
+#error file options leaked
+#endif
+int other() { return 0; }
+)cpp"_str },
+    };
+    auto project = materialize("file-options"_str, files);
+    ASSERT_TRUE(project.is_ok());
+    auto request = project_build_request(
+        "file-options"_str, project->root.as_path(), strings("file-options"_str));
+    auto built = lito::build(request);
+    if (built.is_err())
+        rstd::test::fail_current(
+            error_chain_text(built.unwrap_err()).as_str(), __FILE__, __LINE__, false);
+    ASSERT_TRUE(built.is_ok());
+    auto prefix  = manifest.strip_suffix("16\"]\n"_str).unwrap();
+    auto changed = rstd::format("{}32\"]\n", prefix);
+    ASSERT_TRUE(
+        rstd::fs::write(project->root.join(PathBuf::from("lito.toml"_str).as_path()).as_path(),
+                        changed.as_str().as_bytes())
+            .is_ok());
+    auto rebuilt = lito::build(request);
+    ASSERT_TRUE(rebuilt.is_ok());
+    EXPECT_EQ(rebuilt->compiled, usize(1));
+}
+
+TEST_F(BuildCommand, SourceOptionsRejectEscapingPaths) {
+    const ProjectFile files[] = {
+        { "lito.toml"_str, R"toml([package]
+name = "bad-options"
+version = "0.1.0"
+[[bin]]
+name = "bad-options"
+sources = ["main.cpp"]
+link-stdlib = false
+[source-options]
+"../main.cpp" = ["-Wall"]
+)toml"_str },
+        { "main.cpp"_str, "int main() {}\n"_str },
+    };
+    auto project = materialize("bad-options"_str, files);
+    ASSERT_TRUE(project.is_ok());
+    auto built = lito::build(project_build_request(
+        "bad-options"_str, project->root.as_path(), strings("bad-options"_str)));
+    ASSERT_TRUE(built.is_err());
+    EXPECT_TRUE(error_chain_text(built.unwrap_err()).as_str().contains("source-options"_str));
+}
+
 TEST_F(BuildCommand, FixedSourceGroupStandardsDoNotFollowPackageUpgrades) {
     const ProjectFile files[] = {
         { "lito.toml"_str, R"toml([package]

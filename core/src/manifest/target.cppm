@@ -50,6 +50,14 @@ enum class SourceGroupRoot
     Generated,
 };
 
+struct SourceOptionsManifest {
+    PathBuf     path;
+    Vec<String> options;
+    auto        clone() const -> SourceOptionsManifest {
+        return SourceOptionsManifest { path.clone(), options.clone() };
+    }
+};
+
 struct SourceGroupManifest {
     String                      name;
     SourceGroupRoot             root { SourceGroupRoot::Package };

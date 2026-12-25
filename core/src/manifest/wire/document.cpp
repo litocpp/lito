@@ -152,6 +152,7 @@ struct Impl<serde::Deserialize, lito::manifest::wire::DocumentInput<Embedded>> {
         auto external_sources =
             serde::OptionalField<rstd::collections::BTreeMap<String, ExternalSource<false>>>(
                 "external-sources"_str);
+        auto source_options   = serde::OptionalField<SourceOptions>("source-options"_str);
         auto source_groups    = serde::OptionalField<SourceGroups>("source-groups"_str);
         auto build_tools      = serde::OptionalField<BuildTools>("build-tools"_str);
         auto npm_dependencies = serde::OptionalField<NpmDependencies>("npm-dependencies"_str);
@@ -178,6 +179,7 @@ struct Impl<serde::Deserialize, lito::manifest::wire::DocumentInput<Embedded>> {
                                            runtime_dependencies,
                                            external_dependencies,
                                            external_sources,
+                                           source_options,
                                            source_groups,
                                            build_tools,
                                            npm_dependencies,
@@ -202,6 +204,7 @@ struct Impl<serde::Deserialize, lito::manifest::wire::DocumentInput<Embedded>> {
             .runtime_dependencies  = runtime_dependencies.take(),
             .external_dependencies = external_dependencies.take(),
             .external_sources      = external_sources.take(),
+            .source_options        = source_options.take(),
             .source_groups         = source_groups.take(),
             .build_tools           = build_tools.take(),
             .npm_dependencies      = npm_dependencies.take(),
@@ -235,6 +238,8 @@ struct Impl<serde::Deserialize, lito::manifest::wire::DocumentInput<Embedded>> {
                 return Err(d.unknown_field(external_dependencies.names().canonical()));
             if (result.external_sources.is_some())
                 return Err(d.unknown_field(external_sources.names().canonical()));
+            if (result.source_options.is_some())
+                return Err(d.unknown_field(source_options.names().canonical()));
             if (result.source_groups.is_some())
                 return Err(d.unknown_field(source_groups.names().canonical()));
             if (result.build_tools.is_some())

@@ -165,6 +165,7 @@ auto project_host_manifest(const PackageManifest& manifest) -> PackageManifest {
                                                           declaration.source.clone(),
                                                           declaration.declaration_root.clone() };
             }),
+        .source_options = clone_entries(manifest.source_options),
         .source_groups =
             project_entries(manifest.source_groups,
                             [](const auto& group) {

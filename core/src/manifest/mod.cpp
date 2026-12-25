@@ -507,6 +507,7 @@ auto assemble_manifest_document(PathBuf                               root,
     auto runtime_dependencies = parse_runtime_dependencies(rstd::move(input.runtime_dependencies));
     auto build_tools          = parse_build_tools(rstd::move(input.build_tools));
     auto npm_dependencies     = parse_npm_dependencies(rstd::move(input.npm_dependencies));
+    auto source_options       = parse_source_options(rstd::move(input.source_options));
     auto source_groups        = parse_source_groups(rstd::move(input.source_groups));
     auto external_sources =
         parse_package_external_sources(rstd::move(input.external_sources), root.as_path());
@@ -522,6 +523,7 @@ auto assemble_manifest_document(PathBuf                               root,
     }
     if (build_tools.is_err()) return Err(rstd::move(build_tools).unwrap_err());
     if (npm_dependencies.is_err()) return Err(rstd::move(npm_dependencies).unwrap_err());
+    if (source_options.is_err()) return Err(rstd::move(source_options).unwrap_err());
     if (source_groups.is_err()) return Err(rstd::move(source_groups).unwrap_err());
     if (external_sources.is_err()) return Err(rstd::move(external_sources).unwrap_err());
     if (external.is_err()) return Err(rstd::move(external).unwrap_err());
@@ -781,6 +783,7 @@ auto assemble_manifest_document(PathBuf                               root,
             .script                     = rstd::move(script),
             .external_sources           = rstd::move(parsed_external_sources.explicit_sources),
             .workspace_external_sources = rstd::move(parsed_external_sources.workspace_sources),
+            .source_options             = rstd::move(source_options).unwrap(),
             .source_groups              = rstd::move(parsed_source_groups),
             .targets                    = rstd::move(targets),
             .target                     = rstd::move(target).unwrap(),

@@ -391,7 +391,8 @@ auto resolve_import_requirements(const PackageMetadata& package,
 }
 
 auto context_id(const CompileContext& context) -> String {
-    auto result = "lito-compile-context-v6\n"_Str;
+    auto result = context.attachment_prefix.clone();
+    result.push_str("lito-compile-context-v6\n"_str);
     if (context.language.is_C()) {
         const auto& c = context.language.as_C();
         result.push_str("language:c\n"_str);
@@ -484,16 +485,10 @@ auto attachment_context(const CompileContext&   library,
         rstd::move(result_cpp.public_requirements), consumer_cpp.public_requirements);
     append_unique(result.external_identities, consumer.external_identities);
     result.accepts_build_plugin = consumer.accepts_build_plugin;
+    result.attachment_prefix = rstd::format("lito-attachment-context-v1\nconsumer:{}\nlibrary:{}\n",
+                                            target_text(attachment.consumer_target).as_str(),
+                                            target_text(attachment.library_target).as_str());
     refresh_compile_context_identity(result);
-    const auto attachment_id = [&](ref<str> identity) {
-        return rstd::format("lito-attachment-context-v1\nconsumer:{}\nlibrary:{}\n{}",
-                            target_text(attachment.consumer_target).as_str(),
-                            target_text(attachment.library_target).as_str(),
-                            identity);
-    };
-    result.id = attachment_id(result.id.as_str());
-    if (! result.standard_library_id.is_empty())
-        result.standard_library_id = attachment_id(result.standard_library_id.as_str());
     return Ok(rstd::move(result));
 }
 
@@ -504,6 +499,7 @@ namespace lito::cpp
 
 auto CompileContext::for_standard_library() const -> CompileContext {
     auto result = CompileContext {
+        .attachment_prefix    = attachment_prefix.clone(),
         .language             = as<Clone>(language).clone(),
         .external_identities  = as<Clone>(external_identities).clone(),
         .accepts_build_plugin = false,
@@ -556,6 +552,50 @@ auto source_compile_context(const CompileContext&                      base,
     }
     refresh_compile_context_identity(result);
     return Ok(rstd::move(result));
+}
+
+auto source_compile_context(const CompileContext&                              base,
+                            const Option<lito::manifest::FixedSourceStandard>& standard,
+                            const SourceOptions&                               options,
+                            ref<rstd::path::Path>                              path,
+                            bool local) -> lito::package::PackageResult<Option<CompileContext>> {
+    const LanguageArgumentLayer* arguments = nullptr;
+    if (local) {
+        for (const auto& entry : options.entries) {
+            if (entry.path.as_path() == path) {
+                arguments = rstd::addressof(entry.arguments);
+                break;
+            }
+        }
+    }
+    if (arguments == nullptr && standard.is_none()) return Ok(None());
+    auto context =
+        standard.is_some() ? rstd_try(source_compile_context(base, *standard)) : base.clone();
+    if (arguments == nullptr) return Ok(Some(rstd::move(context)));
+    if (arguments->is_C() != context.language.is_C()) {
+        return Err(lito::package::PackageError::Message(
+            rstd::format("source-options language does not match '{}'", path)));
+    }
+    if (arguments->is_C()) {
+        auto& options = context.language.as_C().options;
+        auto  applied =
+            lito::c::apply_c_option_layer(rstd::move(options), arguments->as_C().layer.clone());
+        if (applied.is_err())
+            return Err(lito::package::PackageError::Configuration(
+                erase_error(rstd::move(applied).unwrap_err())));
+        options = rstd::move(applied).unwrap();
+    } else {
+        auto& options   = context.language.as_Cpp().options;
+        auto  layer     = CppOptionLayer {};
+        layer.arguments = as<Clone>(arguments->as_Cpp().layer).clone();
+        auto applied    = apply_cpp_option_layer(rstd::move(options), rstd::move(layer));
+        if (applied.is_err())
+            return Err(lito::package::PackageError::Configuration(
+                erase_error(rstd::move(applied).unwrap_err())));
+        options = rstd::move(applied).unwrap();
+    }
+    refresh_compile_context_identity(context);
+    return Ok(Some(rstd::move(context)));
 }
 
 auto preprocessor_projection(const CompileContext& context)

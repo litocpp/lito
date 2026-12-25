@@ -506,6 +506,42 @@ auto package_compile_metadata(const lito::package::ResolvedPackage& package,
     return result;
 }
 
+auto resolve_source_options(const CppArgumentParser&               parser,
+                            const lito::manifest::PackageManifest& package)
+    -> lito::package::PackageResult<SourceOptions> {
+    auto result = SourceOptions {};
+    for (const auto& entry : package.source_options) {
+        auto language  = lito::manifest::c_manifest_source(entry.path.as_path())
+                             ? lito::manifest::PackageLanguage::C
+                             : lito::manifest::PackageLanguage::Cpp;
+        auto field     = rstd::format("source-options.'{}'", entry.path.as_path());
+        auto arguments = rstd_try(
+            parse_options(parser, entry.options, usage_source(package, field.as_str()), language));
+        rstd_try(validate_package_metadata_arguments(package, arguments));
+        const auto validate = [](const auto& layer) -> lito::package::PackageResult<empty> {
+            for (const auto& occurrence : layer.occurrences) {
+                if (! occurrence.argument.is_Common()) continue;
+                const auto& common = occurrence.argument.as_Common().argument;
+                if (common.is_Threading() || common.is_Target() || common.is_Sysroot() ||
+                    common.is_MicrosoftRuntime()) {
+                    return Err(lito::package::PackageError::Message(
+                        rstd::format("option from {} requires target-wide configuration",
+                                     occurrence.source.as_str())));
+                }
+            }
+            return Ok(empty {});
+        };
+        if (arguments.is_C()) {
+            rstd_try(validate(arguments.as_C().layer));
+        } else {
+            rstd_try(validate(arguments.as_Cpp().layer));
+        }
+        result.entries.push(ResolvedSourceOptions { package.source_root.join(entry.path.as_path()),
+                                                    rstd::move(arguments) });
+    }
+    return Ok(rstd::move(result));
+}
+
 auto promoted_arguments(const LanguageArgumentLayer& arguments) -> LanguageArgumentLayer {
     if (arguments.is_C()) {
         auto result = lito::c::CArgumentLayer {};
@@ -1235,6 +1271,7 @@ auto adapt_package_graph_metadata(lito::package::ResolvedPackageGraph        gra
         }
         auto interface_arguments = promoted_arguments(arguments);
         auto link             = rstd_try(resolve_usage_link(package.manifest, arguments, format));
+        auto source_options   = rstd_try(resolve_source_options(argument_parser, package.manifest));
         auto compile_metadata = package_compile_metadata(package, registry_prefixes);
         auto compile_tests =
             Vec<ResolvedCompileTestCase>::with_capacity(package.manifest.compile_tests.len());
@@ -1449,6 +1486,7 @@ auto adapt_package_graph_metadata(lito::package::ResolvedPackageGraph        gra
                 .root                    = package.manifest.root.clone(),
                 .source_root             = package.manifest.source_root.clone(),
                 .usage                   = rstd::move(target_usage),
+                .source_options          = source_options.clone(),
                 .attachments             = rstd::move(attachments),
                 .runtime_resources       = rstd::move(runtime_resources),
                 .dependencies            = rstd::move(target_dependencies),
@@ -1509,6 +1547,7 @@ auto adapt_package_graph_metadata(lito::package::ResolvedPackageGraph        gra
                 .source_root = package.manifest.source_root.clone(),
                 .usage       = clone_usage(
                     package.manifest.usage, arguments, interface_arguments, cpp_requirements, link),
+                .source_options          = source_options.clone(),
                 .compile_tests           = rstd::move(compile_tests),
                 .dependencies            = rstd::move(compile_dependencies),
                 .host_tool_dependencies  = rstd::move(compile_host_tool_dependencies),
@@ -1606,6 +1645,7 @@ auto adapt_package_graph_metadata(lito::package::ResolvedPackageGraph        gra
                     },
                 .root             = consumer.root.clone(),
                 .source_root      = consumer.source_root.clone(),
+                .source_options   = consumer.source_options.clone(),
                 .attachment       = Some(AttachmentTarget {
                     .consumer_target = consumer.id.clone(),
                     .library_target  = library->id.clone(),
@@ -1825,6 +1865,7 @@ auto snapshot_package(const PackageMetadata&          metadata,
             .external_dependencies = clone_external_dependencies(target.external_dependencies),
             .generated_artifacts   = clone_generated_artifacts(target.generated_artifacts),
             .usage                 = clone_usage_requirements(target.usage),
+            .source_options        = target.source_options.clone(),
             .compile_tests         = clone_compile_tests(target.compile_tests),
             .attachment            = clone_attachment(target.attachment),
             .compile_metadata      = target.compile_metadata.clone(),

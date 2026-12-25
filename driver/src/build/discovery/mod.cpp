@@ -273,12 +273,18 @@ auto discovery_compile_context(const cpp::PackageMetadata& package,
                                const cpp::ResolvedSource&  source)
     -> BuildResult<Option<cpp::CompileContext>> {
     const auto& resolved_target = package.targets[target];
-    if (resolved_target.artifact_kind != cpp::ArtifactKind::CompileTest) {
-        if (source.standard.is_none()) return Ok(None());
-        auto fixed = cpp::source_compile_context(plan.contexts[target], *source.standard);
-        if (fixed.is_err()) return Err(rstd::into<BuildError>(rstd::move(fixed).unwrap_err()));
-        return Ok(Some(rstd::move(fixed).unwrap()));
-    }
+    const auto  apply =
+        [&](const cpp::CompileContext& base) -> BuildResult<Option<cpp::CompileContext>> {
+        auto result = cpp::source_compile_context(base,
+                                                  source.standard,
+                                                  resolved_target.source_options,
+                                                  source.canonical_path.as_path(),
+                                                  ! source.external && ! source.generated);
+        if (result.is_err()) return Err(rstd::into<BuildError>(rstd::move(result).unwrap_err()));
+        return Ok(rstd::move(result).unwrap());
+    };
+    if (resolved_target.artifact_kind != cpp::ArtifactKind::CompileTest)
+        return apply(plan.contexts[target]);
     const cpp::ResolvedCompileTestCase* selected = nullptr;
     for (const auto& test : resolved_target.compile_tests) {
         if (test.source.as_path() == source.relative_path.as_path()) {
@@ -294,11 +300,8 @@ auto discovery_compile_context(const cpp::PackageMetadata& package,
     }
     auto context = compile_test_context(plan.contexts[target], *selected);
     if (context.is_err()) return Err(rstd::into<BuildError>(rstd::move(context).unwrap_err()));
-    if (source.standard.is_some()) {
-        auto fixed = cpp::source_compile_context(*context, *source.standard);
-        if (fixed.is_err()) return Err(rstd::into<BuildError>(rstd::move(fixed).unwrap_err()));
-        return Ok(Some(rstd::move(fixed).unwrap()));
-    }
+    auto adjusted = apply(*context);
+    if (adjusted.is_err() || adjusted->is_some()) return adjusted;
     return Ok(Some(rstd::move(context).unwrap()));
 }
 

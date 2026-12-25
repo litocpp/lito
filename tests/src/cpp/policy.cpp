@@ -208,6 +208,7 @@ TEST(Cpp, SeparatesDriverOptionsByEffect) {
     auto parser = make_clang_cpp_argument_parser();
     ASSERT_TRUE(parser.is_ok());
     auto codegen    = strings("-ffunction-sections"_str,
+                              "-falign-loops=32"_str,
                               "-fdata-sections"_str,
                               "-fomit-frame-pointer"_str,
                               "-fno-omit-frame-pointer"_str,
@@ -250,6 +251,28 @@ TEST(Cpp, SeparatesDriverOptionsByEffect) {
     EXPECT_FALSE(cpp::check_bmi_compatibility(identity, base, {}, identity, math).compatible());
     EXPECT_TRUE(parser->parse(strings("-ffp-contract=bad"_str), "CXXFLAGS"_str).is_err());
     EXPECT_TRUE(parser->parse_c(strings("-fcf-protection=bad"_str), "CFLAGS"_str).is_err());
+}
+
+TEST(Cpp, LoopAlignmentOnlyChangesCodegen) {
+    auto parser = make_clang_cpp_argument_parser();
+    ASSERT_TRUE(parser.is_ok());
+    const auto configured = [](ref<str> flag) {
+        return cpp_options(
+            "c++20"_str, manifest::Optimization::None, manifest::DebugInfo::None, strings(flag));
+    };
+    auto first  = configured("-falign-loops=16"_str);
+    auto second = configured("-falign-loops=32"_str);
+    ASSERT_EQ(second.common.driver_options.len(), usize(1));
+    EXPECT_EQ(second.common.driver_options[usize {}].effect,
+              compiler::CompilerDriverOptionEffect::Codegen);
+    EXPECT_TRUE(second.vendor.is_empty());
+    EXPECT_NE(cpp::cpp_compile_identity(first).as_str(),
+              cpp::cpp_compile_identity(second).as_str());
+    EXPECT_EQ(cpp::cpp_scan_identity(first).as_str(), cpp::cpp_scan_identity(second).as_str());
+    EXPECT_EQ(cpp::cpp_bmi_compatibility_identity(first).as_str(),
+              cpp::cpp_bmi_compatibility_identity(second).as_str());
+    EXPECT_TRUE(parser->parse(strings("-falign-loops"_str), "CXXFLAGS"_str).is_err());
+    EXPECT_TRUE(parser->parse_c(strings("-falign-loops="_str), "CFLAGS"_str).is_err());
 }
 
 TEST(Cpp, VectorLibraryOnlyChangesCodegen) {

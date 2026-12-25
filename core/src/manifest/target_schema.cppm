@@ -46,6 +46,9 @@ auto validate_target_layouts(const Vec<PackageTargetManifest>&     targets,
                              Option<ref<lito::source::SourceTree>> embedded)
     -> ManifestSchemaResult<empty>;
 
+auto parse_source_options(Option<wire::SourceOptions> value)
+    -> ManifestSchemaResult<Vec<SourceOptionsManifest>>;
+
 auto parse_source_groups(Option<wire::SourceGroups> value)
     -> ManifestSchemaResult<Vec<SourceGroupManifest>>;
 

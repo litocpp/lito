@@ -855,6 +855,28 @@ sources = ["benches/runtime_access.cppm"]
 
 Success cases cannot declare diagnostic expectations.
 
+## `[source-options]`
+
+Use a quoted file path to add compiler options to a single source in this package.
+
+```toml
+[source-options]
+"src/codec.cpp" = ["-falign-loops=32"]
+"src/codec.cppm" = ["-DCODEC_INTERFACE"]
+"native/filter.c" = ["-Wno-unused-parameter"]
+```
+
+Paths are relative to the package source root, including the module directory when applicable.
+Use the actual path of the file, even for a package-local source group. Each entry applies to
+every target compiling that file. It does not add the file to a target or enable a conditional
+source group. Automatic discovery and explicit source lists use the same matching rules.
+Globs, parent components, generated sources and external source roots are unsupported.
+
+Lito applies these options after the target's usage options, using the source's language.
+They are private to the file. Keep target-wide settings such as `-pthread` on the package.
+Options that affect preprocessing also apply during dependency scanning. Code generation
+options such as `-falign-loops=32` only change the object's compilation key.
+
 ## `[source-groups.NAME]`
 
 `sources` is required and non-empty.

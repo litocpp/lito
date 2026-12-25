@@ -129,6 +129,7 @@ auto add_common_codegen_options(cpp::CppArgumentSchema& schema) -> void {
         "-pipe"_str,
     };
     for (auto flag : codegen) add(schema, Kind::DriverCodegen, flag, flag, Form::None);
+    add(schema, Kind::DriverCodegen, "align-loops"_str, "-falign-loops"_str, Form::Equals);
     auto veclib = definition("veclib"_str);
     spelling(veclib, "-fveclib"_str, Form::Equals);
     veclib.allowed_values.push("Accelerate"_Str);

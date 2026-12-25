@@ -88,6 +88,24 @@ struct GeneratedArtifactContribution {
     String                action_identity;
 };
 
+struct ResolvedSourceOptions {
+    PathBuf               path;
+    LanguageArgumentLayer arguments;
+};
+
+struct SourceOptions {
+    Vec<ResolvedSourceOptions> entries;
+
+    auto clone() const -> SourceOptions {
+        auto result = SourceOptions {};
+        for (const auto& entry : entries) {
+            result.entries.push(
+                ResolvedSourceOptions { entry.path.clone(), entry.arguments.clone() });
+        }
+        return result;
+    }
+};
+
 struct ResolvedTarget {
     lito::package::PackageTargetId                id;
     String                                        package_source_identity;
@@ -102,6 +120,7 @@ struct ResolvedTarget {
     PathBuf                                       root;
     PathBuf                                       source_root;
     UsageRequirements                             usage;
+    SourceOptions                                 source_options;
     Vec<ResolvedCompileTestCase>                  compile_tests;
     Vec<lito::manifest::TargetAttachmentManifest> attachments;
     Vec<lito::manifest::RuntimeResourceManifest>  runtime_resources;

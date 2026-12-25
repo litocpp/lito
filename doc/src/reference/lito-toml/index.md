@@ -27,6 +27,7 @@ A package manifest accepts:
 - `[dependencies.NAME]`, `[dev-dependencies.NAME]`, and `[runtime-dependencies.NAME]`;
 - `[external-dependencies.pkg-config.NAME]`, `[external-dependencies.cmake.NAME]`, and
   `[external-dependencies.cargo.NAME]`;
+- `[source-options]`;
 - `[external-sources.NAME]` and `[source-groups.NAME]`;
 - `[build-tools.NAME]`;
 - `[npm-dependencies]`;

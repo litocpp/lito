@@ -262,6 +262,11 @@ options into its typed policy, includes relevant values in scan/compile/link ide
 the originating config key when an option conflicts with the selected target, profile, standard
 library, or another Lito-owned setting.
 
+Use `-falign-loops=N` to request loop alignment in bytes for C or C++ sources. For example,
+`-falign-loops=32` requests 32-byte alignment. Supply the value after `=`. Clang validates
+the numeric value. Changing it affects the object cache key but leaves dependency scanning
+and C++ module compatibility unchanged.
+
 Use `-fveclib=NAME` to select a vector math library for Clang. For example, on x86-64 Linux
 with glibc and libmvec available, the following enables libmvec for C++ sources.
 

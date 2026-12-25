@@ -40,6 +40,7 @@ struct TargetSpec {
     Vec<ResolvedExternalDependency>    external_dependencies;
     Vec<GeneratedArtifactContribution> generated_artifacts;
     UsageRequirements                  usage;
+    SourceOptions                      source_options;
     Vec<ResolvedCompileTestCase>       compile_tests;
     Option<AttachmentTarget>           attachment;
     PackageCompileMetadata             compile_metadata;
@@ -94,6 +95,7 @@ struct CompileContext {
     String                        id;
     String                        scan_id;
     String                        standard_library_id;
+    String                        attachment_prefix;
     LanguageCompileContext        language;
     Option<CSourceCompileContext> c_source;
     Vec<String>                   external_identities;
@@ -114,6 +116,7 @@ struct CompileContext {
             .id                   = id.clone(),
             .scan_id              = scan_id.clone(),
             .standard_library_id  = standard_library_id.clone(),
+            .attachment_prefix    = attachment_prefix.clone(),
             .language             = as<Clone>(language).clone(),
             .c_source             = as<Clone>(c_source).clone(),
             .external_identities  = as<Clone>(external_identities).clone(),

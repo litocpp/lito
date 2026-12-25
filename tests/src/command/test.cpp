@@ -90,6 +90,10 @@ sources = ["src/bench.cpp"]
 package = "fixture-test-attach-lib"
 sources = ["src/bench_registration.cppm"]
 
+[source-options]
+"src/registration.cppm" = ["-DTEST_REGISTRATION=1"]
+"src/bench_registration.cppm" = ["-DTEST_REGISTRATION=2"]
+
 [dependencies.fixture-test-attach-lib]
 path = "../test-attach-lib"
 )test"_str },
@@ -112,6 +116,8 @@ import :internal;
 
 static_assert(FIXTURE_ATTACH_PRIVATE == 17);
 
+static_assert(TEST_REGISTRATION == 2);
+
 struct BenchRegistrar {
     BenchRegistrar() noexcept {
         fixture::attach::internal::register_test();
@@ -127,6 +133,8 @@ BenchRegistrar bench_registrar;
 import :internal;
 
 static_assert(FIXTURE_ATTACH_PRIVATE == 17);
+
+static_assert(TEST_REGISTRATION == 1);
 
 namespace
 {

@@ -29,6 +29,12 @@ auto source_compile_context(const CompileContext&                      base,
                             const lito::manifest::FixedSourceStandard& standard)
     -> lito::package::PackageResult<CompileContext>;
 
+auto source_compile_context(const CompileContext&                              base,
+                            const Option<lito::manifest::FixedSourceStandard>& standard,
+                            const SourceOptions&                               options,
+                            ref<rstd::path::Path>                              path,
+                            bool local) -> lito::package::PackageResult<Option<CompileContext>>;
+
 auto preprocessor_projection(const CompileContext& context)
     -> licrypto::CryptoResult<PreprocessorProjection>;
 
