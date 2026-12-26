@@ -160,6 +160,22 @@ static_assert(sizeof(Methods<int>) == 1);
 """)
 run("partition-methods", flags + plugin + ["-fsyntax-only", str(consumer)])
 
+wasm = [args.cxx, "--target=wasm32-unknown-unknown", "-std=c++23", "-fwasm-exceptions", "-fno-rtti",
+        f"-fprebuilt-module-path={build}"]
+wasm_types = build / "wasm_types.cppm"
+wasm_types.write_text("""export module wasm_types;
+export struct Info { unsigned width; };
+""")
+run("wasm-types", wasm + ["--precompile", str(wasm_types), "-o", str(build / "wasm_types.pcm")])
+wasm_consumer = build / "wasm_methods.cppm"
+wasm_consumer.write_text("""export module wasm_methods;
+import wasm_types;
+export struct [[pmacro::attr("compiler-test::method_inputs")]] Reader {
+    auto read() const -> Info;
+};
+""")
+run("wasm-methods", wasm + plugin + ["-fsyntax-only", str(wasm_consumer)])
+
 importer = build / "importer.cpp"
 importer.write_text('''import generated;
 static_assert(from_Direct() == 42 && from_InExportBlock() == 42 && context_check::from_InExportNamespace() == 42);

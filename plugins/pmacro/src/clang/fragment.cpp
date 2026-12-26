@@ -354,6 +354,9 @@ auto analyze_record(clang::CompilerInstance&                         host,
     invocation->getDiagnosticOpts().ShowCarets = false;
     invocation->getTargetOpts()                = host.getInvocation().getTargetOpts();
     if (method_scope) {
+        // Clang validates the exception model when loading the translation unit's modules.
+        invocation->getCodeGenOpts().setExceptionHandling(
+            host.getInvocation().getCodeGenOpts().getExceptionHandling());
         invocation->getHeaderSearchOpts().PrebuiltModuleFiles =
             host.getInvocation().getHeaderSearchOpts().PrebuiltModuleFiles;
         invocation->getHeaderSearchOpts().PrebuiltModulePaths =
