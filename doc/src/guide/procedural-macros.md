@@ -59,7 +59,21 @@ The provider's first parameter determines how a macro is called and where its ou
 Use the **package name** for the manifest dependency and the **public scope** for the call.
 By default the scope is the package name. A provider can change it with
 `[[pmacro::define("scope")]]`. For example, `rstd-macro` registers `rstd::Enum` under `rstd`.
-The consumer declares a dependency on `rstd-macro` and calls `pmacro::invoke("rstd::Enum", ...)`.
+The consumer declares a dependency on `rstd-macro`. A provider can register the same public
+name for several macro forms. For example, `rstd::Enum` accepts both a standalone
+`pmacro::invoke("rstd::Enum", ...)` and a struct with `pmacro::attr("rstd::Enum")`.
+
+```cpp
+struct [[pmacro::attr("rstd::Enum")]] Message {
+    auto Quit();
+    auto Write(int);
+    auto Move(int x, int y);
+    auto done() const -> bool { return is_Quit(); }
+};
+```
+
+Here the provider turns the three bare `auto` declarations into a unit variant, a tuple
+variant and a record variant. A trailing return type keeps `done` an ordinary method.
 
 ## Write a provider
 

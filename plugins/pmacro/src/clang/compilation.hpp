@@ -4,6 +4,12 @@ struct MacroControl {
     const clang::AnnotateAttr* attribute;
     std::string                arguments;
     bool                       derive {};
+    std::optional<clang::CharSourceRange> helper;
+
+    auto identity() const -> llvm::StringRef {
+        return attribute->getAnnotation().drop_front(derive ? derive_annotation.size()
+                                                            : attr_annotation.size());
+    }
 };
 
 struct PreparedInput {
@@ -607,7 +613,7 @@ private:
                 }))
             fail(anchor, "macro declaration end is no longer in the parser input");
     }
-    auto controls(const PreparedInput& input) -> std::vector<MacroControl> {
+    auto controls(const PreparedInput& input, bool generated = false) -> std::vector<MacroControl> {
         auto        result       = std::vector<MacroControl> {};
         const auto  limit        = input.body.value_or(input.tokens.size());
         const auto& tokens       = input.tokens;
@@ -629,7 +635,8 @@ private:
             };
             const auto kind = spelling(i + 2);
             if (spelling(i) != "pmacro" || ! tokens[i + 1].is(clang::tok::coloncolon) ||
-                (kind != "attr" && kind != "derive") || ! tokens[i + 3].is(clang::tok::l_paren) ||
+                (kind != "attr" && kind != "derive" && ! (generated && kind == "helper")) ||
+                ! tokens[i + 3].is(clang::tok::l_paren) ||
                 ! tokens[i + 4].is(clang::tok::string_literal))
                 continue;
             unsigned depth = 1;
@@ -660,10 +667,25 @@ private:
                     nullptr,
                     0,
                     clang::SourceRange(tokens[i].getLocation(), tokens[end].getLocation()));
-                result.push_back({ attribute, arguments, derive });
+                MacroControl control { attribute, arguments, derive, {} };
+                if (kind == "helper") {
+                    const auto begin = i + 6 < end ? i + 6 : end;
+                    control.helper   = clang::CharSourceRange::getCharRange(
+                        tokens[begin].getLocation(), tokens[end].getLocation());
+                }
+                result.push_back(std::move(control));
                 if (! derive) break;
             }
             i = end;
+        }
+        if (generated) {
+            // Helpers already present on the input head are handled by Clang.
+            std::unordered_set<std::string_view> derives;
+            for (const auto& control : result)
+                if (control.derive) derives.insert(control.identity());
+            std::erase_if(result, [&](const auto& control) {
+                return control.helper && ! derives.contains(control.identity());
+            });
         }
         return result;
     }
@@ -758,15 +780,26 @@ private:
         auto              context = state_.context();
         host::MacroResult result  = std::unexpected(Error::Failure);
         switch (kind) {
-        case host::MacroKind::Attr:
+        case host::MacroKind::Attr: {
+            const auto                lexical = lexical_context(*input.declaration);
+            std::optional<SourceInfo> head;
+            if (auto* record = llvm::dyn_cast<clang::CXXRecordDecl>(input.declaration))
+                if (auto* templated = record->getDescribedClassTemplate()) {
+                    auto* params = templated->getTemplateParameters();
+                    head         = state_.sources().info(params->getSourceRange());
+                }
             result =
                 std::get<host::AttributeCallback>(lookup.macro->callback)
                     .function({ state_.token_stream(state_.make_stream(arguments, *site, false)),
                                 item,
                                 *site,
-                                input.span },
+                                input.span,
+                                lexical.scope,
+                                lexical.after_item_export,
+                                std::move(head) },
                               context);
             break;
+        }
         case host::MacroKind::Derive:
             result = std::get<host::DeriveCallback>(lookup.macro->callback)
                          .function({ item, *site, input.span }, context);
@@ -838,7 +871,7 @@ private:
                     report(compiler_.getDiagnostics(),
                            call.attribute->getLocation(),
                            clang::DiagnosticsEngine::Note,
-                           call.attribute->getAnnotation().drop_front(attr_annotation.size()));
+                           call.identity());
                 return;
             }
             auto text = invoke(
@@ -875,9 +908,18 @@ private:
                 token.setLocation(state_.sources().output_location(token.getLocation()));
             input.body = definition_open(output);
             input.snapshot.reset();
-            input.controls = controls(input);
+            input.controls = controls(input, true);
             for (const auto& control : input.controls) {
-                if (control.derive) {
+                if (control.helper) {
+                    if (! DeclarationStore::record_helper(*input.declaration,
+                                                          control.identity().str(),
+                                                          control.attribute->getRange(),
+                                                          *control.helper)) {
+                        fail(control.attribute->getLocation(),
+                             "cannot register generated derive helper");
+                        return;
+                    }
+                } else if (control.derive) {
                     input.declaration->addAttr(const_cast<clang::AnnotateAttr*>(control.attribute));
                     derivations_.insert(input.declaration);
                 } else

@@ -100,9 +100,10 @@ struct ResolvedScriptDependency {
 };
 
 struct ResolvedPmacroDependency {
-    String      name;
-    Vec<String> features;
-    bool        default_features { true };
+    String                                       name;
+    Vec<String>                                  features;
+    bool                                         default_features { true };
+    Vec<lito::manifest::PluginAttributeManifest> attributes;
 };
 
 struct ResolvedPluginDependency {

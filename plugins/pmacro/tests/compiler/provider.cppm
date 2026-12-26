@@ -167,6 +167,9 @@ auto methods(pmacro::AttributeInput input, pmacro::Context& context) noexcept
         context.diagnostic(pmacro::DiagnosticLevel::Error, input.item_span, message);
         return std::unexpected(pmacro::Error::Failure);
     };
+    if (! input.template_head || ! context.tokens(*input.template_head) ||
+        input.scope != pmacro::DeclarationScope::Namespace)
+        return reject("missing template context");
     const auto members  = input.item[2].children();
     const auto scaffold = context.parse("using Bound = T; BODY", input.attribute_span);
     if (! scaffold) return reject("failed to parse scaffold");
@@ -179,6 +182,7 @@ auto methods(pmacro::AttributeInput input, pmacro::Context& context) noexcept
     const auto& read  = parsed->front();
     const auto& write = parsed->back();
     if (read.name != "get" || write.name != "get" || ! read.const_ || ! read.function.constexpr_ ||
+        ! read.function.has_trailing_return || write.function.has_trailing_return ||
         ! read.function.return_type.dependent ||
         read.function.exception.state != pmacro::ExceptionState::NonThrowing ||
         ! write.function.static_ || write.function.parameters.size() != 3)
@@ -755,3 +759,36 @@ static_assert(pmacro::host::macro_kind(pmacro::host::AttributeCallback { &replac
               pmacro::host::MacroKind::Attr);
 static_assert(pmacro::host::macro_kind(pmacro::host::DeriveCallback { &after }) ==
               pmacro::host::MacroKind::Derive);
+
+namespace attr_test
+{
+[[pmacro::define("compiler-test")]]
+auto shared(pmacro::AttributeInput input, pmacro::Context& context) noexcept
+    -> pmacro::host::MacroResult {
+    auto record = context.parse_members(input.item[2].children());
+    if (! record || record->fields.size() != 1 || record->methods.size() != 2 ||
+        record->methods[0].function.has_trailing_return ||
+        ! record->methods[1].function.has_trailing_return)
+        return std::unexpected(pmacro::Error::Failure);
+    return context.parse(
+        R"(struct [[pmacro::derive("compiler-test::shared")]] [[pmacro::helper("compiler-test::shared", tag)]] Shared { int data; };)");
+}
+} // namespace attr_test
+namespace function_test
+{
+[[pmacro::define("compiler-test")]]
+auto shared(pmacro::FunctionInput, pmacro::Context& context) noexcept -> pmacro::host::MacroResult {
+    return context.parse("constexpr int invoke_result = 9;");
+}
+} // namespace function_test
+namespace derive_test
+{
+[[pmacro::define("compiler-test")]]
+auto shared(pmacro::DeriveInput, pmacro::Context& context) noexcept -> pmacro::host::MacroResult {
+    auto item = context.declaration();
+    if (! item || (*item)->helpers.size() != 1 ||
+        ! helper_arguments((*item)->helpers[0], "compiler-test::shared", "tag", context))
+        return std::unexpected(pmacro::Error::Failure);
+    return context.parse("constexpr int derive_result = 7;");
+}
+} // namespace derive_test

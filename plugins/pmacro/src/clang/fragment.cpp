@@ -59,8 +59,7 @@ public:
           child_(child),
           input_(input),
           scope_(host.getCurScope()),
-          // Method types only need declarations. Importing their entire definitions can
-          // duplicate template specializations already loaded from the same module.
+          // Importing definitions can duplicate specializations already loaded from a module.
           importer_(child.getASTContext(),
                     child.getFileManager(),
                     host.Context,
@@ -94,6 +93,13 @@ public:
                 llvm::consumeError(imported.takeError());
                 continue;
             }
+            // A decltype expression can refer to members of a record local to the host.
+            if (auto* tag = llvm::dyn_cast<clang::TagDecl>(declaration);
+                tag && importer_.isMinimalImport() && ! tag->isFromASTFile())
+                if (auto* definition = tag->getDefinition();
+                    definition && ! definition->isBeingDefined())
+                    if (auto error = importer_.ImportDefinition(definition))
+                        llvm::consumeError(std::move(error));
             if (auto* named = llvm::dyn_cast<clang::NamedDecl>(*imported)) result.addDecl(named);
         }
         result.resolveKind();
@@ -321,18 +327,18 @@ auto analyze_declaration(clang::CompilerInstance& host,
     return analyze_record(host, sources, *record, input, span, std::nullopt);
 }
 
-auto analyze_methods(clang::CompilerInstance&          host,
+auto analyze_members(clang::CompilerInstance&          host,
                      SourceRegistry&                   sources,
                      const clang::CXXRecordDecl&       record,
                      RenderedOutput                    members,
                      std::span<const std::string_view> type_parameters)
-    -> std::expected<std::vector<MethodInfo>, DeclarationError> {
+    -> std::expected<RecordInfo, DeclarationError> {
     auto span     = sources.register_fragment(members.text, std::move(members.origins));
     auto snapshot = analyze_record(host, sources, record, members.text, span, type_parameters);
     if (! snapshot) return std::unexpected(snapshot.error());
     const auto* parsed = std::get_if<RecordInfo>(&(*snapshot)->data);
     if (! parsed) return std::unexpected(DeclarationError::InvalidDeclaration);
-    return parsed->methods;
+    return *parsed;
 }
 
 } // namespace pmacro::clang_bridge

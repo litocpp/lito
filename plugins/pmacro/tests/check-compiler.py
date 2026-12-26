@@ -207,6 +207,14 @@ for name, source, diagnostic in [
     ("define-overload", '''[[pmacro::define("compiler-test")]]
 auto invalid(pmacro::AttributeInput input, pmacro::Context&) noexcept -> std::expected<pmacro::TokenStream, pmacro::Error> { return input.item; }
 void invalid(int) {}''', "must not be overloaded"),
+    ("define-duplicate-kind", """namespace one {
+[[pmacro::define("compiler-test")]]
+auto repeated(pmacro::AttributeInput input, pmacro::Context&) noexcept -> pmacro::host::MacroResult { return input.item; }
+}
+namespace two {
+[[pmacro::define("compiler-test")]]
+auto repeated(pmacro::AttributeInput input, pmacro::Context&) noexcept -> pmacro::host::MacroResult { return input.item; }
+}""", "macro name is duplicated"),
     ("define-invoke-noexcept", '''[[pmacro::define("compiler-test")]]
 auto invalid(pmacro::FunctionInput input, pmacro::Context&) -> std::expected<pmacro::TokenStream, pmacro::Error> { return input.arguments; }''',
      "must be noexcept"),

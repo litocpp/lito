@@ -41,12 +41,26 @@ struct DependencySpec {
     }
 };
 
+inline auto declares_attribute(slice<lito::manifest::PluginAttributeManifest> attributes,
+                               ref<str>                                       scope,
+                               ref<str> name) noexcept -> bool {
+    for (const auto& attr : attributes)
+        if (attr.scope == scope && attr.name == name) return true;
+    return false;
+}
+
 struct ProcMacroDependencySpec {
-    String package;
+    String                                       package;
+    Vec<lito::manifest::PluginAttributeManifest> attributes;
+
+    auto provides_attribute(ref<str> scope, ref<str> name) const noexcept -> bool {
+        return declares_attribute(attributes.as_slice(), scope, name);
+    }
 
     auto clone() const -> ProcMacroDependencySpec {
         return ProcMacroDependencySpec {
-            .package = package.clone(),
+            .package    = package.clone(),
+            .attributes = attributes.clone(),
         };
     }
 };
@@ -66,10 +80,7 @@ struct CompilerPluginDependencySpec {
 
     auto provides_attribute(ref<str> scope, ref<str> name) const noexcept -> bool {
         if (attributes.is_empty()) return package == scope;
-        for (const auto& attribute : attributes) {
-            if (attribute.scope == scope && attribute.name == name) return true;
-        }
-        return false;
+        return declares_attribute(attributes.as_slice(), scope, name);
     }
 
     auto clone() const -> CompilerPluginDependencySpec {

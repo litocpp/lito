@@ -5,3 +5,4 @@ version = "0.0.0"
 [pmacro]
 module = "pmacro.basic_provider"
 sources = ["src/lib.cppm"]
+attributes = ["example::payload"]

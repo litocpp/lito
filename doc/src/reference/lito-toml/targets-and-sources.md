@@ -522,6 +522,18 @@ A package has at most one pmacro target and cannot also declare `[lib]`. The tar
 `module`, `sources`, `source-groups`, and `when` with the same source ownership rules as a C++
 library. It does not accept output names, linker options, install fields, or runtime resources.
 
+Use `attributes` to list additional attributes a provider consumes in its input. Lito checks
+these names when scanning or building a consumer with a direct dependency on the provider.
+Each entry must be a unique `scope::name` with a non-reserved scope. Omit the list if the
+provider uses only the built-in pmacro attributes. A misspelling still produces a warning.
+The list affects diagnostics only. It does not register macro callbacks.
+
+```toml
+[pmacro]
+module = "example.macros"
+attributes = ["example::payload", "example::default_"]
+```
+
 Lito always builds this target for the build host as a PIC archive. The bootstrap pmacro plugin
 generates registrations during normal provider compilation; callbacks and registrations belong to
 the same source objects in that archive. Lito links the support archive and the providers selected
@@ -538,6 +550,9 @@ Registration and dependency selection retain the actual provider package identit
 `AttributeInput` definitions are invoked through `pmacro::attr`; `DeriveInput` definitions are invoked
 through `pmacro::derive`; `FunctionInput` definitions are invoked through `pmacro::invoke`. All three
 receive and return token streams. Provider code and the public pmacro module use C++23 and `import std`.
+Each combination of scope, name, and invocation form must be unique. A provider can use
+separate C++ namespaces for callbacks with the same name and different forms. Overloaded
+provider functions in one C++ namespace are rejected.
 
 A function macro can be invoked as a standalone attribute declaration at global or namespace scope.
 
@@ -624,8 +639,11 @@ record attribute can request an analysis of its input before its members enter t
 derive reads the completed declaration. Repeated queries reuse the snapshot, and a changed record
 input gets a new snapshot.
 
-For an attribute or derive on a named C++ record, `Context::parse_methods(members, type_parameters)`
-analyzes a separate member list in a nested record. Pass a token stream containing ordinary C++
+For an attribute or derive on a named C++ record, `Context::parse_members(members, type_parameters)`
+analyzes a separate member list in a nested record and returns `RecordInfo`. Its `fields` and
+`methods` describe the parsed members. `has_other_members` reports explicit declarations
+such as aliases and static data members that these two lists omit. Use `Context::parse_methods`
+to request just the methods. Pass a token stream containing ordinary C++
 member declarations, including their semicolons or bodies. The optional second argument is a
 span of additional type parameter names. The fragment sees the enclosing record's template
 parameters and the translation unit's named module imports, including interface and
@@ -646,8 +664,14 @@ The example recovers the tokens for `int count = 1`. Use `Context::tokens(source
 the available spelling and `source.diagnostic` to point back to the original input after
 splicing. The query returns `DeclarationError::InvalidDeclaration` on failed analysis and
 `UnsupportedDeclaration` outside a named record. It leaves the current declaration unchanged.
-These APIs extend the host interface in pmacro 0.12.0. Rebuild providers and aggregate plugins
-with the matching builtin package.
+
+In pmacro 0.13.0, `AttributeInput` also exposes `scope`, `after_item_export` and the optional
+`template_head` for a class template. The head covers the template parameter list, including
+`template`. `FunctionInfo::has_trailing_return` distinguishes `auto f();` from `auto f() -> auto;`.
+`ParameterInfo::declared_type.source` follows the written type, while `ParameterInfo::source`
+covers the parameter declaration. An attribute can generate `pmacro::helper` along with its
+owning `pmacro::derive` on the replacement record. Rebuild providers and aggregate plugins
+with the matching builtin package after the host ABI change.
 
 Ordinary named free functions reuse the host's current declaration without a second parse. Parameters
 retain optional names, original and adjusted types, default-argument states, attributes and source

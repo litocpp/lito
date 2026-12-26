@@ -116,7 +116,7 @@ class PackageTargetManifest {
                (String name; TargetSourceManifest source; bool attribute_only;
                 Vec<PluginAttributeManifest> attributes;
                 Vec<PluginOutputManifest>                      outputs;)),
-              (ProcMacro, (String name; TargetSourceManifest source;)),
+              (ProcMacro, (String name; TargetSourceManifest source; Vec<PluginAttributeManifest> attributes;)),
               (Binary,
                (String name; TargetSourceManifest source; bool link_stdlib; BinaryRole role;
                 Vec<String> required_features;

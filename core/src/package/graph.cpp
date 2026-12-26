@@ -91,8 +91,9 @@ auto project_host_targets(const Vec<PackageTargetManifest>& targets) -> Vec<Pack
                                         lib.linker_options.clone()));
         } else if (target.is_ProcMacro()) {
             const auto& provider = target.as_ProcMacro();
-            result.push(
-                Target::ProcMacro(provider.name.clone(), project_target_source(provider.source)));
+            result.push(Target::ProcMacro(provider.name.clone(),
+                                          project_target_source(provider.source),
+                                          provider.attributes.clone()));
         } else if (target.is_Plugin()) {
             const auto& plugin = target.as_Plugin();
             result.push(Target::Plugin(plugin.name.clone(),
@@ -236,8 +237,10 @@ auto project_dependency(const ResolvedRequiredDependency& dependency)
                                                            edge.outputs.clone() });
         }
         const auto& edge = dependency.as_Pmacro().value;
-        return Edge::Pmacro(ResolvedPmacroDependency {
-            edge.name.clone(), edge.features.clone(), edge.default_features });
+        return Edge::Pmacro(ResolvedPmacroDependency { edge.name.clone(),
+                                                       edge.features.clone(),
+                                                       edge.default_features,
+                                                       edge.attributes.clone() });
     }();
     copy.activation = project_activation(dependency.activation);
     return copy;

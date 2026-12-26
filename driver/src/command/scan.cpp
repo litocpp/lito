@@ -164,7 +164,8 @@ auto scan(const ScanRequest& request) -> CommandResult<ScanReport> {
          toolchain::clang_attribute_warnings(facts->result.attribute_uses.as_slice(),
                                              plugin_scopes.as_slice(),
                                              diagnostics,
-                                             target.plugin_dependencies.as_slice())) {
+                                             target.plugin_dependencies.as_slice(),
+                                             target.proc_macro_dependencies.as_slice())) {
         rstd::io::eprintln("lito: {}", warning.as_str());
     }
     auto projected = cpp::project_frontend_analysis(

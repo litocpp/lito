@@ -225,6 +225,7 @@ struct FunctionInfo {
     ExceptionInfo              exception;
     FunctionForm               form                       = FunctionForm::Unavailable;
     LanguageLinkage            language_linkage           = LanguageLinkage::Unavailable;
+    bool                       has_trailing_return        = false;
     bool                       default_calling_convention = false;
     bool                       variadic                   = false;
     bool                       dependent                  = false;
@@ -264,9 +265,10 @@ struct MethodInfo {
     SourceInfo                 source;
 };
 struct RecordInfo {
-    RecordKind              kind      = RecordKind::Struct;
-    bool                    has_bases = false;
-    bool                    dependent = false;
+    RecordKind              kind              = RecordKind::Struct;
+    bool                    has_bases         = false;
+    bool                    dependent         = false;
+    bool                    has_other_members = false;
     std::vector<FieldInfo>  fields;
     std::vector<MethodInfo> methods;
 };
@@ -424,6 +426,9 @@ class Context {
 public:
     auto declaration() const noexcept
         -> std::expected<std::shared_ptr<const Declaration>, DeclarationError>;
+    auto parse_members(const TokenStream&                members,
+                       std::span<const std::string_view> type_parameters = {}) const noexcept
+        -> std::expected<RecordInfo, DeclarationError>;
     auto parse_methods(const TokenStream&                members,
                        std::span<const std::string_view> type_parameters = {}) const noexcept
         -> std::expected<std::vector<MethodInfo>, DeclarationError>;
@@ -462,10 +467,13 @@ private:
 };
 
 struct AttributeInput {
-    TokenStream arguments;
-    TokenStream item;
-    Span        attribute_span;
-    Span        item_span;
+    TokenStream               arguments;
+    TokenStream               item;
+    Span                      attribute_span;
+    Span                      item_span;
+    DeclarationScope          scope             = DeclarationScope::Other;
+    AfterItemExport           after_item_export = AfterItemExport::NotExported;
+    std::optional<SourceInfo> template_head;
 };
 
 struct DeriveInput {
@@ -529,8 +537,8 @@ public:
     virtual auto splice_stream(StreamHandle                   source,
                                std::span<const SpliceBinding> replacements) noexcept
         -> std::expected<StreamHandle, Error> = 0;
-    virtual auto parse_methods(StreamHandle, std::span<const std::string_view>) noexcept
-        -> std::expected<std::vector<MethodInfo>, DeclarationError> {
+    virtual auto parse_members(StreamHandle, std::span<const std::string_view>) noexcept
+        -> std::expected<RecordInfo, DeclarationError> {
         return std::unexpected(DeclarationError::UnsupportedDeclaration);
     }
     virtual auto source_stream(const SourceInfo&) noexcept
@@ -680,13 +688,21 @@ auto Context::declaration() const noexcept
     return runtime_->current_declaration();
 }
 
-auto Context::parse_methods(const TokenStream&                members,
+auto Context::parse_members(const TokenStream&                members,
                             std::span<const std::string_view> type_parameters) const noexcept
-    -> std::expected<std::vector<MethodInfo>, DeclarationError> {
+    -> std::expected<RecordInfo, DeclarationError> {
     if (! runtime_) return std::unexpected(DeclarationError::NotInInvocation);
     const auto handle = runtime_->token_stream_handle(members);
     if (! handle) return std::unexpected(DeclarationError::InvalidDeclaration);
-    return runtime_->parse_methods(handle, type_parameters);
+    return runtime_->parse_members(handle, type_parameters);
+}
+
+auto Context::parse_methods(const TokenStream&                members,
+                            std::span<const std::string_view> type_parameters) const noexcept
+    -> std::expected<std::vector<MethodInfo>, DeclarationError> {
+    auto result = parse_members(members, type_parameters);
+    if (! result) return std::unexpected(result.error());
+    return std::move(result->methods);
 }
 
 auto Context::tokens(const SourceInfo& source) const noexcept

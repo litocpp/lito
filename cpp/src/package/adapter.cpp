@@ -804,6 +804,11 @@ auto clone_proc_macro_dependencies(const Vec<ProcMacroDependencySpec>& dependenc
     return result;
 }
 
+auto proc_macro_dependency(const lito::package::ResolvedPmacroDependency& provider)
+    -> ProcMacroDependencySpec {
+    return { .package = provider.name.clone(), .attributes = provider.attributes.clone() };
+}
+
 auto compiler_plugin_dependency(const lito::package::ResolvedPluginDependency& plugin)
     -> CompilerPluginDependencySpec {
     return CompilerPluginDependencySpec {
@@ -1341,9 +1346,7 @@ auto adapt_package_graph_metadata(lito::package::ResolvedPackageGraph        gra
                 continue;
             }
             if (! dependency.is_Pmacro()) continue;
-            proc_macro_dependencies.push(ProcMacroDependencySpec {
-                .package = dependency.as_Pmacro().value.name.clone(),
-            });
+            proc_macro_dependencies.push(proc_macro_dependency(dependency.as_Pmacro().value));
         }
         auto development_selected = false;
         for (const auto& selected_target : selected_targets) {
@@ -1365,9 +1368,8 @@ auto adapt_package_graph_metadata(lito::package::ResolvedPackageGraph        gra
                     continue;
                 }
                 if (dependency.is_Pmacro()) {
-                    dev_proc_macro_dependencies.push(ProcMacroDependencySpec {
-                        .package = dependency.as_Pmacro().value.name.clone(),
-                    });
+                    dev_proc_macro_dependencies.push(
+                        proc_macro_dependency(dependency.as_Pmacro().value));
                     continue;
                 }
                 if (! dependency.is_Cpp()) continue;

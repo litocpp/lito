@@ -673,11 +673,11 @@ class PackageGraphResolver {
         return nullptr;
     }
 
-    auto package_has_proc_macro(const lito::manifest::PackageManifest& package) const noexcept
-        -> bool {
-        return package.targets.iter().any([&](auto target) {
-            return lito::manifest::package_target_kind((*target)) == PackageTargetKind::ProcMacro;
-        });
+    auto pmacro_target(const lito::manifest::PackageManifest& package) const noexcept
+        -> const lito::manifest::PackageTargetManifest* {
+        for (const auto& target : package.targets)
+            if (target.is_ProcMacro()) return rstd::addressof(target);
+        return nullptr;
     }
 
     auto plugin_target(const lito::manifest::PackageManifest& package) const noexcept
@@ -709,7 +709,7 @@ class PackageGraphResolver {
 
     auto compiler_support_dependency(const lito::manifest::PackageManifest& package)
         -> PackageResult<Option<lito::manifest::DeclaredDependency>> {
-        const bool macro = package_has_proc_macro(package);
+        const bool macro = pmacro_target(package) != nullptr;
         if (! macro && plugin_target(package) == nullptr)
             return Ok(None<lito::manifest::DeclaredDependency>());
         auto name = macro ? "pmacro"_str : "lito-plugin-sdk"_str;
@@ -865,7 +865,7 @@ class PackageGraphResolver {
                 .outputs        = as<Clone>(plugin->as_Plugin().outputs).clone(),
             }));
         }
-        if (package_has_proc_macro(provider->manifest)) {
+        if (const auto* macro = pmacro_target(provider->manifest)) {
             if (declaration.usage.is_some() || declaration.is_public.is_some()) {
                 return Err(PackageError::Message(rstd::format(
                     "dependency '{}' resolves to pmacro package '{}', so usage and pub are not "
@@ -880,6 +880,7 @@ class PackageGraphResolver {
                 .features = rstd::move(features),
                 .default_features =
                     declaration.default_features.is_some() ? *declaration.default_features : true,
+                .attributes = macro->as_ProcMacro().attributes.clone(),
             }));
         }
         auto features =

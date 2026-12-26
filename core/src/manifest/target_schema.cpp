@@ -630,10 +630,10 @@ auto valid_plugin_output_part(ref<str> value, bool allow_leading_digit) -> bool 
     return true;
 }
 
-auto parse_plugin_attributes(const Option<Vec<String>>& value)
+auto parse_plugin_attributes(ref<str> target, const Option<Vec<String>>& value)
     -> ManifestSchemaResult<Vec<PluginAttributeManifest>> {
     if (value.is_none()) return Ok(Vec<PluginAttributeManifest>::make());
-    auto path = DataPath().with_field("plugin"_str).with_field("attributes"_str);
+    auto path = DataPath().with_field(target).with_field("attributes"_str);
     if (value->is_empty()) {
         return Err(ManifestSchemaError::Data(
             rstd::serde::Error::invalid_value(rstd::move(path), "must not be empty"_str)));
@@ -707,7 +707,7 @@ auto parse_plugin_target(Option<wire::PluginTarget> value,
             "manifest.plugin.attribute-only requires explicit attributes or a package name "
             "that is a non-reserved attribute scope"_Str));
     }
-    auto attributes = rstd_try(parse_plugin_attributes(wire.attributes));
+    auto attributes = rstd_try(parse_plugin_attributes("plugin"_str, wire.attributes));
     auto outputs    = rstd_try(parse_plugin_outputs(rstd::move(wire.outputs)));
     auto source     = rstd_try(parse_target_source(rstd::move(wire),
                                                    "manifest.plugin"_str,
@@ -729,14 +729,15 @@ auto parse_pmacro_target(Option<wire::ModuleTarget> value,
     if (language != PackageLanguage::Cpp) {
         return Err(ManifestSchemaError::Domain("manifest.pmacro requires a C++ package"_Str));
     }
-    auto wire   = rstd::move(value).unwrap();
-    auto source = rstd_try(parse_target_source(rstd::move(wire),
-                                               "manifest.pmacro"_str,
-                                               DataPath().with_field("pmacro"_str),
-                                               true,
-                                               language));
-    return Ok(
-        Some(PackageTargetManifest::ProcMacro(String::make(package_name), rstd::move(source))));
+    auto wire       = rstd::move(value).unwrap();
+    auto attributes = rstd_try(parse_plugin_attributes("pmacro"_str, wire.attributes));
+    auto source     = rstd_try(parse_target_source(rstd::move(wire),
+                                                   "manifest.pmacro"_str,
+                                                   DataPath().with_field("pmacro"_str),
+                                                   true,
+                                                   language));
+    return Ok(Some(PackageTargetManifest::ProcMacro(
+        String::make(package_name), rstd::move(source), rstd::move(attributes))));
 }
 
 auto parse_runtime_resources(Option<Vec<lito::manifest::wire::RuntimeResource>> value,

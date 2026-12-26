@@ -486,6 +486,7 @@ auto DeclarationStore::function(const clang::FunctionDecl& declaration, Function
     info.constexpr_ = function->isConstexpr();
     info.consteval_ = function->isConsteval();
     if (const auto* prototype = function->getType()->getAs<clang::FunctionProtoType>()) {
+        info.has_trailing_return        = prototype->hasTrailingReturn();
         info.default_calling_convention = prototype->getCallConv() == clang::CC_C;
         info.exception.source =
             sources_.info(function->getExceptionSpecSourceRange(), function->getLocation());
@@ -506,7 +507,10 @@ auto DeclarationStore::function(const clang::FunctionDecl& declaration, Function
         ParameterInfo value;
         if (parameter->getIdentifier()) value.name = parameter->getNameAsString();
         value.source         = sources_.info(parameter->getSourceRange(), parameter->getLocation());
-        value.declared_type  = type(parameter->getOriginalType(), value.source);
+        auto declared_source = value.source;
+        if (const auto* info = parameter->getTypeSourceInfo())
+            declared_source = sources_.info(info->getTypeLoc().getSourceRange());
+        value.declared_type  = type(parameter->getOriginalType(), std::move(declared_source));
         value.type           = type(parameter->getType(), value.source);
         value.parameter_pack = parameter->isParameterPack();
         value.attributes     = attributes(*parameter).attributes;
@@ -582,7 +586,13 @@ auto DeclarationStore::build(const clang::Decl& declaration, FunctionForm form)
             for (const auto* child : cxx->decls()) {
                 const auto* method =
                     llvm::dyn_cast_or_null<clang::CXXMethodDecl>(child->getAsFunction());
-                if (! method) continue;
+                if (! method) {
+                    if (! child->isImplicit() && ! llvm::isa<clang::FieldDecl>(child) &&
+                        child->getKind() != clang::Decl::AccessSpec &&
+                        child->getKind() != clang::Decl::Empty)
+                        info.has_other_members = true;
+                    continue;
+                }
                 MethodInfo value;
                 value.name             = method->getNameAsString();
                 value.function         = this->function(*method, FunctionForm::Unavailable);

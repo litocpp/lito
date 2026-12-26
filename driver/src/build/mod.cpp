@@ -84,7 +84,8 @@ auto emit_attribute_warnings(const cpp::PackageSpec&            package,
              toolchain::clang_attribute_warnings(cpp::scan_common(scan).attribute_uses.as_slice(),
                                                  scopes.as_slice(),
                                                  diagnostics,
-                                                 spec.plugin_dependencies.as_slice())) {
+                                                 spec.plugin_dependencies.as_slice(),
+                                                 spec.proc_macro_dependencies.as_slice())) {
             rstd::io::eprintln("lito: {}", warning.as_str());
         }
     }

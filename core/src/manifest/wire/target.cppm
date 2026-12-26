@@ -134,7 +134,9 @@ struct Impl<serde::Deserialize, lito::manifest::wire::Target<Kind>> {
         };
         auto result = lito::manifest::wire::Target<Kind> {};
         if constexpr (Kind == TargetKind::Module) {
-            rstd_try(read());
+            auto attributes = serde::OptionalField<Vec<String>>("attributes"_str);
+            rstd_try(read(attributes));
+            result.attributes = attributes.take();
         } else if constexpr (Kind == TargetKind::Plugin) {
             auto attribute_only = serde::DefaultedField<bool>("attribute-only"_str, false);
             auto attributes     = serde::OptionalField<Vec<String>>("attributes"_str);

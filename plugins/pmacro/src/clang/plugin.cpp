@@ -410,7 +410,6 @@ enum class MacroLookupStatus
     Missing,
     InvalidRegistration,
     Duplicate,
-    KindMismatch,
 };
 
 struct MacroLookup {
@@ -586,8 +585,7 @@ public:
             if (macro.name.empty() || ! valid_callback)
                 return { .status = MacroLookupStatus::InvalidRegistration };
             if (llvm::StringRef(macro.name) != name) continue;
-            if (pmacro::host::macro_kind(macro.callback) != kind)
-                return { .status = MacroLookupStatus::KindMismatch };
+            if (pmacro::host::macro_kind(macro.callback) != kind) continue;
             if (found != nullptr) return { .status = MacroLookupStatus::Duplicate };
             found          = &macro;
             found_provider = provider;
@@ -961,16 +959,16 @@ private:
                                  : declarations_.get(*declaration_);
     }
 
-    auto parse_methods(pmacro::host::StreamHandle        members,
+    auto parse_members(pmacro::host::StreamHandle        members,
                        std::span<const std::string_view> type_parameters) noexcept
-        -> std::expected<std::vector<MethodInfo>, DeclarationError> override {
+        -> std::expected<RecordInfo, DeclarationError> override {
         if (! call_site_.source()) return std::unexpected(DeclarationError::NotInInvocation);
         const auto* record = llvm::dyn_cast_or_null<clang::CXXRecordDecl>(declaration_);
         if (! record || ! record->getIdentifier())
             return std::unexpected(DeclarationError::UnsupportedDeclaration);
         auto input = render(make_token_stream(members));
         if (! input) return std::unexpected(DeclarationError::InvalidDeclaration);
-        return analyze_methods(compiler_, sources_, *record, std::move(*input), type_parameters);
+        return analyze_members(compiler_, sources_, *record, std::move(*input), type_parameters);
     }
 
     auto source_stream(const SourceInfo& source) noexcept
@@ -1238,7 +1236,7 @@ private:
                                     ? annotation.drop_front(define_scope_annotation.size()).str()
                                     : options_.provider;
         for (const auto& definition : definitions_) {
-            if (definition.name == name && definition.scope == scope) {
+            if (definition.name == name && definition.scope == scope && definition.kind == kind) {
                 reject("'pmacro::define' macro name is duplicated in this provider");
                 return;
             }

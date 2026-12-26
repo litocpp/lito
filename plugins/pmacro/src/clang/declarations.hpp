@@ -28,12 +28,12 @@ struct RenderedOutput {
     std::vector<OutputOrigin> origins;
 };
 
-auto analyze_methods(clang::CompilerInstance&          host,
+auto analyze_members(clang::CompilerInstance&          host,
                      SourceRegistry&                   sources,
                      const clang::CXXRecordDecl&       record,
                      RenderedOutput                    members,
                      std::span<const std::string_view> type_parameters)
-    -> std::expected<std::vector<MethodInfo>, DeclarationError>;
+    -> std::expected<RecordInfo, DeclarationError>;
 
 struct LexicalContext {
     DeclarationScope scope             = DeclarationScope::Other;

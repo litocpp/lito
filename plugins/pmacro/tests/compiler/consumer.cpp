@@ -227,3 +227,14 @@ struct Members {
   pmacro::attr("compiler-test::changed_function")]]
 int changed(int);
 } // namespace functions
+
+struct LocalInput {
+    int number;
+};
+struct [[pmacro::attr("compiler-test::shared")]] Shared {
+    auto value(decltype(static_cast<LocalInput*>(nullptr)->number));
+    auto get() -> auto;
+    int  field;
+};
+[[pmacro::invoke("compiler-test::shared")]];
+static_assert(Shared { 3 }.data + invoke_result + derive_result == 19);

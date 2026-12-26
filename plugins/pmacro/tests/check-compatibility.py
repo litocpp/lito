@@ -34,6 +34,12 @@ rtti = false
 ''')
 main = work / "src/main.cpp"
 main.write_text('''import lito.test.pmacro.consumer;
+namespace checks {
+struct [[pmacro::attr("pmacro-basic-provider::replace")]] ReplaceSeed {
+    [[example::payload]] int value;
+    [[example::paylaod]] int typo;
+};
+}
 static_assert(scoped_identity_valid && scoped_derive_valid && scoped_invoke_valid && equal_has_marker);
 static_assert(__is_same(InvokedAlias, InvokedValue) && invoked_pair.first.value == 42);
 static_assert(prefix_value == 7 && Equal{7} == Equal{7} && !(Equal{7} == Equal{8}));
@@ -41,14 +47,18 @@ static_assert(sizeof(ReplaceSeed) == sizeof(int) && sizeof(RecursiveSeed) == siz
 int main() { return Value{7}.value == 7 && TokenModel{}.value == 42 && Arguments{9}.value == 9 ? 0 : 1; }
 ''')
 report = work / "outputs.json"
-command = [args.lito, "build", "--no-config", "--profile", "release", "--build-dir", str(work / "build"),
-           "--outputs-json", str(report), "-c", f'builtin.packages.pmacro.path="{support}"',
-           "-c", f'builtin.packages.lito-plugin-sdk.path="{plugin_sdk}"',
-           "-c", f'toolchain.cxx="{args.cxx}"', "-c", 'toolchain.stdlib="libstdc++"', "-j4"]
-result = subprocess.run(command, cwd=work, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-(work / "basic.log").write_text(result.stdout)
-if result.returncode:
-    raise RuntimeError(f"compatibility build/diagnostic failed; see {work / 'basic.log'}")
+config = ["--no-config", "--profile", "release", "-c", f'builtin.packages.pmacro.path="{support}"',
+          "-c", f'builtin.packages.lito-plugin-sdk.path="{plugin_sdk}"',
+          "-c", f'toolchain.cxx="{args.cxx}"', "-c", 'toolchain.stdlib="libstdc++"']
+command = [args.lito, "build", *config, "--build-dir", str(work / "build"), "--outputs-json", str(report), "-j4"]
+for name, invocation in [("scan", [args.lito, "scan", *config, "src/main.cpp"]), ("basic", command)]:
+    result = subprocess.run(invocation, cwd=work, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    log = work / f"{name}.log"
+    log.write_text(result.stdout)
+    if result.returncode:
+        raise RuntimeError(f"compatibility {name} failed; see {log}")
+    if "unknown attribute 'example::payload'" in result.stdout or "unknown attribute 'example::paylaod'" not in result.stdout:
+        raise RuntimeError(f"unexpected pmacro attribute warnings; see {log}")
 artifact = next(item for item in json.loads(report.read_text())["artifacts"] if item["name"] == "pmacro-compatibility")
 executable = next(item["path"] for item in artifact["files"] if item["role"] == "runtime" and item["publish"])
 subprocess.run([executable], check=True)
