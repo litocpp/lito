@@ -218,6 +218,19 @@ auto methods(pmacro::AttributeInput input, pmacro::Context& context) noexcept
 }
 
 [[pmacro::define("compiler-test")]]
+auto method_inputs(pmacro::AttributeInput input, pmacro::Context& context) noexcept
+    -> pmacro::host::MacroResult {
+    auto parsed = context.parse_methods(input.item[2].children());
+    if (! parsed || parsed->size() != 1 || parsed->front().name != "read") {
+        context.diagnostic(pmacro::DiagnosticLevel::Error,
+                           input.item_span,
+                           "failed to analyze local method inputs");
+        return std::unexpected(pmacro::Error::Failure);
+    }
+    return input.item;
+}
+
+[[pmacro::define("compiler-test")]]
 auto inspect_template(pmacro::AttributeInput input, pmacro::Context& context) noexcept
     -> std::expected<pmacro::TokenStream, pmacro::Error> {
     auto value = context.declaration();

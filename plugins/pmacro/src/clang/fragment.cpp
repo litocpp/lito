@@ -1,6 +1,7 @@
 module;
 
 #include <clang/AST/ASTImporter.h>
+#include <clang/AST/DeclLookups.h>
 #include <clang/Basic/CharInfo.h>
 #include <clang/Basic/Module.h>
 #include <clang/Frontend/CompilerInvocation.h>
@@ -37,6 +38,42 @@ class FragmentImporter final : public clang::ASTImporter {
 public:
     using clang::ASTImporter::ASTImporter;
 
+    auto import_named(clang::NamedDecl* declaration) -> clang::NamedDecl* {
+        auto imported = Import(declaration);
+        if (! imported) {
+            llvm::consumeError(imported.takeError());
+            return nullptr;
+        }
+        return llvm::dyn_cast<clang::NamedDecl>(*imported);
+    }
+
+    auto host_definition(const clang::DeclContext* context) const -> clang::RecordDecl* {
+        auto* record = llvm::dyn_cast<clang::RecordDecl>(context);
+        if (! record || record->isFromASTFile()) return nullptr;
+        auto* original = getImportedFromDecl(record).value_or(nullptr);
+        if (! original || original->isFromASTFile()) return nullptr;
+        return original->getDefinition();
+    }
+
+    auto lookup(clang::RecordDecl& record, clang::DeclarationName name)
+        -> clang::DeclContext::lookup_result {
+        if (name.isIdentifier())
+            return record.lookup(&getFromContext().Idents.get(name.getAsString()));
+        // Constructor and operator names belong to their AST context.
+        const auto lookups = record.lookups();
+        for (auto it = lookups.begin(); it != lookups.end(); ++it) {
+            auto candidate = it.getLookupName();
+            if (candidate.getNameKind() != name.getNameKind()) continue;
+            auto imported = Import(candidate);
+            if (! imported) {
+                llvm::consumeError(imported.takeError());
+                continue;
+            }
+            if (*imported == name) return *it;
+        }
+        return {};
+    }
+
 protected:
     auto ImportImpl(clang::Decl* declaration) -> llvm::Expected<clang::Decl*> override {
         if (llvm::isa<clang::ExportDecl>(declaration)) {
@@ -45,7 +82,15 @@ protected:
             // Export affects module visibility, not the fragment's lexical lookup context.
             return MapImported(declaration, clang::Decl::castFromDeclContext(*context));
         }
-        return clang::ASTImporter::ImportImpl(declaration);
+        auto result = clang::ASTImporter::ImportImpl(declaration);
+        if (! result || ! isMinimalImport() || declaration->isFromASTFile()) return result;
+        // A reference to a local type must not reimport its members' module specializations.
+        if (auto* record = llvm::dyn_cast<clang::RecordDecl>(*result);
+            record && record->isCompleteDefinition() && ! record->isFromASTFile()) {
+            record->setHasExternalVisibleStorage();
+            record->setHasExternalLexicalStorage();
+        }
+        return result;
     }
 };
 
@@ -59,7 +104,6 @@ public:
           child_(child),
           input_(input),
           scope_(host.getCurScope()),
-          // Importing definitions can duplicate specializations already loaded from a module.
           importer_(child.getASTContext(),
                     child.getFileManager(),
                     host.Context,
@@ -76,6 +120,11 @@ public:
                                   result.getLookupKind());
         found.suppressDiagnostics();
         if (! host_.LookupName(found, scope_) || found.empty()) return false;
+        // Sema combines this source with the fragment's module reader after imports.
+        auto& ast    = child_.getASTContext();
+        auto* source = child_.getSema().getExternalSource();
+        if (importer_.isMinimalImport() && ast.getExternalSource() != source)
+            ast.setExternalSource(source);
         for (auto* declaration : found) {
             if (llvm::isa<clang::TemplateTypeParmDecl,
                           clang::NonTypeTemplateParmDecl,
@@ -88,22 +137,45 @@ public:
                  context       = context->getLexicalParent())
                 if (clang::Decl::castFromDeclContext(context) == declaration) enclosing = true;
             if (enclosing) continue;
-            auto imported = importer_.Import(declaration);
-            if (! imported) {
-                llvm::consumeError(imported.takeError());
-                continue;
-            }
-            // A decltype expression can refer to members of a record local to the host.
-            if (auto* tag = llvm::dyn_cast<clang::TagDecl>(declaration);
-                tag && importer_.isMinimalImport() && ! tag->isFromASTFile())
-                if (auto* definition = tag->getDefinition();
-                    definition && ! definition->isBeingDefined())
-                    if (auto error = importer_.ImportDefinition(definition))
-                        llvm::consumeError(std::move(error));
-            if (auto* named = llvm::dyn_cast<clang::NamedDecl>(*imported)) result.addDecl(named);
+            if (auto* named = importer_.import_named(declaration)) result.addDecl(named);
         }
         result.resolveKind();
         return ! result.empty();
+    }
+
+    auto FindExternalVisibleDeclsByName(const clang::DeclContext* context,
+                                        clang::DeclarationName    name,
+                                        const clang::DeclContext*) -> bool override {
+        auto* record = importer_.host_definition(context);
+        if (! record) return false;
+        // Importing a member may look it up again in the destination context.
+        SetNoExternalVisibleDeclsForName(context, name);
+        llvm::SmallVector<clang::NamedDecl*, 4> matches;
+        for (auto* member : importer_.lookup(*record, name))
+            if (auto* named = importer_.import_named(member)) matches.push_back(named);
+        if (matches.empty()) return false;
+        SetExternalVisibleDeclsForName(context, name, matches);
+        return true;
+    }
+
+    auto FindExternalLexicalDecls(const clang::DeclContext*                   context,
+                                  llvm::function_ref<bool(clang::Decl::Kind)> want,
+                                  llvm::SmallVectorImpl<clang::Decl*>& result) -> void override {
+        // Aggregate initialization requests fields in order. A full lexical walk at
+        // the end of parsing has already cleared the external storage flag.
+        if (! context->hasExternalLexicalStorage() || ! want(clang::Decl::Field)) return;
+        auto* record = importer_.host_definition(context);
+        if (! record) return;
+        context->setHasExternalLexicalStorage(false);
+        // ASTImporter attaches fields in lookup order. Let Clang attach the complete
+        // sequence in declaration order, including fields already found by name.
+        for (auto* field : record->fields()) {
+            auto* imported = importer_.import_named(field);
+            if (! imported) continue;
+            if (context->isDeclInLexicalTraversal(imported))
+                imported->getLexicalDeclContext()->removeDecl(imported);
+            result.push_back(imported);
+        }
     }
 
 private:

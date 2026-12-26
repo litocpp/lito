@@ -100,6 +100,7 @@ export namespace api { using storage::Box; }
 ''')
 run("dependency-module", flags + ["-c", str(dependency), f"-fmodule-output={build / 'available.pcm'}",
                                  "-o", str(build / "available.o")])
+run("method-inputs", flags + plugin + ["-fsyntax-only", str(root / "tests/compiler/method-inputs.cppm")])
 interface.write_text('''export module generated;
 import available;
 export struct [[pmacro::derive("compiler-test::context_info")]] Direct {};
