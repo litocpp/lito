@@ -25,20 +25,14 @@ auto string_literal(clang::Preprocessor& pp, const clang::Token& token)
     return parser.GetString().str();
 }
 
-auto lex_attribute_arguments(clang::Preprocessor&                 pp,
-                             clang::SourceLocation                name_end,
-                             llvm::SmallVectorImpl<clang::Token>& tokens) -> bool {
+auto lex_attribute_arguments(llvm::function_ref<const clang::Token*()> next,
+                             llvm::SmallVectorImpl<clang::Token>&      tokens) -> bool {
     tokens.clear();
-    const auto& manager  = pp.getSourceManager();
-    const auto& language = pp.getLangOpts();
-    auto        location = clang::Lexer::getLocForEndOfToken(name_end, 0, manager, language);
-    if (location.isInvalid()) return false;
-    clang::Token token;
-    if (clang::Lexer::getRawToken(location, token, manager, language, true) ||
-        ! token.is(clang::tok::l_paren))
-        return true;
+    const auto* first = next();
+    if (! first || ! first->is(clang::tok::l_paren)) return true;
     llvm::SmallVector<clang::tok::TokenKind, 8> closing;
-    do {
+    for (auto* current = first; current; current = next()) {
+        const auto& token = *current;
         switch (token.getKind()) {
         case clang::tok::l_paren: closing.push_back(clang::tok::r_paren); break;
         case clang::tok::l_square: closing.push_back(clang::tok::r_square); break;
@@ -54,10 +48,27 @@ auto lex_attribute_arguments(clang::Preprocessor&                 pp,
         }
         tokens.push_back(token);
         if (closing.empty()) return true;
-        location = clang::Lexer::getLocForEndOfToken(token.getLocation(), 0, manager, language);
-    } while (location.isValid() &&
-             ! clang::Lexer::getRawToken(location, token, manager, language, true));
+    }
     return false;
+}
+
+auto lex_attribute_arguments(clang::Preprocessor&                 pp,
+                             clang::SourceLocation                name_end,
+                             llvm::SmallVectorImpl<clang::Token>& tokens) -> bool {
+    const auto&  manager  = pp.getSourceManager();
+    const auto&  language = pp.getLangOpts();
+    auto         location = name_end;
+    clang::Token token;
+    return lex_attribute_arguments(
+        [&]() -> const clang::Token* {
+            location = clang::Lexer::getLocForEndOfToken(location, 0, manager, language);
+            if (location.isInvalid() ||
+                clang::Lexer::getRawToken(location, token, manager, language, true))
+                return nullptr;
+            location = token.getLocation();
+            return &token;
+        },
+        tokens);
 }
 
 auto lex_file(clang::Preprocessor& pp, clang::FileID file) -> llvm::SmallVector<clang::Token> {

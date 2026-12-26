@@ -14,6 +14,8 @@ auto prepare_function_invocation(clang::Sema&,
                                  clang::SourceLocation,
                                  const clang::AnnotateAttr&,
                                  clang::CharSourceRange) -> void;
+auto invocation_arguments(clang::Sema&, clang::SourceLocation, llvm::SmallVectorImpl<clang::Token>&)
+    -> bool;
 auto generated_spelling(clang::Sema&, clang::SourceLocation) -> clang::SourceLocation;
 
 constexpr llvm::StringLiteral define_annotation         = "pmacro.define";
@@ -31,12 +33,21 @@ struct ParsedStringArguments {
     clang::CharSourceRange   tail;
 };
 
+enum class StringArguments
+{
+    List,
+    OptionalList,
+    Prefix,
+    Invocation
+};
+
 auto parse_string_arguments(clang::Sema&             sema,
                             const clang::ParsedAttr& attribute,
                             llvm::StringRef          spelling,
-                            bool                     first_only,
-                            bool allow_empty = false) -> std::optional<ParsedStringArguments> {
-    auto result = ParsedStringArguments { .range = attribute.getRange() };
+                            StringArguments          mode) -> std::optional<ParsedStringArguments> {
+    const bool first_only  = mode == StringArguments::Prefix || mode == StringArguments::Invocation;
+    const bool allow_empty = mode == StringArguments::OptionalList;
+    auto       result      = ParsedStringArguments { .range = attribute.getRange() };
     if (attribute.getNumArgs() != 0) {
         const auto count = first_only ? 1u : attribute.getNumArgs();
         for (unsigned index = 0; index < count; ++index) {
@@ -66,8 +77,10 @@ auto parse_string_arguments(clang::Sema&             sema,
 
     llvm::SmallVector<clang::Token> tokens;
     auto&                           pp = sema.getPreprocessor();
-    if (! lito::plugin::lex_attribute_arguments(
-            pp, generated_spelling(sema, attribute.getRange().getEnd()), tokens))
+    auto end_of_name                   = generated_spelling(sema, attribute.getRange().getEnd());
+    if (mode == StringArguments::Invocation) {
+        if (! invocation_arguments(sema, end_of_name, tokens)) return std::nullopt;
+    } else if (! lito::plugin::lex_attribute_arguments(pp, end_of_name, tokens))
         return std::nullopt;
     if (tokens.empty()) {
         if (allow_empty) return result;
@@ -129,7 +142,8 @@ public:
     auto handleDeclAttribute(clang::Sema&             sema,
                              clang::Decl*             declaration,
                              const clang::ParsedAttr& attribute) const -> AttrHandling override {
-        auto parsed = parse_string_arguments(sema, attribute, "'pmacro::define'", false, true);
+        auto parsed = parse_string_arguments(
+            sema, attribute, "'pmacro::define'", StringArguments::OptionalList);
         if (! parsed.has_value() || parsed->values.size() > 1 ||
             (! parsed->values.empty() && llvm::StringRef(parsed->values.front()).contains("::"))) {
             report(sema.getDiagnostics(),
@@ -177,7 +191,8 @@ public:
     auto handleDeclAttribute(clang::Sema&             sema,
                              clang::Decl*             declaration,
                              const clang::ParsedAttr& attribute) const -> AttrHandling override {
-        auto parsed = parse_string_arguments(sema, attribute, "'pmacro::attr'", true);
+        auto parsed =
+            parse_string_arguments(sema, attribute, "'pmacro::attr'", StringArguments::Prefix);
         if (! parsed) {
             report(sema.getDiagnostics(),
                    attribute.getLoc(),
@@ -275,7 +290,8 @@ private:
                    "'pmacro::invoke' requires source-spelled token input");
             return {};
         }
-        auto parsed = parse_string_arguments(sema, attribute, "'pmacro::invoke'", true);
+        auto parsed = parse_string_arguments(
+            sema, attribute, "'pmacro::invoke'", StringArguments::Invocation);
         if (! parsed || parsed->values.size() != 1) {
             report(sema.getDiagnostics(),
                    attribute.getLoc(),
@@ -315,7 +331,8 @@ public:
     auto handleDeclAttribute(clang::Sema&             sema,
                              clang::Decl*             declaration,
                              const clang::ParsedAttr& attribute) const -> AttrHandling override {
-        auto parsed = parse_string_arguments(sema, attribute, "pmacro::derive", false);
+        auto parsed =
+            parse_string_arguments(sema, attribute, "pmacro::derive", StringArguments::List);
         if (! parsed.has_value()) {
             report(sema.getDiagnostics(),
                    attribute.getLoc(),
@@ -347,7 +364,8 @@ public:
     auto handleDeclAttribute(clang::Sema&             sema,
                              clang::Decl*             declaration,
                              const clang::ParsedAttr& attribute) const -> AttrHandling override {
-        auto parsed = parse_string_arguments(sema, attribute, "pmacro::helper", true);
+        auto parsed =
+            parse_string_arguments(sema, attribute, "pmacro::helper", StringArguments::Prefix);
         if (! parsed.has_value()) {
             report(sema.getDiagnostics(),
                    attribute.getLoc(),

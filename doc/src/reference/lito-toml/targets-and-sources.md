@@ -182,6 +182,8 @@ Keep any cache or source mapping local to that invocation. The helpers in
 - `lex_attribute_arguments` takes the location of the final token of the attribute
   name and returns raw tokens including the balanced outer parentheses. An absent
   argument list yields an empty vector. Check the Boolean result before reading it.
+  The callback overload accepts a token reader starting just after the attribute name.
+  Return a pointer valid until the next read, or null at the end of the stream.
   `string_literal` decodes one ordinary string literal token.
 - `lex_file` reads a Clang file buffer, resolves identifiers and skips comments and
   directive lines. It does not run the preprocessor. `enter_tokens` queues a copy
@@ -576,8 +578,10 @@ standalone class member.
 Write the invocation and its arguments directly in source. Combining it with preprocessing macros,
 whether as an outer wrapper or inside its arguments, is unsupported. Such combinations have no
 expansion or diagnostic guarantees; source-spelling checks may reject them.
-Conditional directives such as `#if` and `#ifdef` may surround an invocation; Clang selects the active
-branch before expansion. Conditional directives inside an invocation are unsupported.
+Conditional directives such as `#if` and `#ifdef` may surround an invocation or select tokens
+inside its arguments. Clang selects active branches before expansion. The provider receives only
+active tokens, with their original source positions. Keep the macro identity and enclosing attribute
+unconditional.
 
 Expansion runs inside the consumer's normal Clang compilation. The active Parser and Sema consume
 generated tokens, and that compilation produces the object and BMI. Lito scans the original source
@@ -624,8 +628,9 @@ For an attribute or derive on a named C++ record, `Context::parse_methods(member
 analyzes a separate member list in a nested record. Pass a token stream containing ordinary C++
 member declarations, including their semicolons or bodies. The optional second argument is a
 span of additional type parameter names. The fragment sees the enclosing record's template
-parameters and the translation unit's named module imports. Include any local type aliases
-needed by the signatures in the member list.
+parameters and the translation unit's named module imports, including interface and
+implementation partitions imported with `import :part;`. Include any local type aliases needed
+by the signatures in the member list.
 
 ```cpp
 const std::string_view parameters[] { "Item" };

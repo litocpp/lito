@@ -30,6 +30,37 @@
 ;
 #endif
 
+// clang-format off
+[[pmacro::invoke("compiler-test::declarations",
+    enum class Choice {
+        Base,
+#if defined(FLAG) && FLAG
+        Enabled,
+# ifdef PMACRO_CONDITIONAL_ABSENT_FLAG
+        { inactive(
+# else
+        Nested,
+# endif
+#elif 1
+        Disabled,
+#endif
+        Last
+    };
+)]];
+static_assert(int(Choice::Nested) == 2 && int(Choice::Last) == 3);
+
+constexpr int choose() {
+    [[pmacro::invoke("compiler-test::statements",
+#if !FLAG
+        return -1;
+#else
+        return 17;
+#endif
+    )]];
+}
+static_assert(choose() == 17);
+// clang-format on
+
 struct SkippedInvalidMember {
 #if 0
     [[pmacro::invoke(42, { invalid: [not_cpp::Type] })]];

@@ -6,6 +6,7 @@ module;
 #include <clang/Frontend/CompilerInvocation.h>
 #include <clang/Frontend/FrontendAction.h>
 #include <clang/Lex/HeaderSearchOptions.h>
+#include <clang/Lex/PreprocessorOptions.h>
 #include <clang/Sema/ExternalSemaSource.h>
 #include <clang/Sema/Lookup.h>
 
@@ -52,16 +53,19 @@ class FragmentDependencies final : public clang::ExternalSemaSource {
 public:
     FragmentDependencies(clang::Sema&             host,
                          clang::CompilerInstance& child,
-                         const clang::Decl&       input)
+                         const clang::Decl&       input,
+                         bool                     methods)
         : host_(host),
           child_(child),
           input_(input),
           scope_(host.getCurScope()),
+          // Method types only need declarations. Importing their entire definitions can
+          // duplicate template specializations already loaded from the same module.
           importer_(child.getASTContext(),
                     child.getFileManager(),
                     host.Context,
                     host.getSourceManager().getFileManager(),
-                    false) {}
+                    methods) {}
 
     auto LookupUnqualified(clang::LookupResult& result, clang::Scope*) -> bool override {
         if (! result.getLookupName().isIdentifier()) return false;
@@ -165,19 +169,21 @@ public:
                    Span                        input,
                    const clang::Decl&          declaration,
                    std::string                 name,
-                   FragmentConsumer::Snapshot& result)
+                   FragmentConsumer::Snapshot& result,
+                   bool                        methods)
         : host_(host),
           parent_(parent),
           offset_(offset),
           input_(input),
           declaration_(declaration),
           name_(std::move(name)),
-          result_(result) {}
+          result_(result),
+          methods_(methods) {}
 
     auto CreateASTConsumer(clang::CompilerInstance& child, llvm::StringRef)
         -> std::unique_ptr<clang::ASTConsumer> override {
         child.setExternalSemaSource(llvm::IntrusiveRefCntPtr<clang::ExternalSemaSource>(
-            new FragmentDependencies(host_, child, declaration_)));
+            new FragmentDependencies(host_, child, declaration_, methods_)));
         return std::make_unique<FragmentConsumer>(child, parent_, offset_, input_, name_, result_);
     }
 
@@ -189,6 +195,7 @@ private:
     const clang::Decl&          declaration_;
     std::string                 name_;
     FragmentConsumer::Snapshot& result_;
+    bool                        methods_;
 };
 
 auto analyze_record(clang::CompilerInstance&                         host,
@@ -204,12 +211,20 @@ auto analyze_record(clang::CompilerInstance&                         host,
         contexts.push_back(context);
     std::string prefix, suffix;
     if (method_scope) {
-        // Method types may refer to names re-exported across multiple partitions.
+        // A partition import is relative to its primary module, even in a method fragment.
+        std::string imports;
         for (const auto* imported : host.getASTContext().local_imports()) {
             const auto* module = imported->getImportedModule();
-            if (module && module->isModuleInterfaceUnit())
-                prefix += "import " + module->getFullModuleName() + ";\n";
+            if (! module || ! module->isInterfaceOrPartition()) continue;
+            auto name = module->getFullModuleName();
+            if (module->isModulePartition()) {
+                auto primary = module->getPrimaryModuleInterfaceName();
+                if (prefix.empty()) prefix = "module " + primary.str() + ":__pmacro_fragment;\n";
+                name.erase(0, primary.size());
+            }
+            imports += "import " + name + ";\n";
         }
+        prefix += imports;
     }
     for (auto context = contexts.rbegin(); context != contexts.rend(); ++context) {
         if (const auto* ns = llvm::dyn_cast<clang::NamespaceDecl>(*context))
@@ -273,11 +288,22 @@ auto analyze_record(clang::CompilerInstance&                         host,
     language.ModuleName.clear();
     language.CurrentModule.clear();
     language.IsHeaderFile = false;
-    auto buffer           = llvm::MemoryBuffer::getMemBufferCopy(source, "<pmacro-input>");
-    invocation->getFrontendOpts().Inputs.emplace_back(buffer->getMemBufferRef(),
+    // Clang's module map needs a FileEntryRef for a named module's main file.
+    constexpr auto filename = "__lito_pmacro_input.cpp";
+    auto           buffer   = llvm::MemoryBuffer::getMemBufferCopy(source, filename);
+    invocation->getPreprocessorOpts().addRemappedFile(filename, buffer.release());
+    invocation->getFrontendOpts().Inputs.clear();
+    invocation->getFrontendOpts().Inputs.emplace_back(filename,
                                                       clang::InputKind(clang::Language::CXX));
     FragmentConsumer::Snapshot result = std::unexpected(DeclarationError::InvalidDeclaration);
-    FragmentAction action(host.getSema(), sources, offset, span, record, std::move(name), result);
+    FragmentAction             action(host.getSema(),
+                                      sources,
+                                      offset,
+                                      span,
+                                      record,
+                                      std::move(name),
+                                      result,
+                                      method_scope.has_value());
     if (! child.ExecuteAction(action) || child.getDiagnostics().hasErrorOccurred())
         return std::unexpected(DeclarationError::InvalidDeclaration);
     return result;

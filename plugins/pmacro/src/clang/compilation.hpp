@@ -110,6 +110,20 @@ public:
             }
     }
 
+    auto invocation_arguments(clang::SourceLocation name, llvm::SmallVectorImpl<clang::Token>& output) -> bool {
+        auto begin = clang::Lexer::getLocForEndOfToken(name, 0, compiler_.getSourceManager(), compiler_.getLangOpts());
+        if (begin.isInvalid()) return false;
+        auto input = raw(begin);
+        return lito::plugin::lex_attribute_arguments([&]() -> const clang::Token* {
+            while (!input.empty()) {
+                const auto& token = input.front();
+                input = input.drop_front();
+                if (!excluded_invocation(token.getLocation())) return &token;
+            }
+            return nullptr;
+        }, output);
+    }
+
     auto prepare_function(clang::Decl*               declaration,
                           clang::SourceLocation      semicolon,
                           const clang::AnnotateAttr& attribute,
@@ -160,12 +174,25 @@ public:
             fail(attribute.getLocation(), "'pmacro::invoke' after a label requires a braced block");
             return;
         }
-        const auto source = state_.sources().text(*argument_span);
+        auto source = state_.sources().text(*argument_span);
         const auto span =
             state_.sources().spelling(clang::CharSourceRange::getTokenRange(beginning, semicolon));
         if (! source || ! span) {
             fail(attribute.getLocation(), "cannot locate 'pmacro::invoke' arguments");
             return;
+        }
+        if (source->contains('#') || source->contains("%:")) {
+            // Keep byte offsets stable for diagnostics while dropping directives and skipped tokens.
+            std::string active(source->size(), ' ');
+            auto start = state_.sources().location(*argument_span);
+            const auto offset = manager.getFileOffset(start);
+            for (const auto& token : raw(start)) {
+                const auto position = manager.getFileOffset(token.getLocation()) - offset;
+                if (position >= source->size()) break;
+                if (!excluded_invocation(token.getLocation()))
+                    active.replace(position, token.getLength(), *source, position, token.getLength());
+            }
+            *source = std::move(active);
         }
         if (! declaration) block_invocations_.insert(beginning.getRawEncoding());
         PreparedInput input { .declaration = declaration, .span = *span, .end = semicolon };
@@ -982,6 +1009,13 @@ auto generated_spelling(clang::Sema& sema, clang::SourceLocation location)
     -> clang::SourceLocation {
     auto found = compilations.find(&sema);
     return found == compilations.end() ? location : found->second->generated_spelling(location);
+}
+
+auto invocation_arguments(clang::Sema& sema, clang::SourceLocation name,
+                          llvm::SmallVectorImpl<clang::Token>& tokens) -> bool {
+    auto found = compilations.find(&sema);
+    if (found == compilations.end()) return false;
+    return found->second->invocation_arguments(name, tokens);
 }
 
 auto prepare_function_invocation(clang::Sema&               sema,

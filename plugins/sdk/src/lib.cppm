@@ -382,6 +382,8 @@ auto type_id(clang::QualType type, const clang::ASTContext& context) -> std::str
 
 auto string_literal(clang::Preprocessor& pp, const clang::Token& token)
     -> std::optional<std::string>;
+auto lex_attribute_arguments(llvm::function_ref<const clang::Token*()> next,
+                             llvm::SmallVectorImpl<clang::Token>&      tokens) -> bool;
 auto lex_attribute_arguments(clang::Preprocessor&                 pp,
                              clang::SourceLocation                name_end,
                              llvm::SmallVectorImpl<clang::Token>& tokens) -> bool;

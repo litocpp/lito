@@ -134,6 +134,31 @@ struct [[pmacro::derive("compiler-test::after")]] Seed {};
 ''')
 run("interface", flags + plugin + ["-c", str(interface), f"-fmodule-output={build / 'generated.pcm'}",
                                   "-o", str(build / "generated.o")])
+for part, export in [("api", "export "), ("internal", "")]:
+    partition = build / f"{part}.cppm"
+    partition.write_text(f"""{export}module split:{part};
+{export}namespace local_{part} {{ template<class T> struct Box {{ T value; }}; }}
+""")
+    run(f"partition-{part}", flags + ["-x", "c++-module", "--precompile", str(partition),
+                                       "-o", str(build / f"split-{part}.pcm")])
+consumer = build / "methods.cppm"
+consumer.write_text("""module split:methods;
+import available;
+import :api;
+import :internal;
+namespace split {
+struct Local { local_api::Box<foreign::Value> data; };
+template<class T>
+struct [[pmacro::attr("compiler-test::methods")]] Methods {
+    constexpr auto get() const noexcept -> local_internal::Box<Item>;
+    static Self get(int(*)(int), Local value, int count = 3);
+    using Visible = local_api::Box<foreign::Count>;
+};
+static_assert(sizeof(Methods<int>) == 1);
+}
+""")
+run("partition-methods", flags + plugin + ["-fsyntax-only", str(consumer)])
+
 importer = build / "importer.cpp"
 importer.write_text('''import generated;
 static_assert(from_Direct() == 42 && from_InExportBlock() == 42 && context_check::from_InExportNamespace() == 42);
@@ -380,12 +405,16 @@ for name, (source, diagnostic) in invoke_cases.items():
 invoke_diagnostic = build / "invoke-diagnostic.cpp"
 invoke_diagnostic.write_text('''namespace diagnostic {
 [[pmacro::invoke("compiler-test::function_diagnostic", {
+#if 0
+    ignored_field: Other
+#else
     missing_field: Missing
+#endif
 })]];
 }
 ''')
 run("invoke-diagnostic-position", flags + plugin + ["-fsyntax-only", str(invoke_diagnostic)],
-    f"{invoke_diagnostic}:3:5: error: invoke field diagnostic", failures=failures)
+    f"{invoke_diagnostic}:6:5: error: invoke field diagnostic", failures=failures)
 
 for mode in ["returned", "after", "end"]:
     path = build / f"native-{mode}-type.cpp"
