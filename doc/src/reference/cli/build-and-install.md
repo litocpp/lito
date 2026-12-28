@@ -328,27 +328,54 @@ output paths. The output locks live in `build-output-locks/v1` under that data d
 Containers that mount distinct outputs at the same path can use separate Lito user data
 directories and share the same global build cache.
 
-Keep the user cache and project outputs in separate directory trees. Lito rejects overlapping
-paths for builds and `clean`, including when global cache lookups are disabled.
+For `build`, `install` and `clean`, Lito rejects build directories that overlap the cache
+root's `compile` directory, even when sharing is disabled. Sibling directories can hold
+project outputs.
 
 ```sh
+lito cache stats
+lito cache stats --recount
 lito cache prune --package example --dry-run
 lito cache prune --package example --package-version 0.1.0
 lito cache prune --package example --older-than 604800
-lito cache prune --max-size 10737418240
+lito cache prune --max-size 10GiB
 lito cache prune --all
 ```
 
-`--package`, `--package-version`, `--source`, `--target`, and `--toolchain` match their
-corresponding fields in `compile/v1/*/*/entry.json` under the user cache directory.
+Each action stores its object, BMI and plugin outputs together in
+`compile/v1/<shard>/entries/<key>.cache` under the user cache directory.
+
+`--package`, `--package-version`, `--source`, `--target`, and `--toolchain` match fields in
+the uncompressed entry header. Filtering does not decompress the outputs.
 Package versions match exactly. Entries without a recorded version can be pruned by the other
 filters.
-`--older-than` takes an age in seconds. With `--max-size`, eligible entries are removed oldest
-first until the cache fits the requested size in bytes. Without a filter, `--max-size`, or
-`--all`, the command uses the user's configured `max-size-bytes`.
-`--dry-run` reports removal totals without deleting entries. Pruning leaves project outputs in place.
+`--older-than` takes an age in seconds.
 
-With the global cache enabled and `max-size-bytes` configured, a build that published new entries
-attempts to prune the cache before returning. This also applies when a later build action fails.
-Maintenance skips busy shards and can retry on a later publishing build. `--verbose` shows
-automatic maintenance results.
+`--max-size` accepts a byte count or a whole number with a
+[size unit](../config/precedence-and-locations.md#global-user-config). For example,
+`10GB` means 10,000,000,000 bytes and `10GiB` means 10,737,418,240 bytes. Lito removes
+the oldest eligible entries first until the cache fits the requested size or no eligible
+entries remain. An explicit `--max-size 0` targets zero bytes.
+
+Without a filter, `--max-size`, or `--all`, pruning requires a positive `max-size` set
+explicitly in the user's `[build-cache]` table. Use `--dry-run` to preview removal totals.
+Pruning leaves project outputs in place.
+
+`lito cache stats` reports entry count, logical bytes and the automatic limit. It rebuilds
+missing or damaged shard counters on demand. Use `--recount` to refresh all counters after
+editing cache files manually. Both operations leave cache entries in place. Logical bytes
+include entry headers and encoded outputs. The total excludes locks, counters, temporary
+files and filesystem allocation overhead.
+
+All 64 shards share a single soft limit of 50 GiB by default. Lito checks capacity
+periodically as it publishes entries and once more at the end of a build that published
+entries, even on failure. Set `max-size = 0` in `[build-cache]` to turn off automatic cleanup.
+
+Each pass repairs up to four shard counters and cleans up to four populated shards,
+skipping busy locks. It prioritizes shards by both entry count and encoded size. Within
+each selected shard, it removes a batch of the least recently used files. Only successful
+restores refresh the entry modification time. Manual pruning still uses creation time.
+
+A large cache or a reduced limit may take several publishing builds to converge.
+To reclaim space immediately, preview with
+`lito cache prune --max-size 50GiB --dry-run` and repeat without `--dry-run` to apply.

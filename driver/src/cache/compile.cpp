@@ -19,6 +19,18 @@ using namespace rstd::literals;
 namespace lito
 {
 
+auto SharedCachePublications::record(u64 bytes, const GlobalCompileCache& cache) const -> void {
+    {
+        auto state       = state_.lock().unwrap_unchecked();
+        state->published = true;
+        state->pending   = state->pending.saturating_add(bytes);
+        auto interval    = (limit_ / u64(2048)).max(u64(1048576)).min(u64(134217728));
+        if (state->pending < interval) return;
+        state->pending = u64 {};
+    }
+    (void)cache.maintain(limit_);
+}
+
 auto CompileCacheSession::shared_digest(ref<rstd::path::Path> path) const -> CacheResult<String> {
     auto text = rstd_try(path_string(path));
     auto cell = [&] {
@@ -289,7 +301,7 @@ auto CompileCacheSession::execute(const ClangCompileExecutor&         compiler,
             } else {
                 const auto& publication = (*shared_)->publication;
                 if (published->inserted && publication.is_some())
-                    (void)(*publication)->set(empty {});
+                    (*publication)->record(published->bytes, (*shared_)->cache);
                 execution.publication = published->inserted
                                             ? SharedCachePublication::Published
                                             : SharedCachePublication::AlreadyPresent;

@@ -35,12 +35,13 @@ auto state_error(ref<str> message) -> ArchiveError {
 
 ZstdReader::ZstdReader(rstd::fs::File file, void* context, u64 maximum_decoded_size) noexcept
     : file_(rstd::move(file)), context_(context), maximum_decoded_size_(maximum_decoded_size) {
+    input_.resize(usize(131072), u8 {});
 }
 
 ZstdReader::ZstdReader(ZstdReader&& other) noexcept
     : file_(rstd::move(other.file_)),
       context_(other.context_),
-      input_(other.input_),
+      input_(rstd::move(other.input_)),
       input_position_(other.input_position_),
       input_size_(other.input_size_),
       decoded_size_(other.decoded_size_),
@@ -56,7 +57,7 @@ auto ZstdReader::operator=(ZstdReader&& other) noexcept -> ZstdReader& {
     if (context_ != nullptr) ZSTD_freeDCtx(static_cast<ZSTD_DCtx*>(context_));
     file_                 = rstd::move(other.file_);
     context_              = other.context_;
-    input_                = other.input_;
+    input_                = rstd::move(other.input_);
     input_position_       = other.input_position_;
     input_size_           = other.input_size_;
     decoded_size_         = other.decoded_size_;
@@ -74,12 +75,16 @@ ZstdReader::~ZstdReader() {
 
 auto ZstdReader::open(ref<rstd::path::Path> path, u64 maximum_decoded_size)
     -> ArchiveResult<ZstdReader> {
-    if (maximum_decoded_size == u64 {}) {
-        return Err(state_error("zstd decoded size limit must be greater than zero"_str));
-    }
     auto opened = rstd::fs::File::open(path);
     if (opened.is_err()) {
         return Err(io_error("cannot open zstd input"_str, opened.as_ref().unwrap_err()));
+    }
+    return open(rstd::move(opened).unwrap(), maximum_decoded_size);
+}
+
+auto ZstdReader::open(rstd::fs::File file, u64 maximum_decoded_size) -> ArchiveResult<ZstdReader> {
+    if (maximum_decoded_size == u64 {}) {
+        return Err(state_error("zstd decoded size limit must be greater than zero"_str));
     }
     auto context = ZSTD_createDCtx();
     if (context == nullptr) {
@@ -94,7 +99,7 @@ auto ZstdReader::open(ref<rstd::path::Path> path, u64 maximum_decoded_size)
         ZSTD_freeDCtx(context);
         return Err(rstd::move(error));
     }
-    return Ok(ZstdReader(rstd::move(opened).unwrap(), context, maximum_decoded_size));
+    return Ok(ZstdReader(rstd::move(file), context, maximum_decoded_size));
 }
 
 auto ZstdReader::verify_frame_end() -> ArchiveResult<empty> {
@@ -128,7 +133,7 @@ auto ZstdReader::read(mut_ref<u8[]> output) -> ArchiveResult<usize> {
     };
     while (decoded.pos != decoded.size) {
         if (input_position_ == input_size_ && ! source_eof_) {
-            auto read = file_.read(input_.as_mut_slice());
+            auto read = file_.read(input_.as_mut_slice().as_mut_ref());
             if (read.is_err()) {
                 return Err(io_error("cannot read zstd input"_str, read.as_ref().unwrap_err()));
             }
@@ -219,6 +224,11 @@ auto ZstdWriter::create(ref<rstd::path::Path> path) -> ArchiveResult<ZstdWriter>
     if (opened.is_err()) {
         return Err(io_error("cannot create zstd output"_str, opened.as_ref().unwrap_err()));
     }
+    return create(rstd::move(opened).unwrap(), 9, 1);
+}
+
+auto ZstdWriter::create(rstd::fs::File file, int compression_level, int worker_count)
+    -> ArchiveResult<ZstdWriter> {
     auto context = ZSTD_createCCtx();
     if (context == nullptr) {
         return Err(ArchiveError {
@@ -233,13 +243,13 @@ auto ZstdWriter::create(ref<rstd::path::Path> path) -> ArchiveResult<ZstdWriter>
         }
         return Ok(empty {});
     };
-    auto level = configure(ZSTD_c_compressionLevel, 9);
+    auto level = configure(ZSTD_c_compressionLevel, compression_level);
     if (level.is_err()) {
         auto error = rstd::move(level).unwrap_err();
         ZSTD_freeCCtx(context);
         return Err(rstd::move(error));
     }
-    auto workers = configure(ZSTD_c_nbWorkers, 1);
+    auto workers = configure(ZSTD_c_nbWorkers, worker_count);
     if (workers.is_err()) {
         auto error = rstd::move(workers).unwrap_err();
         ZSTD_freeCCtx(context);
@@ -251,7 +261,7 @@ auto ZstdWriter::create(ref<rstd::path::Path> path) -> ArchiveResult<ZstdWriter>
         ZSTD_freeCCtx(context);
         return Err(rstd::move(error));
     }
-    return Ok(ZstdWriter(rstd::move(opened).unwrap(), context));
+    return Ok(ZstdWriter(rstd::move(file), context));
 }
 
 auto ZstdWriter::write(slice<u8> input) -> ArchiveResult<empty> {

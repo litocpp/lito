@@ -7,6 +7,7 @@ import rstd;
 import rstd.toml;
 import lito.core;
 import lito.system;
+import :cache.global;
 
 using namespace rstd::prelude;
 using PathBuf = rstd::path::PathBuf;
@@ -18,15 +19,24 @@ export namespace lito::config
 {
 
 struct UserBuildCacheConfig {
-    bool            enabled {};
-    Option<PathBuf> directory;
-    Option<u64>     max_size_bytes;
+    bool             enabled {};
+    Option<PathBuf>  directory;
+    Option<u64>      max_size_bytes;
+    CacheCompression compression { CacheCompression::Zstd };
+
+    auto automatic_limit() const -> Option<u64> {
+        if (! enabled) return None();
+        auto bytes = max_size_bytes.is_some() ? *max_size_bytes : u64(50) * u64(1073741824);
+        if (bytes == u64 {}) return None();
+        return Some(bytes);
+    }
 
     auto clone() const -> UserBuildCacheConfig {
         return UserBuildCacheConfig {
             .enabled        = enabled,
             .directory      = directory.is_some() ? Some(directory->clone()) : None(),
             .max_size_bytes = max_size_bytes,
+            .compression    = compression,
         };
     }
 
@@ -138,6 +148,7 @@ struct RegistryBootstrapConfigRequest {
 };
 
 auto global_config_path() -> ConfigResult<PathBuf>;
+auto parse_cache_size(ref<str> value) -> Result<u64, String>;
 auto load_user_build_cache_config() -> ConfigResult<UserBuildCacheConfig>;
 auto load_registry_bootstrap_config(RegistryBootstrapConfigRequest request = {})
     -> ConfigResult<LitoBootstrapConfig>;
@@ -326,8 +337,9 @@ auto parse_user_build_cache(const Toml& document)
     if (member.is_none()) return Ok(rstd::move(config));
 
     auto value = rstd_try(table(**member, "build-cache"_str));
-    rstd_try(reject_unknown(
-        *value, "build-cache"_str, { "global"_str, "directory"_str, "max-size-bytes"_str }));
+    rstd_try(reject_unknown(*value,
+                            "build-cache"_str,
+                            { "global"_str, "directory"_str, "max-size"_str, "compression"_str }));
 
     if (auto shared = value->get("global"_str); shared.is_some()) {
         auto boolean = (**shared).as_bool();
@@ -346,13 +358,27 @@ auto parse_user_build_cache(const Toml& document)
         }
         config.directory = Some(rstd::move(path));
     }
-    if (auto limit = value->get("max-size-bytes"_str); limit.is_some()) {
-        auto bytes = (**limit).as_integer();
-        if (bytes.is_none() || *bytes <= i64 {}) {
+    if (value->get("compression"_str).is_some()) {
+        auto encoding = rstd_try(required_string(**member, "compression"_str, "build-cache"_str));
+        if (encoding == "none"_str)
+            config.compression = lito::CacheCompression::None;
+        else if (encoding != "zstd"_str)
             return Err(lito::config::ConfigError::Schema(
-                "build-cache.max-size-bytes must be a positive integer"_Str));
+                "build-cache.compression must be 'zstd' or 'none'"_Str));
+    }
+    if (auto limit = value->get("max-size"_str); limit.is_some()) {
+        if (auto text = (**limit).as_str(); text.is_some()) {
+            config.max_size_bytes =
+                Some(rstd_try(lito::config::parse_cache_size(*text).map_err([](String message) {
+                    return lito::config::ConfigError::Schema(
+                        rstd::format("build-cache.max-size: {}", message));
+                })));
+        } else if (auto bytes = (**limit).as_integer(); bytes.is_some() && *bytes >= i64 {}) {
+            config.max_size_bytes = Some(bytes->as_cast<u64>());
+        } else {
+            return Err(lito::config::ConfigError::Schema(
+                "build-cache.max-size must be a non-negative integer or a size string"_Str));
         }
-        config.max_size_bytes = Some(bytes->as_cast<u64>());
     }
     return Ok(rstd::move(config));
 }
@@ -493,6 +519,45 @@ auto lito::config::global_config_path() -> ConfigResult<PathBuf> {
     return Ok(root->config());
 }
 
+auto lito::config::parse_cache_size(ref<str> value) -> Result<u64, String> {
+    auto digits = usize {};
+    for (auto byte : value.as_bytes()) {
+        if (byte < u8('0') || byte > u8('9')) break;
+        ++digits;
+    }
+    if (digits == usize {})
+        return Err("expected a non-negative integer followed by an optional size unit"_Str);
+    auto parts  = value.split_at(digits);
+    auto number = rstd::from_str<u64>(parts.get<0>());
+    if (number.is_err()) return Err("cache size exceeds the maximum byte count"_Str);
+    auto suffix = String::make(parts.get<1>());
+    suffix.as_mut_str().make_ascii_lowercase();
+    if (suffix.is_empty() || suffix.as_str() == "b"_str) return Ok(*number);
+
+    struct Unit {
+        ref<str> name;
+        u64      bytes;
+    };
+    constexpr Unit units[] = {
+        { "kb"_str, u64(1000) },
+        { "kib"_str, u64(1024) },
+        { "mb"_str, u64(1000000) },
+        { "mib"_str, u64(1048576) },
+        { "gb"_str, u64(1000000000) },
+        { "gib"_str, u64(1073741824) },
+        { "tb"_str, u64(1000000000000ULL) },
+        { "tib"_str, u64(1099511627776ULL) },
+    };
+    for (auto unit : units) {
+        if (suffix.as_str() != unit.name) continue;
+        auto bytes = number->checked_mul(unit.bytes);
+        if (bytes.is_none()) return Err("cache size exceeds the maximum byte count"_Str);
+        return Ok(*bytes);
+    }
+    return Err(
+        "expected bytes or an integer with unit B, KB, MB, GB, TB, KiB, MiB, GiB or TiB"_Str);
+}
+
 auto lito::config::UserBuildCacheConfig::resolve_directory() const -> ConfigResult<PathBuf> {
     if (directory.is_some()) return Ok(directory->clone());
 
@@ -506,7 +571,7 @@ auto lito::config::UserBuildCacheConfig::resolve_directory() const -> ConfigResu
         return Err(ConfigError::Schema(
             "cannot resolve the user build cache directory, configure build-cache.directory"_Str));
     }
-    return Ok(PathBuf::from(*cache).join("lito"_str).join("build"_str));
+    return Ok(PathBuf::from(*cache).join("lito"_str));
 }
 
 auto lito::config::load_user_build_cache_config() -> ConfigResult<UserBuildCacheConfig> {

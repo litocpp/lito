@@ -117,14 +117,14 @@ public:
         if (publication_.is_none()) {
             directory_      = PathBuf::from(directory);
             max_size_bytes_ = max_size_bytes;
-            publication_    = Some(SharedCachePublicationMarker::make());
+            publication_    = Some(SharedCachePublicationMarker::make(max_size_bytes));
         }
         return publication_->clone();
     }
 
     ~BuildCacheMaintenance() {
         // The build owns this scope and joins its workers before returning here.
-        if (publication_.is_none() || (*publication_)->get().is_none()) return;
+        if (publication_.is_none() || ! (*publication_)->published()) return;
         auto directory = directory_.as_path();
         auto result    = GlobalCompileCache(directory_.clone()).maintain(max_size_bytes_);
         if (result.is_err()) {
@@ -2111,7 +2111,7 @@ auto execute_build(const BuildRequest&                       request,
     auto  bmi_format = toolchain.bmi_format(project.platform);
     auto  cache      = CompileCacheSession::create(cache_environment, layout.output());
     if (shared_compile_cache.is_some()) {
-        const auto limit = request.registries->build_cache().max_size_bytes;
+        const auto limit = request.registries->build_cache().automatic_limit();
         auto       publication =
             cache_maintenance != nullptr && limit.is_some()
                 ? Some(cache_maintenance->track(shared_compile_cache->as_path(), *limit))
@@ -2119,7 +2119,8 @@ auto execute_build(const BuildRequest&                       request,
         cache.enable_shared(rstd::move(*shared_compile_cache),
                             scan_cache,
                             toolchain.compiler_identity(),
-                            rstd::move(publication));
+                            rstd::move(publication),
+                            request.registries->build_cache().compression);
     }
     auto archive_cache = ArchiveCacheSession::create(cache_environment, layout.output());
 

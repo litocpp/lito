@@ -815,6 +815,32 @@ auto run_clean(lito::cli::CleanOptions options, const rstd::path::PathBuf& worki
     return 0;
 }
 
+auto run_cache_stats(bool recount) -> int {
+    auto config = lito::config::load_user_build_cache_config();
+    if (config.is_err()) {
+        report_error(rstd::move(config).unwrap_err());
+        return 1;
+    }
+    auto directory = config->resolve_directory();
+    if (directory.is_err()) {
+        report_error(rstd::move(directory).unwrap_err());
+        return 1;
+    }
+    auto cache = lito::GlobalCompileCache(rstd::move(directory).unwrap());
+    auto stats = cache.stats(recount);
+    if (stats.is_err()) {
+        report_error(rstd::move(stats).unwrap_err());
+        return 1;
+    }
+    rstd::io::println("{} build cache entries ({} bytes)", stats->entries, stats->bytes);
+    auto limit = config->automatic_limit();
+    if (limit.is_some())
+        rstd::io::println("automatic limit: {} bytes", *limit);
+    else
+        rstd::io::println("automatic cleanup disabled");
+    return 0;
+}
+
 auto run_cache_prune(lito::cli::CachePruneOptions options) -> int {
     auto global = lito::config::load_registry_bootstrap_config();
     if (global.is_err()) {
@@ -827,7 +853,7 @@ auto run_cache_prune(lito::cli::CachePruneOptions options) -> int {
         request.source_origin.is_none() && request.target.is_none() &&
         request.toolchain.is_none() && request.older_than_seconds.is_none() &&
         request.max_size_bytes.is_none()) {
-        if (config.max_size_bytes.is_none()) {
+        if (config.max_size_bytes.is_none() || *config.max_size_bytes == u64 {}) {
             rstd::io::eprintln("lito: cache prune requires a filter, --max-size, or --all");
             return 1;
         }
@@ -2135,6 +2161,8 @@ extern "C++" int main() {
     if (invocation.command.is_Clean())
         return run_clean(rstd::move(invocation.command).as_Clean().options,
                          invocation.working_directory);
+    if (invocation.command.is_CacheStats())
+        return run_cache_stats(invocation.command.as_CacheStats().recount);
     if (invocation.command.is_CachePrune())
         return run_cache_prune(rstd::move(invocation.command).as_CachePrune().options);
     if (invocation.command.is_Distribution())

@@ -631,6 +631,54 @@ version = "29.0.14206865"
     }
 }
 
+TEST(Config, BuildCacheSizeParsesBytesAndCaseInsensitiveUnits) {
+    using lito::config::parse_cache_size;
+    EXPECT_EQ(parse_cache_size("0"_str).unwrap(), u64 {});
+    EXPECT_EQ(parse_cache_size("123B"_str).unwrap(), u64(123));
+    EXPECT_EQ(parse_cache_size("2kb"_str).unwrap(), u64(2000));
+    EXPECT_EQ(parse_cache_size("2KiB"_str).unwrap(), u64(2048));
+    EXPECT_EQ(parse_cache_size("4MB"_str).unwrap(), u64(4000000));
+    EXPECT_EQ(parse_cache_size("4miB"_str).unwrap(), u64(4194304));
+    EXPECT_EQ(parse_cache_size("50GB"_str).unwrap(), u64(50000000000ULL));
+    EXPECT_EQ(parse_cache_size("50GiB"_str).unwrap(), u64(53687091200ULL));
+    EXPECT_EQ(parse_cache_size("1TB"_str).unwrap(), u64(1000000000000ULL));
+    EXPECT_EQ(parse_cache_size("1TIB"_str).unwrap(), u64(1099511627776ULL));
+    EXPECT_EQ(parse_cache_size("18446744073709551615"_str).unwrap(), u64::MAX);
+    for (auto text : { ""_str,
+                       "GB"_str,
+                       "-1"_str,
+                       "1.5GB"_str,
+                       "50 GB"_str,
+                       "1G"_str,
+                       "1PB"_str,
+                       "18446744073709551616"_str,
+                       "16777216TiB"_str })
+        EXPECT_TRUE(parse_cache_size(text).is_err());
+}
+
+TEST_F(Config, BuildCacheSizeLoadsGlobalLimit) {
+    auto project = empty_project("build-cache-size"_str);
+    ASSERT_TRUE(project.is_ok());
+    auto path = project->root.join("config.toml"_str);
+    auto load = [&](ref<str> value) {
+        auto text = rstd::format("[build-cache]\nglobal = true\nmax-size = {}\n", value);
+        rstd::fs::write(path.as_path(), text.as_str().as_bytes()).unwrap();
+#if ! defined(_WIN32)
+        rstd::fs::set_permissions(path.as_path(), rstd::fs::Permissions::from_mode(u32(0600)))
+            .unwrap();
+#endif
+        return lito::config::load_registry_bootstrap_config(
+            lito::config::RegistryBootstrapConfigRequest { .path = Some(path.clone()) });
+    };
+    EXPECT_EQ(load("1024"_str).unwrap().build_cache().automatic_limit().unwrap(), u64(1024));
+    EXPECT_EQ(load("\"50GiB\""_str).unwrap().build_cache().automatic_limit().unwrap(),
+              u64(53687091200ULL));
+    EXPECT_TRUE(load("0"_str).unwrap().build_cache().automatic_limit().is_none());
+    EXPECT_TRUE(load("\"0GB\""_str).unwrap().build_cache().automatic_limit().is_none());
+    for (auto invalid : { "-1"_str, "false"_str, "1.5"_str, "\"1.5GB\""_str, "\"1PB\""_str })
+        EXPECT_TRUE(load(invalid).is_err());
+}
+
 TEST_F(Config, RegistryGlobalConfigMergesLitocppDefaultsMirrorAndCredential) {
     auto project = empty_project("registry-global"_str);
     ASSERT_TRUE(project.is_ok());

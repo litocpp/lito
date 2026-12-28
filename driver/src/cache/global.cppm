@@ -11,6 +11,12 @@ using PathBuf = rstd::path::PathBuf;
 export namespace lito
 {
 
+enum class CacheCompression
+{
+    None,
+    Zstd
+};
+
 struct GlobalCacheFile {
     ref<str>  role;
     ref<Path> path;
@@ -31,6 +37,7 @@ struct GlobalCacheRestore {
 };
 
 struct GlobalCachePublish {
+    u64                  bytes {};
     bool                 inserted {};
     rstd::time::Duration lock_wait;
     CompileOutputDigests outputs;
@@ -53,14 +60,23 @@ struct BuildCachePruneSummary {
     u64 busy {};
 };
 
+struct BuildCacheStats {
+    u64 entries {};
+    u64 bytes {};
+};
+
 class GlobalCompileCache {
-    PathBuf root_;
+    PathBuf          root_;
+    CacheCompression compression_;
 
     auto prune_entries(const BuildCachePruneRequest& request) const
         -> CacheResult<BuildCachePruneSummary>;
 
 public:
-    explicit GlobalCompileCache(PathBuf root);
+    static auto compile_directory(ref<Path> root) -> PathBuf;
+
+    explicit GlobalCompileCache(PathBuf          root,
+                                CacheCompression compression = CacheCompression::Zstd);
 
     auto restore(ref<str> key, slice<GlobalCacheFile> outputs) const
         -> CacheResult<GlobalCacheRestore>;
@@ -68,6 +84,7 @@ public:
                  const GlobalCompileMetadata& metadata,
                  slice<GlobalCacheFile>       outputs) const -> CacheResult<GlobalCachePublish>;
     auto prune(const BuildCachePruneRequest& request) const -> CacheResult<BuildCachePruneSummary>;
+    auto stats(bool recount = false) const -> CacheResult<BuildCacheStats>;
     auto maintain(u64 max_size_bytes) const -> CacheResult<BuildCachePruneSummary>;
 };
 

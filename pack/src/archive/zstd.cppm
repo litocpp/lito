@@ -5,19 +5,19 @@ import :archive.error;
 
 using namespace rstd::prelude;
 
-namespace lito::archive
+export namespace lito::archive
 {
 
 class ZstdReader {
-    rstd::fs::File    file_;
-    void*             context_ {};
-    array<u8, 131072> input_ {};
-    usize             input_position_ {};
-    usize             input_size_ {};
-    u64               decoded_size_ {};
-    u64               maximum_decoded_size_ {};
-    bool              source_eof_ {};
-    bool              frame_finished_ {};
+    rstd::fs::File file_;
+    void*          context_ {};
+    Vec<u8>        input_;
+    usize          input_position_ {};
+    usize          input_size_ {};
+    u64            decoded_size_ {};
+    u64            maximum_decoded_size_ {};
+    bool           source_eof_ {};
+    bool           frame_finished_ {};
 
     ZstdReader(rstd::fs::File file, void* context, u64 maximum_decoded_size) noexcept;
     auto verify_frame_end() -> ArchiveResult<empty>;
@@ -31,8 +31,9 @@ public:
 
     static auto open(ref<rstd::path::Path> path, u64 maximum_decoded_size)
         -> ArchiveResult<ZstdReader>;
-    auto read(mut_ref<u8[]> output) -> ArchiveResult<usize>;
-    auto finish() -> ArchiveResult<empty>;
+    static auto open(rstd::fs::File file, u64 maximum_decoded_size) -> ArchiveResult<ZstdReader>;
+    auto        read(mut_ref<u8[]> output) -> ArchiveResult<usize>;
+    auto        finish() -> ArchiveResult<empty>;
 };
 
 class ZstdWriter {
@@ -50,8 +51,10 @@ public:
     ~ZstdWriter();
 
     static auto create(ref<rstd::path::Path> path) -> ArchiveResult<ZstdWriter>;
-    auto        write(slice<u8> input) -> ArchiveResult<empty>;
-    auto        finish() -> ArchiveResult<empty>;
+    static auto create(rstd::fs::File file, int compression_level, int worker_count)
+        -> ArchiveResult<ZstdWriter>;
+    auto write(slice<u8> input) -> ArchiveResult<empty>;
+    auto finish() -> ArchiveResult<empty>;
 };
 
 } // namespace lito::archive

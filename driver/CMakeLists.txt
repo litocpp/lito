@@ -174,6 +174,7 @@ target_sources(
          src/cache/archive.cppm
          src/cache/common.cppm
          src/cache/compile.cppm
+         src/cache/entry.cppm
          src/cache/global.cppm
          src/cache/hash.cppm
          src/cache/mod.cppm

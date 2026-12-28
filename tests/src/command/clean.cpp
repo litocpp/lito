@@ -71,6 +71,32 @@ TEST_F(CleanCommand, RemovesExplicitBuildDirectory) {
     EXPECT_FALSE(rstd::fs::exists(output.as_path()).unwrap());
 }
 
+TEST_F(CleanCommand, ProtectsCompileCacheButAllowsSiblingOutputs) {
+    auto project = source_root("clean-cache"_str);
+    auto root    = cache_root("shared"_str);
+    auto cache   = root.join("compile"_str);
+    auto entry   = cache.join("v1"_str);
+    auto sibling = root.join("build"_str);
+    ASSERT_TRUE(rstd::fs::create_dir(project.as_path()).is_ok());
+    ASSERT_TRUE(create_clean_file(entry.as_path(), "keep"_str));
+    ASSERT_TRUE(create_clean_file(sibling.as_path(), "artifact.o"_str));
+
+    auto config = lito::config::UserBuildCacheConfig { .directory = Some(root.clone()) };
+    auto clean  = [&](const PathBuf& path) {
+        return lito::clean(lito::CleanRequest {
+            .root                   = project.clone(),
+            .target                 = lito::CleanTarget::Directory(path.clone()),
+            .global_cache_directory = Some(config.resolve_directory().unwrap()),
+        });
+    };
+    EXPECT_TRUE(clean(root).is_err());
+    EXPECT_TRUE(clean(cache).is_err());
+    EXPECT_TRUE(clean(entry).is_err());
+    ASSERT_TRUE(clean(sibling).is_ok());
+    EXPECT_FALSE(rstd::fs::exists(sibling.as_path()).unwrap());
+    EXPECT_TRUE(rstd::fs::exists(entry.join("keep"_str).as_path()).unwrap());
+}
+
 TEST_F(CleanCommand, MissingTargetIsSuccessful) {
     auto project = source_root("clean-missing"_str);
     ASSERT_TRUE(rstd::fs::create_dir(project.as_path()).is_ok());

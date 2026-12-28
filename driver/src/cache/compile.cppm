@@ -209,7 +209,21 @@ struct SharedCompileRequest {
     String         target;
 };
 
-using SharedCachePublicationMarker = rstd::sync::Arc<rstd::sync::OnceLock<empty>>;
+class SharedCachePublications {
+    struct State {
+        bool published {};
+        u64  pending {};
+    };
+    rstd::sync::Mutex<State> state_;
+    u64                      limit_;
+
+public:
+    explicit SharedCachePublications(u64 limit): state_(State {}), limit_(limit) {}
+    auto published() const -> bool { return state_.lock().unwrap_unchecked()->published; }
+    auto record(u64 bytes, const GlobalCompileCache& cache) const -> void;
+};
+
+using SharedCachePublicationMarker = rstd::sync::Arc<SharedCachePublications>;
 
 struct CurrentCompileRecord {
     bool                           current {};
@@ -233,8 +247,9 @@ class CompileCacheSession {
         SharedState(PathBuf                              directory,
                     ScanCacheSession                     scans,
                     String                               toolchain,
-                    Option<SharedCachePublicationMarker> publication)
-            : cache(rstd::move(directory)),
+                    Option<SharedCachePublicationMarker> publication,
+                    CacheCompression                     compression)
+            : cache(rstd::move(directory), compression),
               scans(rstd::move(scans)),
               toolchain(rstd::move(toolchain)),
               publication(rstd::move(publication)),
@@ -355,12 +370,14 @@ public:
     void enable_shared(PathBuf                              directory,
                        const ScanCacheSession&              scans,
                        const CompilerIdentity&              compiler,
-                       Option<SharedCachePublicationMarker> publication = None()) {
+                       Option<SharedCachePublicationMarker> publication = None(),
+                       CacheCompression                     compression = CacheCompression::Zstd) {
         shared_ = Some(rstd::sync::Arc<SharedState>::make(
             rstd::move(directory),
             scans.clone(),
             rstd::format("{} [{}]", compiler.version.as_str(), compiler.target.as_str()),
-            rstd::move(publication)));
+            rstd::move(publication),
+            compression));
     }
 
     auto shared_request(const CacheDecision&     decision,

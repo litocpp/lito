@@ -293,6 +293,7 @@ class CliCommand {
               (Build, (BuildOptions options;)),
               (Run, (BuildOptions options;)),
               (Clean, (CleanOptions options;)),
+              (CacheStats, (bool recount;)),
               (CachePrune, (CachePruneOptions options;)),
               (Install, (InstallOptions options;)),
               (Test, (ArtifactOptions options;)),

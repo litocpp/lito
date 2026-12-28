@@ -22,16 +22,37 @@ The shared build cache is disabled by default. Enable it in the global file.
 ```toml
 [build-cache]
 global = true
-max-size-bytes = 10737418240
+compression = "zstd"
+max-size = "50GiB"
 ```
 
-`directory` is an optional absolute storage path. The default is the native user cache directory
-with `lito/build` appended. This is typically `~/.cache/lito/build` on Linux
-(`$XDG_CACHE_HOME/lito/build` when set), `~/Library/Caches/lito/build` on macOS, and
-`%LOCALAPPDATA%/lito/build` on Windows. `max-size-bytes` sets the target size for automatic
-maintenance after a build publishes entries, and for an unfiltered
-[`lito cache prune`](../cli/build-and-install.md#build-cache).
-The `[build-cache]` table belongs to this user file.
+`directory` sets an absolute cache root. The default is `~/.cache/lito` on Linux
+(`$XDG_CACHE_HOME/lito` when set), `~/Library/Caches/lito` on macOS, and
+`%LOCALAPPDATA%/lito` on Windows. Lito stores compile entries under `compile/v1` within
+that root. For example, `directory = "/mnt/cache"` stores entries in `/mnt/cache/compile/v1`.
+
+When sharing is enabled, `max-size` sets a soft limit on shared compile entries. The default
+is 50 GiB. Set `max-size = 0` to disable automatic cleanup. Project outputs, source archives
+and toolchains are outside this limit.
+
+Use an integer for bytes or a quoted string for a whole number with an optional unit.
+Units are case-insensitive and must immediately follow the number. Fractions, negative
+values and sizes that overflow a 64-bit unsigned byte count are rejected.
+
+| Unit | Example setting | Bytes |
+| --- | --- | ---: |
+| Bytes, with or without `B` | `max-size = 1024` or `max-size = "1024B"` | 1,024 |
+| Decimal (`KB`, `MB`, `GB`, `TB`) | `max-size = "50GB"` | 50,000,000,000 |
+| Binary (`KiB`, `MiB`, `GiB`, `TiB`) | `max-size = "50GiB"` | 53,687,091,200 |
+
+If your user config contains `max-size-bytes`, rename it to `max-size`. The existing integer
+value keeps the same limit. [`lito cache prune --max-size`](../cli/build-and-install.md#build-cache)
+accepts the same units.
+
+`compression` controls new entries. The default is `"zstd"` at level 1. Use `"none"` to
+store uncompressed outputs. Lito can read both encodings in the same cache. Changing the
+setting keeps existing entries usable and leaves the compile key unchanged. The size limit
+counts the encoded file lengths, including headers, before any filesystem compression.
 
 ## Project config
 

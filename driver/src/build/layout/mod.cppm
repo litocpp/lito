@@ -21,6 +21,7 @@ import lito.core;
 import lito.cpp;
 import lito.system;
 import :build.layout.error;
+import :cache.global;
 
 using namespace rstd::prelude;
 using namespace rstd::literals;
@@ -246,14 +247,16 @@ auto build_path_contains(ref<rstd::path::Path> parent, ref<rstd::path::Path> pat
 auto check_build_cache_separation(ref<rstd::path::Path> output, const Option<PathBuf>& global_cache)
     -> BuildLayoutResult<empty> {
     if (global_cache.is_none()) return Ok(empty {});
-    auto cache           = rstd_try(build_path_identity(global_cache->as_path()));
+    auto directory       = GlobalCompileCache::compile_directory(global_cache->as_path());
+    auto canonical       = rstd_try(canonical_build_path(directory.as_path()));
+    auto cache           = rstd_try(build_path_identity(canonical.as_path()));
     auto output_identity = rstd_try(build_path_identity(output));
     if (build_path_contains(output_identity.as_path(), cache.as_path()) ||
         build_path_contains(cache.as_path(), output_identity.as_path())) {
         return Err(BuildLayoutError::Message(
             rstd::format("build directory '{}' overlaps the global build cache directory '{}'",
                          output,
-                         global_cache->as_path())));
+                         canonical.as_path())));
     }
     return Ok(empty {});
 }

@@ -36,6 +36,17 @@ public:
     }
 };
 
+class CacheSizeParser {
+public:
+    auto parse(ref<OsStr> value) const -> Result<u64, ValueError> {
+        auto text = value.to_str();
+        if (text.is_none()) return Err(ValueError::InvalidUtf8());
+        return lito::config::parse_cache_size(*text).map_err([](String message) {
+            return ValueError::Message(rstd::move(message));
+        });
+    }
+};
+
 class ScanOutputFormatParser {
 public:
     auto parse(ref<OsStr> value) const -> Result<ScanOutputFormat, ValueError> {
@@ -148,6 +159,8 @@ struct CleanSchema {
 
 struct CacheSchema {
     CommandKey     command;
+    CommandKey     stats;
+    ArgKey<bool>   recount;
     CommandKey     prune;
     ArgKey<String> package;
     ArgKey<String> package_version;
@@ -741,11 +754,12 @@ auto make_cache_definition() -> CommandDefinition<CacheSchema> {
                                            .long_name("older-than"_str)
                                            .value_name("SECONDS"_str)
                                            .help("Select entries older than this age"_str));
-    auto max_size      = prune.add_arg(Arg<u64>::value("max-size"_str, from_str_parser<u64>())
-                                           .long_name("max-size"_str)
-                                           .value_name("BYTES"_str)
-                                           .help("Remove oldest entries until the cache fits"_str));
-    auto all           = prune.add_arg(
+    auto max_size      = prune.add_arg(
+        Arg<u64>::value("max-size"_str, CacheSizeParser {})
+            .long_name("max-size"_str)
+            .value_name("SIZE"_str)
+            .help("Remove oldest entries to fit a size in bytes or with a unit such as 50GiB"_str));
+    auto all = prune.add_arg(
         Arg<bool>::flag("all"_str).long_name("all"_str).help("Remove all entries"_str));
     auto dry_run = prune.add_arg(Arg<bool>::flag("dry-run"_str)
                                      .long_name("dry-run"_str)
@@ -761,12 +775,21 @@ auto make_cache_definition() -> CommandDefinition<CacheSchema> {
     auto command = Command::make("cache"_str);
     command.about("Manage the user build cache"_str);
     command.require_subcommand();
-    auto key       = command.key();
+    auto key   = command.key();
+    auto stats = Command::make("stats"_str);
+    stats.about("Show global compile cache entries and bytes"_str);
+    auto recount   = stats.add_arg(Arg<bool>::flag("recount"_str)
+                                       .long_name("recount"_str)
+                                       .help("Rebuild all shard counters"_str));
+    auto stats_key = stats.key();
+    command.add_subcommand(rstd::move(stats));
     auto prune_key = prune.key();
     command.add_subcommand(rstd::move(prune));
     return {
         CacheSchema {
             .command         = key,
+            .stats           = stats_key,
+            .recount         = recount,
             .prune           = prune_key,
             .package         = package,
             .package_version = version,
@@ -2261,6 +2284,8 @@ auto decode_command(const CliSchema& schema, const Matches& matches)
         return Ok(CliCommand::Clean(rstd::move(options)));
     }
     if (auto child = matches.subcommand_matches(schema.cache.command); child.is_some()) {
+        if (auto stats = (*child)->subcommand_matches(schema.cache.stats); stats.is_some())
+            return Ok(CliCommand::CacheStats(rstd_try(flag_value(**stats, schema.cache.recount))));
         return Ok(CliCommand::CachePrune(rstd_try(schema.cache.decode(**child))));
     }
     if (auto child = matches.subcommand_matches(schema.install.command); child.is_some()) {
@@ -2363,9 +2388,9 @@ auto decode_invocation(const CliSchema& schema, const Matches& matches)
         return Err(CliDecodeError::InvalidUsage(
             "the config command cannot be combined with --no-config or --config"_Str));
     }
-    if (command.is_CachePrune() && ! overrides.is_empty()) {
+    if ((command.is_CachePrune() || command.is_CacheStats()) && ! overrides.is_empty()) {
         return Err(CliDecodeError::InvalidUsage(
-            "cache prune uses the user config and does not accept project --config overrides"_Str));
+            "cache uses the user config and does not accept project --config overrides"_Str));
     }
     if (command.is_Registry() && (no_config || ! overrides.is_empty())) {
         return Err(CliDecodeError::InvalidUsage(
