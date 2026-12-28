@@ -1,3 +1,6 @@
+module;
+#include <rstd/macro.hpp>
+
 export module lito.frontend.lexical:traits;
 
 import rstd;
@@ -10,17 +13,16 @@ export namespace lito::frontend::lexical
 {
 
 struct TokenMatcher {
+    RSTD_TRAIT_METHODS(matches);
+
     template<typename Self, typename = void>
     struct Api {
         using Trait = TokenMatcher;
 
         auto matches(const Token& token) const noexcept -> bool {
-            return rstd::trait_call<0>(this, token);
+            return rstd::trait_call<Method::matches>(this, token);
         }
     };
-
-    template<typename T>
-    using Funcs = TraitFuncs<&T::matches>;
 };
 
 template<typename Matcher>

@@ -1,3 +1,6 @@
+module;
+#include <rstd/macro.hpp>
+
 export module lito.frontend.preprocessor:traits;
 
 import rstd;
@@ -150,46 +153,43 @@ enum class SourceLoadRole
 };
 
 struct SourceProvider {
+    RSTD_TRAIT_METHODS(load);
+
     template<typename Self, typename = void>
     struct Api {
         using Trait = SourceProvider;
 
         auto load(ref<rstd::path::Path> path, SourceLoadRole role)
             -> Result<SharedScanFileStorage> {
-            return rstd::trait_call<0>(this, path, role);
+            return rstd::trait_call<Method::load>(this, path, role);
         }
     };
-
-    template<typename T>
-    using Funcs = TraitFuncs<&T::load>;
 };
 
 struct IncludeResolver {
+    RSTD_TRAIT_METHODS(resolve);
+
     template<typename Self, typename = void>
     struct Api {
         using Trait = IncludeResolver;
 
         auto resolve(const IncludeRequest& request) -> Result<Option<IncludeResolution>> {
-            return rstd::trait_call<0>(this, request);
+            return rstd::trait_call<Method::resolve>(this, request);
         }
     };
-
-    template<typename T>
-    using Funcs = TraitFuncs<&T::resolve>;
 };
 
 struct EmbedResolver {
+    RSTD_TRAIT_METHODS(resolve);
+
     template<typename Self, typename = void>
     struct Api {
         using Trait = EmbedResolver;
 
         auto resolve(const EmbedRequest& request) -> Result<Option<EmbedResolution>> {
-            return rstd::trait_call<0>(this, request);
+            return rstd::trait_call<Method::resolve>(this, request);
         }
     };
-
-    template<typename T>
-    using Funcs = TraitFuncs<&T::resolve>;
 };
 
 class UnsupportedEmbedResolver {
@@ -201,27 +201,28 @@ public:
 };
 
 struct BuiltinProvider {
+    RSTD_TRAIT_METHODS(predefined_macros, evaluate, text, file_path);
+
     template<typename Self, typename = void>
     struct Api {
         using Trait = BuiltinProvider;
 
         auto predefined_macros() -> Result<Vec<PredefinedMacroOperation>> {
-            return rstd::trait_call<0>(this);
+            return rstd::trait_call<Method::predefined_macros>(this);
         }
 
         auto evaluate(const BuiltinQueryKey& query) -> Result<i64> {
-            return rstd::trait_call<1>(this, query);
+            return rstd::trait_call<Method::evaluate>(this, query);
         }
 
         auto text(BuiltinTextKind kind) -> Result<String> {
-            return rstd::trait_call<2>(this, kind);
+            return rstd::trait_call<Method::text>(this, kind);
         }
 
-        auto file_path(ref<str> path) -> Option<String> { return rstd::trait_call<3>(this, path); }
+        auto file_path(ref<str> path) -> Option<String> {
+            return rstd::trait_call<Method::file_path>(this, path);
+        }
     };
-
-    template<typename T>
-    using Funcs = TraitFuncs<&T::predefined_macros, &T::evaluate, &T::text, &T::file_path>;
 };
 
 struct ExternalMacroResolution {
@@ -233,18 +234,17 @@ struct ExternalMacroResolution {
 };
 
 struct ExternalMacroProvider {
+    RSTD_TRAIT_METHODS(resolve);
+
     template<typename Self, typename = void>
     struct Api {
         using Trait = ExternalMacroProvider;
 
         auto resolve(ref<str> name, SourceLocation location) const
             -> Result<Option<ExternalMacroResolution>> {
-            return rstd::trait_call<0>(this, name, location);
+            return rstd::trait_call<Method::resolve>(this, name, location);
         }
     };
-
-    template<typename T>
-    using Funcs = TraitFuncs<&T::resolve>;
 };
 
 class EmptyExternalMacroProvider {
@@ -255,47 +255,46 @@ public:
 };
 
 struct PragmaHandler {
+    RSTD_TRAIT_METHODS(handle);
+
     template<typename Self, typename = void>
     struct Api {
         using Trait = PragmaHandler;
 
         auto handle(const PragmaRequest& request) -> Result<PragmaOutcome> {
-            return rstd::trait_call<0>(this, request);
+            return rstd::trait_call<Method::handle>(this, request);
         }
     };
-
-    template<typename T>
-    using Funcs = TraitFuncs<&T::handle>;
 };
 
 struct PreprocessorEventSink {
+    RSTD_TRAIT_METHODS(wants, on_event);
+
     template<typename Self, typename = void>
     struct Api {
         using Trait = PreprocessorEventSink;
 
-        auto wants(EventKind kind) const -> bool { return rstd::trait_call<0>(this, kind); }
+        auto wants(EventKind kind) const -> bool {
+            return rstd::trait_call<Method::wants>(this, kind);
+        }
 
         auto on_event(const Event& event) -> Result<empty> {
-            return rstd::trait_call<1>(this, event);
+            return rstd::trait_call<Method::on_event>(this, event);
         }
     };
-
-    template<typename T>
-    using Funcs = TraitFuncs<&T::wants, &T::on_event>;
 };
 
 struct PreprocessedTokenConsumer {
+    RSTD_TRAIT_METHODS(consume);
+
     template<typename Self, typename = void>
     struct Api {
         using Trait = PreprocessedTokenConsumer;
 
         auto consume(slice<Token> tokens) -> Result<empty> {
-            return rstd::trait_call<0>(this, tokens);
+            return rstd::trait_call<Method::consume>(this, tokens);
         }
     };
-
-    template<typename T>
-    using Funcs = TraitFuncs<&T::consume>;
 };
 
 enum class PreprocessorActivity
@@ -415,21 +414,24 @@ struct PreprocessorStatistics {
 };
 
 struct PreprocessorObserver {
+    RSTD_TRAIT_METHODS(begin, end, record);
+
     template<typename Self, typename = void>
     struct Api {
         using Trait = PreprocessorObserver;
 
-        auto begin(PreprocessorActivity activity) -> void { rstd::trait_call<0>(this, activity); }
+        auto begin(PreprocessorActivity activity) -> void {
+            rstd::trait_call<Method::begin>(this, activity);
+        }
 
-        auto end(PreprocessorActivity activity) -> void { rstd::trait_call<1>(this, activity); }
+        auto end(PreprocessorActivity activity) -> void {
+            rstd::trait_call<Method::end>(this, activity);
+        }
 
         auto record(const PreprocessorStatistics& statistics) -> void {
-            rstd::trait_call<2>(this, statistics);
+            rstd::trait_call<Method::record>(this, statistics);
         }
     };
-
-    template<typename T>
-    using Funcs = TraitFuncs<&T::begin, &T::end, &T::record>;
 };
 
 struct IgnorePreprocessorObserver {

@@ -1,3 +1,6 @@
+module;
+#include <rstd/macro.hpp>
+
 export module lito.frontend.lexical:scanner;
 
 import rstd;
@@ -95,17 +98,16 @@ private:
 };
 
 struct Scanner {
+    RSTD_TRAIT_METHODS(scan);
+
     template<typename Self, typename = void>
     struct Api {
         using Trait = Scanner;
 
         auto scan(ScannerCursor& cursor, ValidSymbols valid_symbols) -> Result<Option<SymbolId>> {
-            return rstd::trait_call<0>(this, cursor, valid_symbols);
+            return rstd::trait_call<Method::scan>(this, cursor, valid_symbols);
         }
     };
-
-    template<typename T>
-    using Funcs = TraitFuncs<&T::scan>;
 };
 
 struct ScannedToken {

@@ -218,6 +218,19 @@ TEST(LexicalLanguage, KeepsLocalSymbolsScoped) {
     EXPECT_TRUE(language_symbol_info(second, FIXTURE_B_SHORT).is_some());
 }
 
+TEST(LexicalLanguage, BorrowsAndErasesConstLanguage) {
+    const auto language = FixtureLanguageA {};
+    auto       view     = rstd::trait_view<Language>(language);
+    auto       erased   = dyn<Language>::from_ref(language);
+
+    EXPECT_EQ(view.identity().name, "fixture-a"_str);
+    EXPECT_EQ(erased->identity().name, view.identity().name);
+    auto symbol = erased->symbol_info(FIXTURE_A_LONG);
+    ASSERT_TRUE(symbol.is_some());
+    EXPECT_EQ(symbol->name, "long"_str);
+    EXPECT_TRUE(view.symbol_info(FIXTURE_B_SHORT).is_none());
+}
+
 TEST(LexicalScanner, UsesValidSymbolsAndMarkedEnd) {
     auto session = ScannerSession::make<FixtureLanguageA>(fixture_source(" \r\nabx"_str));
     auto scanner = FixtureScanner {};

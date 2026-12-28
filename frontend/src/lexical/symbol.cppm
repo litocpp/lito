@@ -1,3 +1,6 @@
+module;
+#include <rstd/macro.hpp>
+
 export module lito.frontend.lexical:symbol;
 
 import rstd;
@@ -63,19 +66,20 @@ struct SymbolInfo {
 };
 
 struct Language {
+    RSTD_TRAIT_METHODS(identity, symbol_info);
+
     template<typename Self, typename = void>
     struct Api {
         using Trait = Language;
 
-        auto identity() const noexcept -> LanguageIdentity { return rstd::trait_call<0>(this); }
+        auto identity() const noexcept -> LanguageIdentity {
+            return rstd::trait_call<Method::identity>(this);
+        }
 
         auto symbol_info(SymbolId symbol) const noexcept -> Option<SymbolInfo> {
-            return rstd::trait_call<1>(this, symbol);
+            return rstd::trait_call<Method::symbol_info>(this, symbol);
         }
     };
-
-    template<typename T>
-    using Funcs = TraitFuncs<&T::identity, &T::symbol_info>;
 };
 
 template<typename LanguageType>

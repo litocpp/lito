@@ -1322,6 +1322,21 @@ TEST(Preprocessor, ValidatesExternalMacrosInModuleNames) {
               lito::frontend::ExternalMacroState::Undefined);
 }
 
+TEST(BuiltinQuery, BorrowsAndErasesBuiltinProvider) {
+    auto provider = TestBuiltins {};
+    auto view     = rstd::trait_view<BuiltinProvider>(provider);
+    auto erased   = dyn<BuiltinProvider>::from_ref(provider);
+    auto query    = BuiltinQueryKey::make<HasBuiltinQuery>("__builtin_assume"_str);
+
+    EXPECT_TRUE(view.predefined_macros().unwrap().is_empty());
+    EXPECT_EQ(erased->evaluate(query).unwrap(), i64(1));
+    auto date = view.text(BuiltinTextKind::Date).unwrap();
+    EXPECT_EQ(date.as_str(), "Aug  1 2026"_str);
+    EXPECT_TRUE(erased->file_path("test.cpp"_str).is_none());
+    EXPECT_EQ(provider.typed_queries, usize(1));
+    EXPECT_EQ(provider.text_queries, usize(1));
+}
+
 TEST(BuiltinQuery, TypedDefinition) {
     static_assert(HasBuiltinQuery::name == "__has_builtin"_str);
     static_assert(HasBuiltinQuery::Handler::form == BuiltinQueryArgumentForm::Tokens);

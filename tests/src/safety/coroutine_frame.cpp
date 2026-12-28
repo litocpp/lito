@@ -508,7 +508,8 @@ safety = true
     const ProjectFile files[] = {
         { "lito.toml"_str, manifest->as_str() },
         { "lib.cppm"_str, "export module safety.trait_dispatch;\n"_str },
-        { "probe.cpp"_str, R"cpp(import rstd;
+        { "probe.cpp"_str, R"cpp(#include <rstd/macro.hpp>
+import rstd;
 using namespace rstd::prelude;
 using rstd::sync::Arc;
 
@@ -518,15 +519,15 @@ struct Input {
 
 template<class Argument>
 struct Dispatch {
+    RSTD_TRAIT_METHODS(call);
+
     template<class Self, class Delegate = void>
     struct Api {
         using Trait = Dispatch;
         auto call(Argument input) const -> rstd::async::coro<int> {
-            return rstd::trait_call<0>(this, rstd::forward<Argument>(input));
+            return rstd::trait_call<Method::call>(this, rstd::forward<Argument>(input));
         }
     };
-    template<class Self>
-    using Funcs = TraitFuncs<&Self::call>;
 };
 
 template<class Argument>
