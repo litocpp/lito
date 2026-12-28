@@ -1213,13 +1213,37 @@ public:
 
     auto path() const -> const PathBuf& { return path_; }
 
+    auto prepare() -> lito::SdkResult<empty> {
+        auto present = rstd::fs::exists(path_.as_path());
+        if (present.is_err())
+            return Err(lito::SdkError::Io(
+                "inspect SDK staging"_Str, path_.clone(), rstd::move(present).unwrap_err()));
+        if (*present) {
+            auto cleared = rstd::fs::remove_dir_all(path_.as_path());
+            if (cleared.is_err())
+                return Err(lito::SdkError::Io(
+                    "clear SDK staging"_Str, path_.clone(), rstd::move(cleared).unwrap_err()));
+        }
+        auto created = rstd::fs::create_dir_all(path_.as_path());
+        if (created.is_err())
+            return Err(lito::SdkError::Io(
+                "create SDK staging"_Str, path_.clone(), rstd::move(created).unwrap_err()));
+        cleanup_ = true;
+        return Ok(empty {});
+    }
+
     template<typename Archive>
     auto extract(const Archive&             archive,
                  SdkAcquisitionObserver     observer,
                  lito::tools::ToolResolver& resolver) -> lito::SdkResult<PathBuf> {
         const auto android = observer.sdk == lito::config::SdkKind::AndroidNdk;
-        const auto command = android ? "sdk android-ndk install"_str : "sdk install"_str;
-        const auto label   = android ? "android-ndk"_str : "llvm-sdk"_str;
+        const auto windows = observer.sdk == lito::config::SdkKind::Windows;
+        const auto command = windows   ? "sdk windows install"_str
+                             : android ? "sdk android-ndk install"_str
+                                       : "sdk install"_str;
+        const auto label   = windows   ? "windows-compiler-runtime"_str
+                             : android ? "android-ndk"_str
+                                       : "llvm-sdk"_str;
         const auto sink    = lito::tools::acquisition::AcquisitionEventSink {
             .context = rstd::addressof(observer),
             .notify  = observe_sdk_acquisition,
@@ -1815,17 +1839,22 @@ auto ActiveSdkLease::project_defaults() const -> lito::config::ProjectConfigDefa
     return m_defaults.clone();
 }
 
-auto list_llvm_sdks() -> SdkResult<SdkListSummary> {
+static auto llvm_distributions() -> SdkResult<LlvmSdkCatalog> {
     auto catalog = load_embedded_llvm_sdk_catalog();
     if (catalog.is_err()) return Err(SdkError::Catalog(rstd::move(catalog).unwrap_err()));
-    auto host = lito::system::detect_host_info();
+    return Ok(rstd::move(catalog).unwrap());
+}
+
+auto list_llvm_sdks() -> SdkResult<SdkListSummary> {
+    auto catalog = rstd_try(llvm_distributions());
+    auto host    = lito::system::detect_host_info();
     if (host.is_err()) return Err(SdkError::Platform(rstd::move(host).unwrap_err()));
     auto layout    = rstd_try(sdk_store_layout("llvm"_str));
     auto installed = rstd_try(scan_installed(layout, *host));
     auto active    = rstd_try(active_list_selection(layout, *host));
 
     auto entries = Vec<SdkListEntry>::make();
-    for (const auto& release : catalog->releases) {
+    for (const auto& release : catalog.releases) {
         auto artifact = find_llvm_sdk_artifact(release, *host);
         if (artifact.is_none()) continue;
         SdkListEntry* existing = nullptr;
@@ -1846,7 +1875,7 @@ auto list_llvm_sdks() -> SdkResult<SdkListSummary> {
         if (existing->status != SdkListStatus::Invalid) {
             auto descriptor = load_descriptor(existing->prefix->as_path());
             if (descriptor.is_err() || descriptor->is_none() ||
-                ! descriptor_matches(**descriptor, *catalog, release, **artifact)) {
+                ! descriptor_matches(**descriptor, catalog, release, **artifact)) {
                 existing->status = SdkListStatus::Invalid;
                 existing->issue  = Some("installed artifact identity differs from catalog"_Str);
             } else {
@@ -2058,9 +2087,8 @@ auto uninstall_llvm_sdk(SdkUninstallRequest request) -> SdkResult<SdkUninstallSu
 
 auto install_llvm_sdk(SdkInstallRequest request) -> SdkResult<SdkInstallSummary> {
     (void)rstd_try(canonical_sdk_version(request.version.as_str()));
-    auto catalog = load_embedded_llvm_sdk_catalog();
-    if (catalog.is_err()) return Err(SdkError::Catalog(rstd::move(catalog).unwrap_err()));
-    auto release = find_llvm_sdk_release(*catalog, request.version.as_str());
+    auto catalog = rstd_try(llvm_distributions());
+    auto release = find_llvm_sdk_release(catalog, request.version.as_str());
     if (release.is_none()) {
         return Err(lito::SdkError::Message(
             rstd::format("LLVM SDK version '{}' is not available", request.version)));
@@ -2094,7 +2122,7 @@ auto install_llvm_sdk(SdkInstallRequest request) -> SdkResult<SdkInstallSummary>
             return Err(lito::SdkError::Message(rstd::format(
                 "LLVM SDK destination '{}' exists without sdk.json", prefix.as_path())));
         }
-        if (! descriptor_matches(*descriptor, *catalog, **release, **artifact)) {
+        if (! descriptor_matches(*descriptor, catalog, **release, **artifact)) {
             return Err(lito::SdkError::Message(
                 rstd::format("LLVM SDK destination '{}' conflicts with the catalog artifact",
                              prefix.as_path())));
@@ -2144,7 +2172,7 @@ auto install_llvm_sdk(SdkInstallRequest request) -> SdkResult<SdkInstallSummary>
                                                        .ld = Some(PathBuf::from("lld"_str)),
                                                    });
         for (const auto& reference : (**artifact).runtime_components) {
-            auto component = lito::find_llvm_sdk_runtime_component(*catalog, reference.as_str());
+            auto component = lito::find_llvm_sdk_runtime_component(catalog, reference.as_str());
             if (component.is_none()) {
                 return Err(lito::SdkError::Message(rstd::format(
                     "LLVM SDK artifact references unknown runtime component '{}'", reference)));
@@ -3037,6 +3065,190 @@ auto install_android_ndk(AndroidNdkInstallRequest request) -> SdkResult<SdkInsta
         .host    = host_text(*host),
         .prefix  = rstd::move(prefix),
     });
+}
+
+namespace windows_sdk
+{
+auto store(ref<str> requested) -> SdkResult<SdkStoreLayout> {
+    if (requested != version)
+        return Err(SdkError::Message(rstd::format(
+            "Windows SDK '{}' is unavailable, supported version is {}", requested, version)));
+    return sdk_store_layout("windows"_str);
+}
+
+auto open(const PathBuf& prefix) -> SdkResult<WindowsSdk> {
+    auto path     = prefix.join(PathBuf::from("sdk.json"_str).as_path());
+    auto contents = rstd::fs::read_to_string(path.as_path());
+    if (contents.is_err())
+        return Err(SdkError::Io("read Windows SDK descriptor"_Str,
+                                rstd::move(path),
+                                rstd::move(contents).unwrap_err()));
+    if (contents->as_str() != descriptor().as_str())
+        return Err(SdkError::Message(rstd::format(
+            "Windows SDK at '{}' does not match the expected distribution", prefix.as_path())));
+    auto sdk = WindowsSdk { .root     = prefix.clone(),
+                            .version  = String::make(version),
+                            .identity = rstd_try(licrypto::sha256_hex(contents->as_str())) };
+    rstd_try(validate(sdk));
+    return Ok(rstd::move(sdk));
+}
+
+auto present(const PathBuf& prefix) -> SdkResult<bool> {
+    auto info = rstd::fs::symlink_metadata(prefix.as_path());
+    if (info.is_err()) {
+        auto error = rstd::move(info).unwrap_err();
+        if (error.kind() == rstd::io::error::ErrorKind { rstd::io::error::ErrorKind::NotFound })
+            return Ok(false);
+        return Err(SdkError::Io("inspect Windows SDK"_Str, prefix.clone(), rstd::move(error)));
+    }
+    if (! info->is_dir() || info->is_symlink())
+        return Err(SdkError::Message(
+            rstd::format("expected a Windows SDK directory at '{}'", prefix.as_path())));
+    return Ok(true);
+}
+
+auto finish_removal(const PathBuf& removing) -> SdkResult<empty> {
+    auto removed = rstd::fs::remove_dir_all(removing.as_path());
+    if (removed.is_err())
+        return Err(SdkError::Io(
+            "remove Windows SDK"_Str, removing.clone(), rstd::move(removed).unwrap_err()));
+    return Ok(empty {});
+}
+} // namespace windows_sdk
+
+auto acquire_windows_sdk(const config::ToolchainSdkSelection& selection)
+    -> SdkResult<WindowsSdkLease> {
+    if (selection.is_Directory())
+        return Ok(WindowsSdkLease {
+            .distribution = rstd_try(windows_sdk::open(selection.as_Directory().path)) });
+    auto version = selection.as_Managed().version.as_str();
+    auto layout  = rstd_try(windows_sdk::store(version));
+    auto lock    = rstd_try(acquire_version_lock(layout, version, rstd::fs::FileLockMode::Shared));
+    auto prefix  = layout.version(version);
+    if (! rstd_try(windows_sdk::present(prefix)))
+        return Err(SdkError::Message(
+            rstd::format("Windows SDK {} is missing, run 'lito sdk windows install {} "
+                         "--accept-license' after reviewing the license",
+                         version,
+                         version)));
+    return Ok(WindowsSdkLease { .distribution = rstd_try(windows_sdk::open(prefix)),
+                                .lock         = Some(rstd::move(lock)) });
+}
+
+auto list_windows_sdks() -> SdkResult<SdkListSummary> {
+    auto version = windows_sdk::version;
+    auto layout  = rstd_try(windows_sdk::store(version));
+    auto lock    = rstd_try(acquire_version_lock(layout, version, rstd::fs::FileLockMode::Shared));
+    auto prefix  = layout.version(version);
+    auto entry =
+        SdkListEntry { .version = String::make(version), .host = "x86_64-windows-msvc"_Str };
+    if (rstd_try(windows_sdk::present(prefix))) {
+        auto result  = windows_sdk::open(prefix);
+        entry.status = result.is_ok() ? SdkListStatus::Installed : SdkListStatus::Invalid;
+        if (result.is_err())
+            entry.issue = Some(rstd::format("{}", rstd::move(result).unwrap_err()));
+        entry.prefix = Some(rstd::move(prefix));
+    }
+    auto summary = SdkListSummary { .host = entry.host.clone() };
+    summary.entries.push(rstd::move(entry));
+    return Ok(rstd::move(summary));
+}
+
+auto install_windows_sdk(WindowsSdkInstallRequest request) -> SdkResult<SdkInstallSummary> {
+    auto version = request.version.as_str();
+    auto layout  = rstd_try(windows_sdk::store(version));
+    if (! request.accept_license)
+        return Err(SdkError::Message(
+            "Windows SDK requires acceptance of https://go.microsoft.com/fwlink/?LinkId=2086102 before using --accept-license"_Str));
+    auto host = system::detect_host_info();
+    if (host.is_err()) return Err(SdkError::Platform(rstd::move(host).unwrap_err()));
+    if (host->os != "linux"_str)
+        return Err(
+            SdkError::Message("Windows cross SDK installation currently requires Linux"_Str));
+    auto lock     = rstd_try(acquire_version_lock(layout, version));
+    auto removing = layout.removing_area(version);
+    if (rstd_try(windows_sdk::present(removing))) rstd_try(windows_sdk::finish_removal(removing));
+    auto prefix = layout.version(version);
+    auto reused = rstd_try(windows_sdk::present(prefix));
+    if (reused) {
+        (void)rstd_try(windows_sdk::open(prefix));
+    } else {
+        auto environment = system::ResolvedProcessEnvironment::resolve(request.environment);
+        if (environment.is_err())
+            return Err(SdkError::System(rstd::move(environment).unwrap_err()));
+        auto resolver = tools::ToolResolver(
+            *environment, request.tools.clone(), rstd::move(request.tool_reporter));
+        auto staging = SdkStagingDirectory(layout.staging_area(version, *host));
+        rstd_try(staging.prepare());
+        auto observer = SdkAcquisitionObserver { .sdk     = config::SdkKind::Windows,
+                                                 .version = version,
+                                                 .sink    = request.observer };
+        auto sdk = WindowsSdk { .root    = staging.path().join(PathBuf::from("sdk"_str).as_path()),
+                                .version = request.version.clone() };
+        auto runtime =
+            SdkStagingDirectory(staging.path().join(PathBuf::from("llvm"_str).as_path()));
+        auto builtins = PathBuf {};
+        if (request.builtins.is_some()) {
+            builtins = PathBuf::from(request.builtins->as_str());
+        } else {
+            auto releases = rstd_try(llvm_distributions());
+            auto release  = find_llvm_sdk_release(releases, windows_sdk::llvm_version);
+            if (release.is_none())
+                return Err(SdkError::Message("missing Windows LLVM release"_Str));
+            auto target   = system::HostInfo { .architecture = system::Architecture::X86_64,
+                                               .os           = "windows"_Str };
+            auto artifact = find_llvm_sdk_artifact(**release, target);
+            if (artifact.is_none())
+                return Err(SdkError::Message("missing Windows LLVM archive"_Str));
+            auto root = rstd_try(runtime.extract((**artifact).archive, observer, resolver));
+            builtins =
+                root.join(PathBuf::from("lib/clang/22/lib/windows/clang_rt.builtins-x86_64.lib"_str)
+                              .as_path());
+        }
+        rstd_try(windows_sdk::stage(
+            sdk,
+            staging.path(),
+            resolver,
+            builtins.as_path(),
+            tools::acquisition::AcquisitionEventSink { .context = rstd::addressof(observer),
+                                                       .notify  = observe_sdk_acquisition }));
+        rstd_try(windows_sdk::validate(sdk));
+        rstd_try(staging.publish(
+            sdk.root, prefix, windows_sdk::descriptor().as_str(), "Windows SDK"_str));
+        emit_sdk_event(request.observer,
+                       SdkEventKind::Install,
+                       version,
+                       ""_str,
+                       prefix.as_path(),
+                       config::SdkKind::Windows);
+    }
+    return Ok(SdkInstallSummary { .version = request.version.clone(),
+                                  .host    = "x86_64-windows-msvc"_Str,
+                                  .prefix  = rstd::move(prefix),
+                                  .reused  = reused });
+}
+
+auto uninstall_windows_sdk(SdkUninstallRequest request) -> SdkResult<SdkUninstallSummary> {
+    auto version   = request.version.as_str();
+    auto layout    = rstd_try(windows_sdk::store(version));
+    auto lock      = rstd_try(acquire_version_lock(layout, version));
+    auto prefix    = layout.version(version);
+    auto removing  = layout.removing_area(version);
+    auto recovered = rstd_try(windows_sdk::present(removing));
+    if (recovered) rstd_try(windows_sdk::finish_removal(removing));
+    if (rstd_try(windows_sdk::present(prefix))) {
+        auto renamed = rstd::fs::rename(prefix.as_path(), removing.as_path());
+        if (renamed.is_err())
+            return Err(SdkError::Io(
+                "stage Windows SDK removal"_Str, prefix.clone(), rstd::move(renamed).unwrap_err()));
+        rstd_try(windows_sdk::finish_removal(removing));
+    } else if (! recovered) {
+        return Err(SdkError::Message("Windows SDK is not installed"_Str));
+    }
+    return Ok(SdkUninstallSummary { .version   = request.version.clone(),
+                                    .host      = Some("x86_64-windows-msvc"_Str),
+                                    .prefix    = rstd::move(prefix),
+                                    .recovered = recovered });
 }
 
 } // namespace lito

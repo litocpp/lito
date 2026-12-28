@@ -101,7 +101,7 @@ auto configured_toolchain_sdk(const Option<lito::config::wire::Sdk>& value)
     auto kind = parse_sdk_kind(value->kind.as_str());
     if (kind.is_none()) {
         return Err(ConfigError::Data(rstd::serde::Error::invalid_value(
-            path.with_field("kind"_str), "must be 'llvm' or 'android-ndk'"_str)));
+            path.with_field("kind"_str), "must be 'llvm', 'android-ndk' or 'windows'"_str)));
     }
     if (value->version.is_some() == value->path.is_some()) {
         return Err(ConfigError::Data(rstd::serde::Error::invalid_value(

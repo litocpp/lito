@@ -110,6 +110,16 @@ struct AndroidNdkInstallRequest {
     Option<SdkEventSink>                        observer;
 };
 
+struct WindowsSdkInstallRequest {
+    String                                      version;
+    bool                                        accept_license { false };
+    Option<String>                              builtins;
+    lito::system::ProcessEnvironmentSpec        environment;
+    lito::tools::ToolSpec                       tools;
+    Option<lito::tools::HostToolResolutionSink> tool_reporter;
+    Option<SdkEventSink>                        observer;
+};
+
 struct SdkActivateRequest {
     String version;
 };
@@ -141,6 +151,17 @@ struct SdkUninstallSummary {
     bool           invalid_entry { false };
     bool           recovered { false };
 };
+
+struct WindowsSdkLease {
+    WindowsSdk                 distribution;
+    Option<rstd::fs::FileLock> lock;
+};
+
+auto list_windows_sdks() -> SdkResult<SdkListSummary>;
+auto install_windows_sdk(WindowsSdkInstallRequest request) -> SdkResult<SdkInstallSummary>;
+auto uninstall_windows_sdk(SdkUninstallRequest request) -> SdkResult<SdkUninstallSummary>;
+auto acquire_windows_sdk(const config::ToolchainSdkSelection& selection)
+    -> SdkResult<WindowsSdkLease>;
 
 class ActiveSdkLease {
     String                              m_version;
@@ -216,6 +237,20 @@ auto acquire_active_android_ndk() -> SdkResult<Option<AndroidNdkLease>>;
 auto acquire_android_ndk(ref<str> version) -> SdkResult<AndroidNdkLease>;
 
 } // namespace lito
+
+namespace lito::windows_sdk
+{
+using namespace rstd::literals;
+inline constexpr auto llvm_version = "22.1.8"_str;
+inline constexpr auto version      = "10.0.26100.7705"_str;
+auto                  descriptor() -> String;
+auto                  validate(const WindowsSdk& sdk) -> SdkResult<empty>;
+auto stage(const WindowsSdk&                              sdk,
+           const PathBuf&                                 staging,
+           lito::tools::ToolResolver&                     resolver,
+           ref<rstd::path::Path>                          builtins,
+           lito::tools::acquisition::AcquisitionEventSink sink) -> SdkResult<empty>;
+} // namespace lito::windows_sdk
 
 export namespace rstd
 {

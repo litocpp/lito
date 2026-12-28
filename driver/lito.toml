@@ -6,10 +6,13 @@ version.workspace = true
 name = "lito-driver"
 module = "lito.driver"
 archive = "lito.driver"
-source-groups = ["external-source-plan"]
+source-groups = ["external-source-plan", "windows-sdk"]
 
 [source-groups.external-source-plan]
 sources = ["src/dependency/external_source_plan.cpp"]
+
+[source-groups.windows-sdk]
+sources = ["src/sdk/windows.cpp"]
 
 [dependencies]
 lito-core = { workspace = true, pub = true }

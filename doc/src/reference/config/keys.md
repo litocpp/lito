@@ -103,6 +103,22 @@ arch = "x86_64"
 stdlib = "auto"
 ```
 
+## `[toolchain.sdk]`
+
+Select the [managed Windows SDK](../cli/sdk.md#windows-targets-on-linux) for Linux cross builds
+with the following configuration in `.lito/config.toml`.
+
+```toml
+[toolchain.sdk]
+kind = "windows"
+version = "10.0.26100.7705"
+```
+
+The SDK selects `x86_64-pc-windows-msvc` when the target is omitted. Explicit target fields
+must be compatible. Host tools and compiler plugins use the compiler's native target.
+Use `path` in place of `version` to select an absolute path to a Lito-installed distribution
+containing its `sdk.json` descriptor. Keep that directory available for the entire build.
+
 ## `[toolchain.wasm]`
 
 `entry = "none" | "main"` selects the WebAssembly entry policy. `export-memory` controls the

@@ -541,8 +541,8 @@ auto acquire_verified_files(Vec<VerifiedArchiveRequest>       requests,
 }
 
 auto select_archive_extractor(lito::tools::ToolResolver&              resolver,
-                              const lito::tools::HostToolRequirement& requirement)
-    -> AcquisitionResult<ArchiveExtractor> {
+                              const lito::tools::HostToolRequirement& requirement,
+                              bool zip) -> AcquisitionResult<ArchiveExtractor> {
     lito::tools::Tool first  = lito::tools::Tool::BsdTar;
     lito::tools::Tool second = lito::tools::Tool::Tar;
     if (resolver.tools().explicitly_configured(lito::tools::Tool::Tar) &&
@@ -553,6 +553,7 @@ auto select_archive_extractor(lito::tools::ToolResolver&              resolver,
     const lito::tools::Tool candidates[] = { first, second };
     auto                    attempts     = String::make();
     for (const auto candidate : candidates) {
+        if (zip && candidate == lito::tools::Tool::Tar) continue;
         if (candidate == second &&
             resolver.tools().requested(first).as_os_str().as_encoded_bytes() ==
                 resolver.tools().requested(second).as_os_str().as_encoded_bytes()) {

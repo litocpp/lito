@@ -117,6 +117,7 @@ struct PreparedBuildProject {
     Vec<BuiltTargetRuntime>                    target_runtimes;
     Option<PathBuf>                            target_stripper;
     Option<AndroidNdkLease>                    android_sdk;
+    Option<WindowsSdkLease>                    windows_sdk;
     Option<Box<PreparedBuildProject>>          plugin_host;
     Vec<ProcMacroAggregateRequest>             proc_macro_aggregates;
     Vec<lito::package::HostBuildPlacement>     host_placements;
@@ -140,6 +141,7 @@ struct ResolvedBuildProject {
     Vec<BuiltTargetRuntime>                    target_runtimes;
     Option<PathBuf>                            target_stripper;
     Option<AndroidNdkLease>                    android_sdk;
+    Option<WindowsSdkLease>                    windows_sdk;
     Option<Box<ResolvedBuildProject>>          plugin_host;
 };
 
@@ -147,6 +149,7 @@ struct AcquisitionPlatform {
     BuildPlatform               platform;
     lito::config::ToolchainSpec toolchain;
     Option<AndroidNdkLease>     android_sdk;
+    Option<WindowsSdkLease>     windows_sdk;
 };
 
 auto resolve_acquisition_platform(const config::BuildConfigurationRequest& configuration,

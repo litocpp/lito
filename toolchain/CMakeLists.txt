@@ -42,6 +42,7 @@ target_sources(
          src/common/mod.cppm
          src/common/statistics.cppm
          src/common/target.cppm
+         src/windows.cppm
          src/lib.cppm)
 target_link_libraries(
   lito.toolchain

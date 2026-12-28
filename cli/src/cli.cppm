@@ -225,8 +225,9 @@ struct ConfigUnsetOptions {
 struct SdkListOptions {};
 
 struct SdkInstallOptions {
-    String version;
-    bool   accept_license { false };
+    String         version;
+    bool           accept_license { false };
+    Option<String> builtins;
 };
 
 struct SdkActivateOptions {
@@ -277,7 +278,8 @@ class SdkActionCommand {
 class SdkCommand {
     RSTD_ENUM(SdkCommand,
               (Llvm, (SdkActionCommand command;)),
-              (AndroidNdk, (SdkActionCommand command;)))
+              (AndroidNdk, (SdkActionCommand command;)),
+              (Windows, (SdkActionCommand command;)))
 };
 
 class RegistryCommand {

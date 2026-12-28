@@ -151,18 +151,21 @@ enum class SdkKind
 {
     Llvm,
     AndroidNdk,
+    Windows,
 };
 
 constexpr auto sdk_kind_name(SdkKind value) noexcept -> ref<str> {
     switch (value) {
     case SdkKind::Llvm: return "llvm"_str;
     case SdkKind::AndroidNdk: return "android-ndk"_str;
+    case SdkKind::Windows: return "windows"_str;
     }
     return ""_str;
 }
 
 auto parse_sdk_kind(ref<str> value) noexcept -> Option<SdkKind> {
     if (value == sdk_kind_name(SdkKind::Llvm)) return Some(SdkKind::Llvm);
+    if (value == sdk_kind_name(SdkKind::Windows)) return Some(SdkKind::Windows);
     if (value == sdk_kind_name(SdkKind::AndroidNdk)) return Some(SdkKind::AndroidNdk);
     return None();
 }

@@ -139,8 +139,8 @@ auto acquire_verified_files(Vec<VerifiedArchiveRequest>       requests,
     -> AcquisitionResult<Vec<VerifiedFile>>;
 
 auto select_archive_extractor(lito::tools::ToolResolver&              resolver,
-                              const lito::tools::HostToolRequirement& requirement)
-    -> AcquisitionResult<ArchiveExtractor>;
+                              const lito::tools::HostToolRequirement& requirement,
+                              bool zip = false) -> AcquisitionResult<ArchiveExtractor>;
 
 auto extract_verified_archive(VerifiedFile                      file,
                               ref<rstd::path::Path>             destination,

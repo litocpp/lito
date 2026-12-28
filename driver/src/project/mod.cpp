@@ -391,15 +391,25 @@ struct ConfiguredToolchainSelection {
     Option<ResolvedAndroidToolchain> android;
     Option<HostInfo>                 host;
     Option<AndroidNdkLease>          android_sdk;
+    Option<WindowsSdkLease>          windows_sdk;
 };
 
 auto resolve_configured_toolchain(const config::BuildConfigurationRequest& configuration,
                                   const ResolvedProcessEnvironment&        environment)
     -> ProjectResult<ConfiguredToolchainSelection> {
     if (configuration.target.is_Default()) {
-        return Ok(ConfiguredToolchainSelection {
-            .tools = configuration.toolchain.clone(),
-        });
+        auto result = ConfiguredToolchainSelection { .tools = configuration.toolchain.clone() };
+        if (result.tools.sdk.is_some() && result.tools.sdk->kind() == config::SdkKind::Windows) {
+            auto sdk = acquire_windows_sdk(*result.tools.sdk);
+            if (sdk.is_err())
+                return Err(ProjectError::Message(
+                    rstd::format("cannot acquire Windows SDK: {}", rstd::move(sdk).unwrap_err())));
+            auto configured = sdk->distribution.configure(result.tools);
+            if (configured.is_err())
+                return Err(rstd::into<ProjectError>(rstd::move(configured).unwrap_err()));
+            result.windows_sdk = Some(rstd::move(sdk).unwrap());
+        }
+        return Ok(rstd::move(result));
     }
     auto explicit_standard_library =
         lito::config::explicit_standard_library(configuration.standard_library);
@@ -498,10 +508,12 @@ auto resolve_acquisition_platform(const config::BuildConfigurationRequest& confi
         }
         platform = Some(rstd::move(selected_platform).unwrap());
     }
+    if (selected.windows_sdk.is_some()) selected.windows_sdk->distribution.identify(*platform);
     return Ok(AcquisitionPlatform {
         .platform    = rstd::move(platform).unwrap(),
         .toolchain   = rstd::move(selected.tools),
         .android_sdk = rstd::move(selected.android_sdk),
+        .windows_sdk = rstd::move(selected.windows_sdk),
     });
 }
 
@@ -741,6 +753,7 @@ auto prepare_project_profile(ResolvedProjectSession&                 session,
 }
 
 auto resolve_project_metadata(ResolvedProjectSession         session,
+                              const Option<WindowsSdkLease>& windows_sdk,
                               const cpp::BuildConfiguration& configuration,
                               const ClangToolchain&          toolchain,
                               const ProjectBuildInputs&      inputs,
@@ -763,8 +776,9 @@ auto resolve_project_metadata(ResolvedProjectSession         session,
     resolved_configuration.toolchain.cxx = PathBuf::from(toolchain.cxx_path());
     resolved_configuration.toolchain.ld  = PathBuf::from(toolchain.ld_path());
     resolved_configuration.toolchain.ar  = PathBuf::from(toolchain.ar_path());
-    auto        resolved_profile         = rstd::move(session.prepared_profile).unwrap();
-    const auto& target                   = session.platform.effective_target;
+    auto resolved_profile                = rstd::move(session.prepared_profile).unwrap();
+    if (windows_sdk.is_some()) windows_sdk->distribution.apply(resolved_profile);
+    const auto& target = session.platform.effective_target;
     if (resolved_configuration.standard_library == lito::config::StandardLibrary::Msvc &&
         ! target.is_msvc()) {
         return Err(ProjectError::Message(rstd::format(
@@ -980,6 +994,7 @@ auto prepare_resolved_build_project(ResolvedBuildProject      project,
     for (const auto& target : session.project.selection.documentation_targets)
         documentation_targets.push(target.clone());
     auto metadata = resolve_project_metadata(rstd::move(session),
+                                             project.windows_sdk,
                                              configuration,
                                              toolchain,
                                              inputs,
@@ -1036,6 +1051,7 @@ auto prepare_resolved_build_project(ResolvedBuildProject      project,
         .target_runtimes            = rstd::move(project.target_runtimes),
         .target_stripper            = rstd::move(project.target_stripper),
         .android_sdk                = rstd::move(project.android_sdk),
+        .windows_sdk                = rstd::move(project.windows_sdk),
         .plugin_host                = rstd::move(prepared_host),
         .proc_macro_aggregates      = rstd::move(local_aggregate_requests),
         .host_placements            = rstd::move(host_placements),
@@ -1050,6 +1066,7 @@ struct PreparedProjectEnvironment {
     Vec<BuiltTargetRuntime>        target_runtimes;
     Option<PathBuf>                target_stripper;
     Option<AndroidNdkLease>        android_sdk;
+    Option<WindowsSdkLease>        windows_sdk;
 };
 
 auto prepare_project_environment(const config::BuildConfigurationRequest& configuration,
@@ -1106,6 +1123,8 @@ auto prepare_project_environment(const config::BuildConfigurationRequest& config
                                          toolchain,
                                          platform.is_some() ? rstd::addressof(*platform) : nullptr);
     if (context.is_err()) return Err(rstd::move(context).unwrap_err());
+    if (selected.windows_sdk.is_some())
+        selected.windows_sdk->distribution.identify(context->platform);
     auto resolved_request       = configuration.clone();
     resolved_request.toolchain  = selected.tools.clone();
     auto resolved_configuration = config::resolve_build_configuration(
@@ -1116,7 +1135,8 @@ auto prepare_project_environment(const config::BuildConfigurationRequest& config
                                            rstd::move(cmake_projection),
                                            rstd::move(target_runtimes),
                                            rstd::move(target_stripper),
-                                           rstd::move(selected.android_sdk) });
+                                           rstd::move(selected.android_sdk),
+                                           rstd::move(selected.windows_sdk) });
 }
 
 auto project_condition_environment(const PreparedProjectEnvironment&       prepared,
@@ -1327,6 +1347,7 @@ auto resolve_build_project(const ProjectBuildInputs&                 inputs,
         .target_runtimes = rstd::move(prepared.target_runtimes),
         .target_stripper = rstd::move(prepared.target_stripper),
         .android_sdk     = rstd::move(prepared.android_sdk),
+        .windows_sdk     = rstd::move(prepared.windows_sdk),
         .plugin_host     = rstd::move(plugin_host),
     });
 }

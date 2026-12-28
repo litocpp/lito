@@ -32,6 +32,7 @@ target_sources(
           src/package/resolver.cpp
           src/project/mod.cpp
           src/sdk/mod.cpp
+          src/sdk/windows.cpp
           src/source/acquisition.cpp
           src/source/manager.cpp)
 target_sources(

@@ -858,12 +858,18 @@ auto run_sdk(lito::cli::SdkCommand      sdk_command,
              const rstd::path::PathBuf& working_directory,
              bool                       no_config,
              Vec<String>                config_overrides) -> int {
+    const auto windows  = sdk_command.is_Windows();
     const auto android  = sdk_command.is_AndroidNdk();
-    auto       command  = android ? rstd::move(sdk_command).as_AndroidNdk().command
-                                  : rstd::move(sdk_command).as_Llvm().command;
-    const auto sdk_name = android ? "Android NDK"_str : "LLVM SDK"_str;
+    auto       command  = windows   ? rstd::move(sdk_command).as_Windows().command
+                          : android ? rstd::move(sdk_command).as_AndroidNdk().command
+                                    : rstd::move(sdk_command).as_Llvm().command;
+    const auto sdk_name = windows   ? "Windows SDK"_str
+                          : android ? "Android NDK"_str
+                                    : "LLVM SDK"_str;
     if (command.is_List()) {
-        auto result = android ? lito::list_android_ndks() : lito::list_llvm_sdks();
+        auto result = windows   ? lito::list_windows_sdks()
+                      : android ? lito::list_android_ndks()
+                                : lito::list_llvm_sdks();
         if (result.is_err()) {
             auto error = rstd::move(result).unwrap_err();
             report_error(error);
@@ -919,8 +925,9 @@ auto run_sdk(lito::cli::SdkCommand      sdk_command,
     if (command.is_Uninstall()) {
         auto options = rstd::move(command).as_Uninstall().options;
         auto request = lito::SdkUninstallRequest { .version = rstd::move(options.version) };
-        auto result  = android ? lito::uninstall_android_ndk(rstd::move(request))
-                               : lito::uninstall_llvm_sdk(rstd::move(request));
+        auto result  = windows   ? lito::uninstall_windows_sdk(rstd::move(request))
+                       : android ? lito::uninstall_android_ndk(rstd::move(request))
+                                 : lito::uninstall_llvm_sdk(rstd::move(request));
         if (result.is_err()) {
             auto error = rstd::move(result).unwrap_err();
             report_error(error);
@@ -969,22 +976,31 @@ auto run_sdk(lito::cli::SdkCommand      sdk_command,
         .notify  = report_host_tool_resolution,
     });
     auto observer      = Some(lito::SdkEventSink { .notify = observe_sdk });
-    auto result        = android ? lito::install_android_ndk(lito::AndroidNdkInstallRequest {
-                                       .version        = rstd::move(options.version),
-                                       .accept_license = options.accept_license,
-                                       .environment    = rstd::move(config.environment),
-                                       .tools          = rstd::move(config.tools),
-                                       .tool_reporter  = rstd::move(reporter),
-                                       .observer       = rstd::move(observer),
-                                   })
-                                 : lito::install_llvm_sdk(lito::SdkInstallRequest {
-                                       .version       = rstd::move(options.version),
-                                       .environment   = rstd::move(config.environment),
-                                       .tools         = rstd::move(config.tools),
-                                       .toolchain     = rstd::move(config.toolchain),
-                                       .tool_reporter = rstd::move(reporter),
-                                       .observer      = rstd::move(observer),
-                                   });
+    auto result        = windows   ? lito::install_windows_sdk(lito::WindowsSdkInstallRequest {
+                                         .version        = rstd::move(options.version),
+                                         .accept_license = options.accept_license,
+                                         .builtins       = rstd::move(options.builtins),
+                                         .environment    = rstd::move(config.environment),
+                                         .tools          = rstd::move(config.tools),
+                                         .tool_reporter  = rstd::move(reporter),
+                                         .observer       = rstd::move(observer),
+                                     })
+                         : android ? lito::install_android_ndk(lito::AndroidNdkInstallRequest {
+                                         .version        = rstd::move(options.version),
+                                         .accept_license = options.accept_license,
+                                         .environment    = rstd::move(config.environment),
+                                         .tools          = rstd::move(config.tools),
+                                         .tool_reporter  = rstd::move(reporter),
+                                         .observer       = rstd::move(observer),
+                                     })
+                                   : lito::install_llvm_sdk(lito::SdkInstallRequest {
+                                         .version       = rstd::move(options.version),
+                                         .environment   = rstd::move(config.environment),
+                                         .tools         = rstd::move(config.tools),
+                                         .toolchain     = rstd::move(config.toolchain),
+                                         .tool_reporter = rstd::move(reporter),
+                                         .observer      = rstd::move(observer),
+                                     });
     if (result.is_err()) {
         auto error = rstd::move(result).unwrap_err();
         report_error(error);

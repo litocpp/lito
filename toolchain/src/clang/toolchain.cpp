@@ -1886,7 +1886,8 @@ auto ClangToolchain::link_executable(ref<rstd::path::Path>              output_p
     if (target.family == TargetFamily::Windows) {
         auto runtime_name =
             rstd::format("clang_rt.builtins-{}.lib", architecture_name(target.architecture));
-        auto runtime_directory = resource_dir_.join(PathBuf::from("lib/windows"_str).as_path());
+        auto runtime_directory =
+            runtime_resource_dir_.join(PathBuf::from("lib/windows"_str).as_path());
         auto runtime = runtime_directory.join(PathBuf::from(runtime_name.as_str()).as_path());
         pushed       = toolchain::command::push_path(command, runtime.as_path());
         if (pushed.is_err()) return Err(rstd::move(pushed).unwrap_err());

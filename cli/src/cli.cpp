@@ -372,9 +372,10 @@ struct SdkListSchema {
 };
 
 struct SdkInstallSchema {
-    CommandKey           command;
-    ArgKey<String>       version;
-    Option<ArgKey<bool>> accept_license;
+    CommandKey             command;
+    ArgKey<String>         version;
+    Option<ArgKey<bool>>   accept_license;
+    Option<ArgKey<String>> builtins;
 
     auto decode(const Matches& matches) const -> Result<SdkInstallOptions, CliDecodeError>;
 };
@@ -414,6 +415,7 @@ struct SdkSchema {
     CommandKey    command;
     SdkKindSchema llvm;
     SdkKindSchema android_ndk;
+    SdkKindSchema windows;
 
     auto decode(const Matches& matches) const -> Result<SdkCommand, CliDecodeError>;
 };
@@ -1291,18 +1293,30 @@ auto make_sdk_kind_definition(ref<str> name, ref<str> display, bool license_requ
     auto list_key = list_command.key();
 
     auto install_command = Command::make("install"_str);
-    install_command.about(rstd::format("Install an {} SDK", display).as_str());
-    auto install_key    = install_command.key();
-    auto version        = install_command.add_arg(Arg<String>::value("version"_str, string_parser())
+    install_command.about(rstd::format("Install the {} SDK", display).as_str());
+    auto       install_key = install_command.key();
+    auto       version  = install_command.add_arg(Arg<String>::value("version"_str, string_parser())
                                                       .value_name("VERSION"_str)
                                                       .help("Exact SDK version to install"_str)
                                                       .required());
+    const bool windows  = name == "windows"_str;
+    auto       builtins = Option<ArgKey<String>> {};
+    if (windows) {
+        builtins = Some(install_command.add_arg(
+            Arg<String>::value("builtins"_str, string_parser())
+                .long_name("builtins"_str)
+                .value_name("PATH"_str)
+                .help("Reuse clang_rt.builtins-x86_64.lib from Windows LLVM 22.1.8"_str)));
+    }
     auto accept_license = Option<ArgKey<bool>> {};
     if (license_required) {
-        accept_license = Some(
-            install_command.add_arg(Arg<bool>::flag("accept-license"_str)
-                                        .long_name("accept-license"_str)
-                                        .help("Accept the cataloged Android SDK License"_str)));
+        accept_license = Some(install_command.add_arg(
+            Arg<bool>::flag("accept-license"_str)
+                .long_name("accept-license"_str)
+                .help(
+                    windows
+                        ? "Accept the Microsoft license at https://go.microsoft.com/fwlink/?LinkId=2086102"_str
+                        : "Accept the Android SDK License"_str)));
     }
 
     auto activate_command = Command::make("activate"_str);
@@ -1333,8 +1347,10 @@ auto make_sdk_kind_definition(ref<str> name, ref<str> display, bool license_requ
     auto key = command.key();
     command.add_subcommand(rstd::move(list_command));
     command.add_subcommand(rstd::move(install_command));
-    command.add_subcommand(rstd::move(activate_command));
-    command.add_subcommand(rstd::move(deactivate_command));
+    if (! windows) {
+        command.add_subcommand(rstd::move(activate_command));
+        command.add_subcommand(rstd::move(deactivate_command));
+    }
     command.add_subcommand(rstd::move(uninstall_command));
     return {
         SdkKindSchema {
@@ -1345,6 +1361,7 @@ auto make_sdk_kind_definition(ref<str> name, ref<str> display, bool license_requ
                     .command        = install_key,
                     .version        = version,
                     .accept_license = rstd::move(accept_license),
+                    .builtins       = rstd::move(builtins),
                 },
             .activate =
                 SdkActivateSchema {
@@ -1365,17 +1382,20 @@ auto make_sdk_kind_definition(ref<str> name, ref<str> display, bool license_requ
 auto make_sdk_definition() -> CommandDefinition<SdkSchema> {
     auto llvm    = make_sdk_kind_definition("llvm"_str, "LLVM"_str, false);
     auto android = make_sdk_kind_definition("android-ndk"_str, "Android NDK"_str, true);
+    auto windows = make_sdk_kind_definition("windows"_str, "Windows"_str, true);
     auto command = Command::make("sdk"_str);
     command.about("Manage SDK distributions"_str);
     command.require_subcommand();
     auto key = command.key();
     command.add_subcommand(rstd::move(llvm.command));
     command.add_subcommand(rstd::move(android.command));
+    command.add_subcommand(rstd::move(windows.command));
     return {
         SdkSchema {
             .command     = key,
             .llvm        = rstd::move(llvm.schema),
             .android_ndk = rstd::move(android.schema),
+            .windows     = rstd::move(windows.schema),
         },
         rstd::move(command),
     };
@@ -2093,6 +2113,8 @@ auto SdkInstallSchema::decode(const Matches& matches) const
     return Ok(SdkInstallOptions {
         .version        = rstd_try(required_string(matches, version, "version"_str)),
         .accept_license = accepted,
+        .builtins =
+            builtins.is_some() ? rstd_try(optional_string(matches, *builtins)) : Option<String> {},
     });
 }
 
@@ -2141,6 +2163,9 @@ auto SdkSchema::decode(const Matches& matches) const -> Result<SdkCommand, CliDe
     }
     if (auto child = matches.subcommand_matches(android_ndk.command); child.is_some()) {
         return Ok(SdkCommand::AndroidNdk(rstd_try(android_ndk.decode(**child))));
+    }
+    if (auto child = matches.subcommand_matches(windows.command); child.is_some()) {
+        return Ok(SdkCommand::Windows(rstd_try(windows.decode(**child))));
     }
     return Err(CliDecodeError::CommandMismatch("sdk"_Str));
 }
