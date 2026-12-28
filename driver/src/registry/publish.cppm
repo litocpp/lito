@@ -115,6 +115,7 @@ struct RegistryPublishRequest {
     SemanticVersion                          version;
     RegistryPackageArchive                   artifact;
     PathBuf                                  archive;
+    Option<String>                           provenance;
 };
 
 class RegistryPublishClient {
@@ -188,6 +189,9 @@ auto request_body(const RegistryPublishRequest& request) -> String {
     root.insert("package"_Str, rstd::into<Json>(request.package.name.as_str()));
     root.insert("version"_Str, rstd::into<Json>(request.version.text()));
     root.insert("archive"_Str, Json::Object(rstd::move(archive)));
+    if (request.provenance.is_some()) {
+        root.insert("provenance"_Str, rstd::into<Json>(request.provenance->as_str()));
+    }
     return rstd::json::to_string(Json::Object(rstd::move(root)));
 }
 
@@ -567,6 +571,23 @@ auto response_status_error(const RegistryPublishHttpResponse& response,
                            const RegistryPackageId&           package,
                            ref<str>                           operation)
     -> RegistryPublishResult<RegistryPublishHttpResponse> {
+    if (response.status == u16(400)) {
+        auto document = rstd::json::from_str(
+            response.body.as_str(), rstd::json::ParseOptions { .reject_duplicate_keys = true });
+        if (document.is_ok()) {
+            auto schema = string_member(*document, "schema"_str, "Registry error"_str, package);
+            auto error  = member(*document, "error"_str, "Registry error"_str, package);
+            if (schema.is_ok() && *schema == "lito.registry.error.v1"_str && error.is_ok()) {
+                auto code = string_member(**error, "code"_str, "Registry error"_str, package);
+                if (code.is_ok() && *code == "invalid_provenance"_str) {
+                    return publish_failure<RegistryPublishHttpResponse>(
+                        RegistryPublishErrorKind::Rejected,
+                        package,
+                        "Registry could not verify the provenance bundle for this archive"_str);
+                }
+            }
+        }
+    }
     auto kind = RegistryPublishErrorKind::Network;
     if (response.status == u16(401)) kind = RegistryPublishErrorKind::Authentication;
     if (response.status == u16(403)) kind = RegistryPublishErrorKind::Authorization;

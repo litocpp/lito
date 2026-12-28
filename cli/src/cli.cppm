@@ -199,8 +199,10 @@ struct PackRecipeOptions {
 };
 
 struct PublishOptions {
-    Option<String> package;
-    Option<String> registry;
+    Option<PathBuf> archive;
+    Option<PathBuf> provenance;
+    Option<String>  package;
+    Option<String>  registry;
 };
 
 struct LockExportOptions {

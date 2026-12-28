@@ -6,6 +6,7 @@ export module lito.pack:package;
 import rstd;
 import lito.core;
 import :registry.archive;
+import :blob;
 
 using namespace rstd::prelude;
 using namespace rstd::literals;
@@ -23,6 +24,7 @@ struct PackPackageRequest {
     PathBuf                                     root;
     Option<String>                              package;
     Option<PathBuf>                             output;
+    Option<PathBuf>                             input_archive;
     bool                                        list {};
     PackageRegistryContext                      registry;
     lito::registry::RegistryExternalInputPolicy external_inputs {
@@ -117,6 +119,31 @@ auto lito::pack_package(PackPackageRequest request)
                          manifest.version.value->as_str(),
                          rstd::move(version).unwrap_err())));
     }
+    auto package = lito::registry::RegistryPackageId {
+        .registry = request.registry.owner.clone(),
+        .name     = rstd::move(name).unwrap(),
+    };
+    auto exact = rstd::move(version).unwrap();
+    if (request.input_archive.is_some()) {
+        auto path = rstd::move(request.input_archive).unwrap();
+        if (path.as_path().is_relative()) path = request.root.join(path.as_path());
+        auto blob = lito::registry::registry_blob_from_file(path.clone(), package);
+        if (blob.is_err()) {
+            return Err(lito::package::PackageError::Message(rstd::move(blob).unwrap_err().message));
+        }
+        auto inspected = lito::registry::PackageArchiveInspector::inspect_candidate(
+            *blob, package, exact, {}, request.external_inputs);
+        if (inspected.is_err()) {
+            return Err(
+                lito::package::PackageError::Message(rstd::move(inspected).unwrap_err().message));
+        }
+        return Ok(PackPackageSummary {
+            .package  = rstd::move(package),
+            .version  = rstd::move(exact),
+            .output   = rstd::move(path),
+            .artifact = Some(rstd::move(inspected).unwrap()),
+        });
+    }
     auto standalone = lito::manifest::serialize_standalone_package_manifest(
         manifest,
         lito::manifest::StandaloneManifestOptions {
@@ -126,11 +153,6 @@ auto lito::pack_package(PackPackageRequest request)
     if (standalone.is_err()) {
         return Err(rstd::into<lito::package::PackageError>(rstd::move(standalone).unwrap_err()));
     }
-    auto package = lito::registry::RegistryPackageId {
-        .registry = rstd::move(request.registry.owner),
-        .name     = rstd::move(name).unwrap(),
-    };
-    auto exact = rstd::move(version).unwrap();
     auto output =
         request.output.is_some()
             ? rstd::move(request.output).unwrap()

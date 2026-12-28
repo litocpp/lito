@@ -323,6 +323,8 @@ struct PackSchema {
 };
 
 struct PublishSchema {
+    ArgKey<String> archive;
+    ArgKey<String> provenance;
     CommandKey     command;
     ArgKey<String> package;
     ArgKey<String> registry;
@@ -1196,21 +1198,31 @@ auto make_pack_definition() -> CommandDefinition<PackSchema> {
 auto make_publish_definition() -> CommandDefinition<PublishSchema> {
     auto command = Command::make("publish"_str);
     command.about("Publish a package to a Registry"_str);
-    auto key      = command.key();
-    auto package  = command.add_arg(Arg<String>::value("package"_str, string_parser())
-                                        .short_name(u8('p'))
-                                        .long_name("package"_str)
-                                        .value_name("NAME"_str)
-                                        .help("Select one package"_str));
-    auto registry = command.add_arg(Arg<String>::value("registry"_str, string_parser())
-                                        .long_name("registry"_str)
-                                        .value_name("NAME"_str)
-                                        .help("Select a configured Registry"_str));
+    auto key        = command.key();
+    auto package    = command.add_arg(Arg<String>::value("package"_str, string_parser())
+                                          .short_name(u8('p'))
+                                          .long_name("package"_str)
+                                          .value_name("NAME"_str)
+                                          .help("Select one package"_str));
+    auto registry   = command.add_arg(Arg<String>::value("registry"_str, string_parser())
+                                          .long_name("registry"_str)
+                                          .value_name("NAME"_str)
+                                          .help("Select a configured Registry"_str));
+    auto archive    = command.add_arg(Arg<String>::value("archive"_str, string_parser())
+                                          .long_name("archive"_str)
+                                          .value_name("FILE"_str)
+                                          .help("Publish an existing Registry source archive"_str));
+    auto provenance = command.add_arg(Arg<String>::value("provenance"_str, string_parser())
+                                          .long_name("provenance"_str)
+                                          .value_name("FILE"_str)
+                                          .help("Attach a Sigstore SLSA provenance bundle"_str));
     return {
         PublishSchema {
-            .command  = key,
-            .package  = package,
-            .registry = registry,
+            .archive    = archive,
+            .provenance = provenance,
+            .command    = key,
+            .package    = package,
+            .registry   = registry,
         },
         rstd::move(command),
     };
@@ -2080,8 +2092,10 @@ auto PackSchema::decode(const Matches& matches) const -> Result<CliCommand, CliD
 
 auto PublishSchema::decode(const Matches& matches) const -> Result<PublishOptions, CliDecodeError> {
     return Ok(PublishOptions {
-        .package  = rstd_try(optional_string(matches, package)),
-        .registry = rstd_try(optional_string(matches, registry)),
+        .archive    = rstd_try(optional_path(matches, archive)),
+        .provenance = rstd_try(optional_path(matches, provenance)),
+        .package    = rstd_try(optional_string(matches, package)),
+        .registry   = rstd_try(optional_string(matches, registry)),
     });
 }
 

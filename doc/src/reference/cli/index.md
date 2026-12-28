@@ -33,6 +33,7 @@ persisted local config directly.
 - `init [DIRECTORY] [--name NAME]` creates a binary package in a new or empty directory. The
   package name defaults to the directory name.
 - `add PACKAGE[@REQUIREMENT] [--registry NAME]` adds a Registry dependency to `lito.toml`.
+- [`publish` and Registry source archives](#publishing-with-provenance)
 - [`build`, `run --example`, `install`, and `pack --recipe`](build-and-install.md)
 - [`clean`, `cache stats` and `cache prune`](build-and-install.md#build-cache)
 - [`test` and `bench`](test-and-bench.md)
@@ -44,3 +45,26 @@ persisted local config directly.
 
 Lito reports errors as a cause chain on stderr and returns a non-zero exit status. Commands that
 emit JSON or config values reserve stdout for that result.
+
+## Publishing with provenance
+
+Use `lito pack` to produce the Registry archive. Generate a GitHub Actions SLSA v1
+attestation for that file and pass the resulting Sigstore JSON bundle to the publisher.
+Keep both files outside the package sources.
+
+```sh
+lito pack --output ../package.tar.zst
+# Attest ../package.tar.zst in the build workflow.
+lito publish --archive ../package.tar.zst --provenance ../package.sigstore.json
+```
+
+Use the same `--package` and `--registry` selections for both commands. With
+`--archive`, Lito checks the existing archive against the selected package name and version
+and uploads its bytes. Without it, Lito packs the current sources. Paths are relative to
+the effective working directory. The Registry checks the signed SHA-256 against the
+archive. A changed archive needs a new attestation.
+
+Provenance is optional. The publish credential is still required. The Registry exposes
+the entire submitted bundle publicly once the release is visible. Supply only a public
+Sigstore bundle. A verified workflow identity identifies the signer of the build statement.
+Check that its repository and workflow are the ones you trust for the package.

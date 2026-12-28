@@ -1153,6 +1153,19 @@ auto run_publish(lito::cli::PublishOptions  options,
                            (**selected).name.as_str());
         return 1;
     }
+    Option<String> provenance = None();
+    if (options.provenance.is_some()) {
+        auto path = rstd::move(options.provenance).unwrap();
+        if (path.as_path().is_relative()) path = working_directory.join(path.as_path());
+        auto bundle = rstd::fs::read_to_string(path.as_path());
+        if (bundle.is_err()) {
+            rstd::io::eprintln("lito: cannot read provenance bundle '{}': {}",
+                               path.as_path(),
+                               rstd::move(bundle).unwrap_err());
+            return 1;
+        }
+        provenance = Some(rstd::move(bundle).unwrap());
+    }
     auto temporary = rstd::fs::TempDir::make("lito-publish"_str);
     if (temporary.is_err()) {
         rstd::io::eprintln("lito: cannot create publish staging directory: {}",
@@ -1170,9 +1183,10 @@ auto run_publish(lito::cli::PublishOptions  options,
         });
     }
     auto packed = lito::pack_package(lito::PackPackageRequest {
-        .root    = working_directory.clone(),
-        .package = rstd::move(options.package),
-        .output  = Some(rstd::move(output)),
+        .root          = working_directory.clone(),
+        .package       = rstd::move(options.package),
+        .output        = Some(rstd::move(output)),
+        .input_archive = rstd::move(options.archive),
         .registry =
             lito::PackageRegistryContext {
                 .owner   = (**selected).identity.clone(),
@@ -1219,12 +1233,13 @@ auto run_publish(lito::cli::PublishOptions  options,
         lito::registry::CurlRegistryPublishTransport(curl->executable.clone(), *environment);
     auto client    = lito::registry::RegistryPublishClient(transport.transport());
     auto published = client.publish(lito::registry::RegistryPublishRequest {
-        .api      = (**selected).api.clone(),
-        .token    = rstd::addressof(*(**selected).token),
-        .package  = package.package.clone(),
-        .version  = package.version.clone(),
-        .artifact = package.artifact->archive.clone(),
-        .archive  = package.output.clone(),
+        .api        = (**selected).api.clone(),
+        .token      = rstd::addressof(*(**selected).token),
+        .package    = package.package.clone(),
+        .version    = package.version.clone(),
+        .artifact   = package.artifact->archive.clone(),
+        .archive    = package.output.clone(),
+        .provenance = rstd::move(provenance),
     });
     if (published.is_err()) {
         auto error = rstd::move(published).unwrap_err();
