@@ -399,8 +399,11 @@ auto resolve_configured_toolchain(const config::BuildConfigurationRequest& confi
     -> ProjectResult<ConfiguredToolchainSelection> {
     if (configuration.target.is_Default()) {
         auto result = ConfiguredToolchainSelection { .tools = configuration.toolchain.clone() };
-        if (result.tools.sdk.is_some() && result.tools.sdk->kind() == config::SdkKind::Windows) {
-            auto sdk = acquire_windows_sdk(*result.tools.sdk);
+        if (result.tools.sdk.is_some()) {
+            if (result.tools.sdk->kind != config::TargetSdkKind::Windows)
+                return Err(ProjectError::Message(
+                    "Android NDK requires build.target.kind = 'android' with abi and min-api"_Str));
+            auto sdk = acquire_windows_sdk(result.tools.sdk->source);
             if (sdk.is_err())
                 return Err(ProjectError::Message(
                     rstd::format("cannot acquire Windows SDK: {}", rstd::move(sdk).unwrap_err())));
@@ -410,6 +413,10 @@ auto resolve_configured_toolchain(const config::BuildConfigurationRequest& confi
             result.windows_sdk = Some(rstd::move(sdk).unwrap());
         }
         return Ok(rstd::move(result));
+    }
+    if (! configuration.toolchain.target.is_CompilerDefault()) {
+        return Err(ProjectError::Message(
+            "Android build.target already selects the target, omit toolchain.os and toolchain.arch"_Str));
     }
     auto explicit_standard_library =
         lito::config::explicit_standard_library(configuration.standard_library);
@@ -424,32 +431,32 @@ auto resolve_configured_toolchain(const config::BuildConfigurationRequest& confi
             "Android target requires toolchain.sdk with kind 'android-ndk'"_Str));
     }
     const auto& selection = *configuration.toolchain.sdk;
-    if (selection.kind() != lito::config::SdkKind::AndroidNdk) {
+    if (selection.kind != lito::config::TargetSdkKind::AndroidNdk) {
         return Err(ProjectError::Message(
             rstd::format("Android target requires SDK kind 'android-ndk'; configured '{}'",
-                         lito::config::sdk_kind_name(selection.kind()))));
+                         lito::config::target_sdk_kind_name(selection.kind))));
     }
     auto host  = rstd_try(detect_host_info());
     auto lease = Option<AndroidNdkLease> {};
     auto root  = PathBuf {};
-    if (selection.is_Managed()) {
-        auto acquired = acquire_android_ndk(selection.as_Managed().version.as_str());
+    if (selection.source.is_Managed()) {
+        auto acquired = acquire_android_ndk(selection.source.as_Managed().version.as_str());
         if (acquired.is_err()) {
             return Err(
                 ProjectError::Message(rstd::format("cannot acquire managed Android NDK {}: {}",
-                                                   selection.as_Managed().version.as_str(),
+                                                   selection.source.as_Managed().version.as_str(),
                                                    rstd::move(acquired).unwrap_err())));
         }
         lease = Some(rstd::move(acquired).unwrap());
         root  = PathBuf::from(lease->root());
     } else {
-        root = selection.as_Directory().path.clone();
+        root = selection.source.as_Directory().path.clone();
     }
     auto distribution = open_android_ndk(root.as_path(), host);
     if (distribution.is_err()) {
         return Err(rstd::into<ProjectError>(rstd::move(distribution).unwrap_err()));
     }
-    if (selection.is_Directory()) {
+    if (selection.source.is_Directory()) {
         auto certified = certify_android_ndk(*distribution, environment);
         if (certified.is_err()) {
             return Err(rstd::into<ProjectError>(rstd::move(certified).unwrap_err()));
@@ -639,14 +646,11 @@ auto resolve_build_context(cpp::ParsedGlobalBuildOptions build_arguments,
 
 auto host_configuration_request(const config::BuildConfigurationRequest& configuration)
     -> config::BuildConfigurationRequest {
-    auto request             = configuration.clone();
-    request.target           = config::BuildTargetRequest::Default();
-    request.toolchain.sdk    = None();
-    request.toolchain.target = config::ToolchainTargetSelection::CompilerDefault();
-    request.toolchain.wasm   = None();
-    request.toolchain.runtime_resource_directory = None();
-    request.standard_library                     = config::StandardLibrarySelection::Auto;
-    request.standard_library_runtime             = config::StandardLibraryRuntime::Dynamic;
+    auto request                     = configuration.clone();
+    request.target                   = config::BuildTargetRequest::Default();
+    request.toolchain                = config::host_toolchain(rstd::move(request.toolchain));
+    request.standard_library         = config::StandardLibrarySelection::Auto;
+    request.standard_library_runtime = config::StandardLibraryRuntime::Dynamic;
     return request;
 }
 

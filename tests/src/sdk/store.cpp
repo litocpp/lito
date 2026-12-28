@@ -6,6 +6,8 @@ import licrypto;
 import rstd.json;
 import rstd.test;
 import lito.driver;
+import lito.core;
+import lito.tools;
 import lito.system;
 import lito.test.support;
 
@@ -265,6 +267,14 @@ TEST_F(SdkStore, ActivateProvidesProjectDefaultsAndDeactivateKeepsExistingLeaseA
     ASSERT_TRUE(repeated.is_ok());
     EXPECT_TRUE(repeated->unchanged);
 
+    auto project = lito::config::load_project_config(directory.as_path());
+    ASSERT_TRUE(project.is_ok());
+    auto selected = lito::resolve_project_toolchains(*project, true);
+    ASSERT_TRUE(selected.is_ok() && selected->llvm.is_some());
+    EXPECT_EQ(project->toolchain.cc_origin, lito::config::ToolOrigin::ActiveLlvm);
+    EXPECT_EQ(project->toolchain.ld_origin, lito::config::ToolOrigin::ActiveLlvm);
+    EXPECT_FALSE(lito::config::is_project_tool(project->toolchain.cxx_origin));
+
     auto acquired = lito::acquire_active_llvm_sdk();
     ASSERT_TRUE(acquired.is_ok());
     ASSERT_TRUE(acquired->is_some());
@@ -327,6 +337,63 @@ TEST_F(SdkStore, ActivateProvidesProjectDefaultsAndDeactivateKeepsExistingLeaseA
     ASSERT_TRUE(mismatched.is_ok());
     EXPECT_TRUE(mismatched->active_issue.is_some());
     EXPECT_TRUE(lito::deactivate_llvm_sdk().is_ok());
+}
+
+TEST_F(SdkStore, ProjectLlvmSelectionBypassesActivationAndKeepsExplicitTools) {
+    auto directory = cache_root("llvm-project"_str);
+    auto data_home = directory.join(PathBuf::from("data"_str).as_path());
+    auto data_text = data_home.as_path().to_str();
+    ASSERT_TRUE(data_text.is_some());
+    EnvironmentVariableGuard xdg_data_home("XDG_DATA_HOME"_str, *data_text);
+    auto                     host = lito::system::detect_host_info();
+    ASSERT_TRUE(host.is_ok());
+    auto prefix = materialize_installed_sdk(data_home.as_path(), "21.0.0"_str, *host);
+    ASSERT_TRUE(prefix.is_ok());
+    auto active = data_home.join(PathBuf::from("lito/llvm/.active.json"_str).as_path());
+    ASSERT_TRUE(rstd::fs::write(active.as_path(), "{ invalid"_str.as_bytes()).is_ok());
+
+    auto overrides = Vec<String>::make();
+    overrides.push("toolchain.llvm.version='21.0.0'"_Str);
+    overrides.push("toolchain.cc=custom-clang"_Str);
+    overrides.push("toolchain.ld=/opt/lld"_Str);
+    overrides.push("tools.strip=custom-strip"_Str);
+    auto project = lito::config::load_project_config(
+        directory.as_path(),
+        lito::config::ProjectConfigRequest { .overrides = rstd::move(overrides) });
+    ASSERT_TRUE(project.is_ok());
+    auto leases = lito::resolve_project_toolchains(*project, true);
+    ASSERT_TRUE(leases.is_ok());
+    ASSERT_TRUE(leases->llvm.is_some());
+    EXPECT_EQ(leases->llvm->version(), "21.0.0"_str);
+    EXPECT_EQ(project->toolchain.cc.as_path(), PathBuf::from("custom-clang"_str).as_path());
+    EXPECT_EQ(project->toolchain.ld.as_path(), PathBuf::from("/opt/lld"_str).as_path());
+    EXPECT_EQ(project->toolchain.ld_origin, lito::config::ToolOrigin::Explicit);
+    EXPECT_EQ(project->toolchain.cxx_origin, lito::config::ToolOrigin::ProjectLlvm);
+    EXPECT_EQ(project->toolchain.ar_origin, lito::config::ToolOrigin::ProjectLlvm);
+    EXPECT_EQ(project->toolchain.cxx.as_path(),
+              prefix->join(PathBuf::from("bin/clang++"_str).as_path()).as_path());
+    EXPECT_EQ(project->tools.strip.as_path(), PathBuf::from("custom-strip"_str).as_path());
+    EXPECT_TRUE(project->tools.explicitly_configured(lito::tools::Tool::ClangFormat));
+
+    auto lock = data_home.join(PathBuf::from("lito/llvm/.locks/21.0.0.lock"_str).as_path());
+    auto file = rstd::fs::OpenOptions::make().read(true).write(true).open(lock.as_path());
+    ASSERT_TRUE(file.is_ok());
+    auto competing = rstd::fs::FileLock::try_acquire(rstd::move(file).unwrap(),
+                                                     rstd::fs::FileLockMode::Exclusive);
+    ASSERT_TRUE(competing.is_ok());
+    EXPECT_TRUE(competing->is_none());
+
+    auto by_path = lito::config::load_project_config(directory.as_path());
+    ASSERT_TRUE(by_path.is_ok());
+    by_path->llvm = Some(lito::config::DistributionSource::Directory(prefix->clone()));
+    auto pinned   = lito::resolve_project_toolchains(*by_path, true);
+    ASSERT_TRUE(pinned.is_ok() && pinned->llvm.is_some());
+    EXPECT_EQ(by_path->toolchain.ld_origin, lito::config::ToolOrigin::ProjectLlvm);
+    EXPECT_EQ(pinned->llvm->prefix(), prefix->as_path());
+    EXPECT_TRUE(lito::acquire_active_llvm_sdk().is_err());
+    EXPECT_TRUE(
+        lito::acquire_llvm_toolchain(lito::config::DistributionSource::Managed("../21.0.0"_Str))
+            .is_err());
 }
 
 TEST_F(SdkStore, DeactivateRepairsInvalidOrdinaryStateButRejectsSymlinks) {

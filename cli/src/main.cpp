@@ -338,7 +338,7 @@ void observe_sdk(void*, const lito::SdkEvent& event) noexcept {
     }
     rstd::io::println("[{}] {}@{} {} {}",
                       label,
-                      lito::config::sdk_kind_name(event.sdk),
+                      lito::distribution_kind_name(event.sdk),
                       event.version,
                       event.source,
                       event.destination);
@@ -365,11 +365,11 @@ void append_column(String& output, ref<str> value, usize width) {
     for (auto padding = value.len(); padding < width; ++padding) output.push_ascii(' ');
 }
 
-void render_sdk_list(const lito::SdkListSummary& summary, ref<str> sdk_name) {
+void render_sdk_list(const lito::SdkListSummary& summary, ref<str> display_name) {
     if (summary.entries.is_empty()) {
-        rstd::io::println("no {} releases are available for {}", sdk_name, summary.host);
+        rstd::io::println("no {} releases are available for {}", display_name, summary.host);
         if (summary.active_issue.is_some()) {
-            rstd::io::println("active SDK state: {}", *summary.active_issue);
+            rstd::io::println("active {} state: {}", display_name, *summary.active_issue);
         }
         return;
     }
@@ -407,7 +407,7 @@ void render_sdk_list(const lito::SdkListSummary& summary, ref<str> sdk_name) {
         output.push_ascii('\n');
     }
     if (summary.active_issue.is_some()) {
-        output.push_str("active SDK state: "_str);
+        output.push_str(rstd::format("active {} state: ", display_name).as_str());
         output.push_str(summary.active_issue->as_str());
         output.push_ascii('\n');
     }
@@ -854,18 +854,18 @@ auto run_cache_prune(lito::cli::CachePruneOptions options) -> int {
     return 0;
 }
 
-auto run_sdk(lito::cli::SdkCommand      sdk_command,
-             const rstd::path::PathBuf& working_directory,
-             bool                       no_config,
-             Vec<String>                config_overrides) -> int {
-    const auto windows  = sdk_command.is_Windows();
-    const auto android  = sdk_command.is_AndroidNdk();
-    auto       command  = windows   ? rstd::move(sdk_command).as_Windows().command
-                          : android ? rstd::move(sdk_command).as_AndroidNdk().command
-                                    : rstd::move(sdk_command).as_Llvm().command;
-    const auto sdk_name = windows   ? "Windows SDK"_str
-                          : android ? "Android NDK"_str
-                                    : "LLVM SDK"_str;
+auto run_distribution(lito::cli::DistributionCommand distribution,
+                      const rstd::path::PathBuf&     working_directory,
+                      bool                           no_config,
+                      Vec<String>                    config_overrides) -> int {
+    const auto windows      = distribution.is_Windows();
+    const auto android      = distribution.is_AndroidNdk();
+    auto       command      = windows   ? rstd::move(distribution).as_Windows().command
+                              : android ? rstd::move(distribution).as_AndroidNdk().command
+                                        : rstd::move(distribution).as_Llvm().command;
+    const auto display_name = windows   ? "Windows SDK"_str
+                              : android ? "Android NDK"_str
+                                        : "LLVM toolchain"_str;
     if (command.is_List()) {
         auto result = windows   ? lito::list_windows_sdks()
                       : android ? lito::list_android_ndks()
@@ -875,7 +875,7 @@ auto run_sdk(lito::cli::SdkCommand      sdk_command,
             report_error(error);
             return 1;
         }
-        render_sdk_list(*result, sdk_name);
+        render_sdk_list(*result, display_name);
         return 0;
     }
     if (command.is_Activate()) {
@@ -891,13 +891,13 @@ auto run_sdk(lito::cli::SdkCommand      sdk_command,
         auto summary = rstd::move(result).unwrap();
         if (summary.unchanged) {
             rstd::io::println("{} {} for {} is already active at {}",
-                              sdk_name,
+                              display_name,
                               summary.version,
                               summary.host,
                               summary.prefix.as_path());
         } else {
             rstd::io::println("activated {} {} for {} at {}",
-                              sdk_name,
+                              display_name,
                               summary.version,
                               summary.host,
                               summary.prefix.as_path());
@@ -913,12 +913,12 @@ auto run_sdk(lito::cli::SdkCommand      sdk_command,
         }
         auto summary = rstd::move(result).unwrap();
         if (summary.unchanged) {
-            rstd::io::println("no {} is active", sdk_name);
+            rstd::io::println("no {} is active", display_name);
         } else if (summary.invalid_state) {
-            rstd::io::println("cleared invalid {} activation state", sdk_name);
+            rstd::io::println("cleared invalid {} activation state", display_name);
         } else {
             rstd::io::println(
-                "deactivated {} {} for {}", sdk_name, *summary.version, *summary.host);
+                "deactivated {} {} for {}", display_name, *summary.version, *summary.host);
         }
         return 0;
     }
@@ -937,19 +937,19 @@ auto run_sdk(lito::cli::SdkCommand      sdk_command,
         auto status  = summary.was_active ? "uninstalled active"_str : "uninstalled"_str;
         if (summary.recovered) {
             rstd::io::println("completed interrupted {} {} removal from {}",
-                              sdk_name,
+                              display_name,
                               summary.version,
                               summary.prefix.as_path());
         } else if (summary.invalid_entry) {
             rstd::io::println("{} invalid {} {} from {}",
                               status,
-                              sdk_name,
+                              display_name,
                               summary.version,
                               summary.prefix.as_path());
         } else {
             rstd::io::println("{} {} {} for {} from {}",
                               status,
-                              sdk_name,
+                              display_name,
                               summary.version,
                               *summary.host,
                               summary.prefix.as_path());
@@ -1009,7 +1009,7 @@ auto run_sdk(lito::cli::SdkCommand      sdk_command,
     auto summary = rstd::move(result).unwrap();
     rstd::io::println("{} {} {} for {} at {}",
                       summary.reused ? "reused"_str : "installed"_str,
-                      sdk_name,
+                      display_name,
                       summary.version,
                       summary.host,
                       summary.prefix.as_path());
@@ -2040,20 +2040,8 @@ auto run_project(lito::cli::CliInvocation invocation) -> int {
         install_source = load_install_source(invocation, registry_bootstrap);
         if (install_source.is_none()) return 1;
     }
-    auto config_root = install_source.is_some() ? install_source->project.root.as_path()
-                                                : invocation.working_directory.as_path();
-    auto active_sdk  = Option<lito::ActiveSdkLease> {};
-    if (! reuse_build) {
-        auto active_sdk_result = lito::acquire_active_llvm_sdk();
-        if (active_sdk_result.is_err()) {
-            auto error = rstd::move(active_sdk_result).unwrap_err();
-            report_error(error);
-            return 1;
-        }
-        active_sdk = rstd::move(active_sdk_result).unwrap();
-    }
-    auto defaults = Option<lito::config::ProjectConfigDefaults> {};
-    if (active_sdk.is_some()) defaults = Some(active_sdk->project_defaults());
+    auto config_root   = install_source.is_some() ? install_source->project.root.as_path()
+                                                  : invocation.working_directory.as_path();
     auto loaded_config = lito::config::load_project_config(
         config_root,
         lito::config::ProjectConfigRequest {
@@ -2063,27 +2051,22 @@ auto run_project(lito::cli::CliInvocation invocation) -> int {
             .environment_flags = invocation.use_env_flags && ! reuse_build
                                      ? lito::config::EnvironmentFlagPolicy::Append
                                      : lito::config::EnvironmentFlagPolicy::Ignore,
-            .defaults          = rstd::move(defaults),
         });
     if (loaded_config.is_err()) {
         auto error = rstd::move(loaded_config).unwrap_err();
         report_error(error);
         return 1;
     }
-    auto       project        = rstd::move(loaded_config).unwrap();
-    auto       active_android = Option<lito::AndroidNdkLease> {};
-    const auto build_command  = invocation.command.consumes_build_options() && ! reuse_build;
-    if (build_command && project.build_target.is_Android() && project.toolchain.sdk.is_none()) {
-        auto active_android_result = lito::acquire_active_android_ndk();
-        if (active_android_result.is_err()) {
-            auto error = rstd::move(active_android_result).unwrap_err();
-            report_error(error);
+    auto project    = rstd::move(loaded_config).unwrap();
+    auto toolchains = Option<lito::ProjectToolchainLeases> {};
+    if (! reuse_build) {
+        auto selected =
+            lito::resolve_project_toolchains(project, invocation.command.consumes_build_options());
+        if (selected.is_err()) {
+            report_error(rstd::move(selected).unwrap_err());
             return 1;
         }
-        active_android = rstd::move(active_android_result).unwrap();
-        if (active_android.is_some()) {
-            project.toolchain.sdk = active_android->project_defaults().toolchain.sdk;
-        }
+        toolchains = Some(rstd::move(selected).unwrap());
     }
     if ((invocation.command.consumes_build_options() || invocation.command.is_Update() ||
          invocation.command.is_Lock()) &&
@@ -2154,11 +2137,11 @@ extern "C++" int main() {
                          invocation.working_directory);
     if (invocation.command.is_CachePrune())
         return run_cache_prune(rstd::move(invocation.command).as_CachePrune().options);
-    if (invocation.command.is_Sdk())
-        return run_sdk(rstd::move(invocation.command).as_Sdk().command,
-                       invocation.working_directory,
-                       invocation.no_config,
-                       rstd::move(invocation.config_overrides));
+    if (invocation.command.is_Distribution())
+        return run_distribution(rstd::move(invocation.command).as_Distribution().command,
+                                invocation.working_directory,
+                                invocation.no_config,
+                                rstd::move(invocation.config_overrides));
     if (invocation.command.is_Add())
         return run_add(rstd::move(invocation.command).as_Add().options,
                        invocation.working_directory);

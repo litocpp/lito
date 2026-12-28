@@ -13,6 +13,7 @@ import lito.toolchain;
 import :build.error;
 
 using namespace rstd::prelude;
+using namespace rstd::literals;
 
 export namespace lito
 {
@@ -39,6 +40,24 @@ class SdkError {
 template<typename T>
 using SdkResult = Result<T, SdkError>;
 
+enum class DistributionKind
+{
+    Llvm,
+    AndroidNdk,
+    Windows,
+};
+
+constexpr auto distribution_kind_name(DistributionKind value) noexcept -> ref<str> {
+    switch (value) {
+    case DistributionKind::Llvm: return "llvm"_str;
+    case DistributionKind::AndroidNdk:
+        return config::target_sdk_kind_name(config::TargetSdkKind::AndroidNdk);
+    case DistributionKind::Windows:
+        return config::target_sdk_kind_name(config::TargetSdkKind::Windows);
+    }
+    return ""_str;
+}
+
 enum class SdkEventKind
 {
     Fetch,
@@ -50,11 +69,11 @@ enum class SdkEventKind
 };
 
 struct SdkEvent {
-    lito::config::SdkKind sdk { lito::config::SdkKind::Llvm };
-    SdkEventKind          kind { SdkEventKind::Fetch };
-    ref<str>              version;
-    ref<str>              source;
-    ref<rstd::path::Path> destination;
+    lito::DistributionKind sdk { lito::DistributionKind::Llvm };
+    SdkEventKind           kind { SdkEventKind::Fetch };
+    ref<str>               version;
+    ref<str>               source;
+    ref<rstd::path::Path>  destination;
 };
 
 struct SdkEventSink {
@@ -160,29 +179,30 @@ struct WindowsSdkLease {
 auto list_windows_sdks() -> SdkResult<SdkListSummary>;
 auto install_windows_sdk(WindowsSdkInstallRequest request) -> SdkResult<SdkInstallSummary>;
 auto uninstall_windows_sdk(SdkUninstallRequest request) -> SdkResult<SdkUninstallSummary>;
-auto acquire_windows_sdk(const config::ToolchainSdkSelection& selection)
-    -> SdkResult<WindowsSdkLease>;
+auto acquire_windows_sdk(const config::DistributionSource& selection) -> SdkResult<WindowsSdkLease>;
 
-class ActiveSdkLease {
+class LlvmToolchainLease {
     String                              m_version;
     String                              m_host;
     PathBuf                             m_prefix;
     lito::config::ProjectConfigDefaults m_defaults;
-    rstd::fs::FileLock                  m_lock;
+    Option<rstd::fs::FileLock>          m_lock;
 
-    ActiveSdkLease(String                              version,
-                   String                              host,
-                   PathBuf                             prefix,
-                   lito::config::ProjectConfigDefaults defaults,
-                   rstd::fs::FileLock                  lock) noexcept;
-    friend auto acquire_active_llvm_sdk() -> SdkResult<Option<ActiveSdkLease>>;
+    LlvmToolchainLease(String                              version,
+                       String                              host,
+                       PathBuf                             prefix,
+                       lito::config::ProjectConfigDefaults defaults,
+                       Option<rstd::fs::FileLock>          lock) noexcept;
+    friend auto acquire_llvm_toolchain(const config::DistributionSource& source)
+        -> SdkResult<LlvmToolchainLease>;
+    friend auto acquire_active_llvm_sdk() -> SdkResult<Option<LlvmToolchainLease>>;
 
 public:
-    ActiveSdkLease(const ActiveSdkLease&)                        = delete;
-    auto operator=(const ActiveSdkLease&) -> ActiveSdkLease&     = delete;
-    ActiveSdkLease(ActiveSdkLease&&) noexcept                    = default;
-    auto operator=(ActiveSdkLease&&) noexcept -> ActiveSdkLease& = default;
-    ~ActiveSdkLease()                                            = default;
+    LlvmToolchainLease(const LlvmToolchainLease&)                        = delete;
+    auto operator=(const LlvmToolchainLease&) -> LlvmToolchainLease&     = delete;
+    LlvmToolchainLease(LlvmToolchainLease&&) noexcept                    = default;
+    auto operator=(LlvmToolchainLease&&) noexcept -> LlvmToolchainLease& = default;
+    ~LlvmToolchainLease()                                                = default;
 
     auto version() const noexcept -> ref<str> { return m_version.as_str(); }
     auto host() const noexcept -> ref<str> { return m_host.as_str(); }
@@ -222,12 +242,21 @@ public:
     auto project_defaults() const -> lito::config::ProjectConfigDefaults;
 };
 
+struct ProjectToolchainLeases {
+    Option<LlvmToolchainLease> llvm;
+    Option<AndroidNdkLease>    android;
+};
+
+auto resolve_project_toolchains(config::ProjectConfig& project, bool build_command)
+    -> SdkResult<ProjectToolchainLeases>;
+auto acquire_llvm_toolchain(const config::DistributionSource& source)
+    -> SdkResult<LlvmToolchainLease>;
 auto list_llvm_sdks() -> SdkResult<SdkListSummary>;
 auto install_llvm_sdk(SdkInstallRequest request) -> SdkResult<SdkInstallSummary>;
 auto activate_llvm_sdk(SdkActivateRequest request) -> SdkResult<SdkActivateSummary>;
 auto deactivate_llvm_sdk() -> SdkResult<SdkDeactivateSummary>;
 auto uninstall_llvm_sdk(SdkUninstallRequest request) -> SdkResult<SdkUninstallSummary>;
-auto acquire_active_llvm_sdk() -> SdkResult<Option<ActiveSdkLease>>;
+auto acquire_active_llvm_sdk() -> SdkResult<Option<LlvmToolchainLease>>;
 auto list_android_ndks() -> SdkResult<SdkListSummary>;
 auto install_android_ndk(AndroidNdkInstallRequest request) -> SdkResult<SdkInstallSummary>;
 auto activate_android_ndk(SdkActivateRequest request) -> SdkResult<SdkActivateSummary>;

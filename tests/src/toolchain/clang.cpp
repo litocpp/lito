@@ -602,6 +602,19 @@ TEST(ClangToolchain, FindsLldBesideCompilerWithoutPath) {
         inherited->locate_executable_in_directory(*parent, linker_name.as_path(), "LLD linker"_str);
     ASSERT_TRUE(expected.is_ok());
     if (expected->is_none()) return;
+    auto managed = lito::config::ToolchainSpec {
+        .cc        = cc->as_ref().unwrap().clone(),
+        .cxx       = compiler.clone(),
+        .ld        = PathBuf::from(*parent).join(PathBuf::from("other-frontend"_str).as_path()),
+        .ar        = ar->as_ref().unwrap().clone(),
+        .ld_origin = lito::config::ToolOrigin::ProjectLlvm,
+    };
+    auto selected = ClangToolchain::create(managed.clone(), *inherited);
+    ASSERT_TRUE(selected.is_ok());
+    EXPECT_EQ(selected->ld_path(), expected->as_ref().unwrap().as_path());
+    managed.ld = PathBuf::from(*parent).join(PathBuf::from("missing-bin/ld.lld"_str).as_path());
+    EXPECT_TRUE(ClangToolchain::create(rstd::move(managed), *inherited).is_err());
+
     auto isolated = lito::system::ResolvedProcessEnvironment::resolve(
         lito::system::ProcessEnvironmentSpec {}, None(), *parent);
     ASSERT_TRUE(isolated.is_ok());

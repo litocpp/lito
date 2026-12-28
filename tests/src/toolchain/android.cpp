@@ -153,6 +153,48 @@ TEST_F(AndroidNdk, FourPublicAbisMapToCanonicalClangTargets) {
     EXPECT_TRUE(unsupported.is_err());
 }
 
+TEST_F(AndroidNdk, BundledToolsOverrideActiveLlvmButKeepExplicitLinkTools) {
+    auto installed = distribution("tool-origins"_str);
+    ASSERT_TRUE(installed.is_ok());
+    auto ndk = lito::open_android_ndk(installed->root.as_path(), linux_x86_64_host());
+    ASSERT_TRUE(ndk.is_ok());
+    auto android = lito::resolve_android_toolchain(
+        ndk->clone(),
+        lito::config::AndroidTargetRequest { .abi = "arm64-v8a"_Str, .minimum_api = u32(24) },
+        lito::config::StandardLibraryRuntime::Static);
+    ASSERT_TRUE(android.is_ok());
+    auto environment =
+        lito::system::ResolvedProcessEnvironment::resolve(lito::system::ProcessEnvironmentSpec {});
+    ASSERT_TRUE(environment.is_ok());
+    auto tools = lito::config::ToolchainSpec {};
+    tools.apply_llvm_defaults(
+        lito::config::ToolchainSpec {
+            .cc  = PathBuf::from("/global/clang"_str),
+            .cxx = PathBuf::from("/global/clang++"_str),
+            .ld  = PathBuf::from("/global/ld.lld"_str),
+            .ar  = PathBuf::from("/global/llvm-ar"_str),
+        },
+        false);
+    auto bundled =
+        lito::select_android_compilers(rstd::move(android).unwrap(), tools, *environment);
+    ASSERT_TRUE(bundled.is_ok());
+    EXPECT_EQ(bundled->tools.cc.as_path(), ndk->paths().cc.as_path());
+    EXPECT_EQ(bundled->tools.cxx.as_path(), ndk->paths().cxx.as_path());
+    EXPECT_EQ(bundled->tools.ld.as_path(), ndk->paths().linker.as_path());
+    EXPECT_EQ(bundled->tools.ar.as_path(), ndk->paths().archiver.as_path());
+
+    auto custom = lito::config::apply_toolchain_override(
+        rstd::move(tools),
+        lito::config::ToolchainOverride { .ld = Some(PathBuf::from("/project/ld.lld"_str)),
+                                          .ar = Some(PathBuf::from("/project/llvm-ar"_str)) });
+    auto selected =
+        lito::select_android_compilers(rstd::move(bundled).unwrap(), custom, *environment);
+    ASSERT_TRUE(selected.is_ok());
+    EXPECT_EQ(selected->tools.cxx.as_path(), ndk->paths().cxx.as_path());
+    EXPECT_EQ(selected->tools.ld.as_path(), custom.ld.as_path());
+    EXPECT_EQ(selected->tools.ar.as_path(), custom.ar.as_path());
+}
+
 TEST_F(AndroidNdk, RuntimeAndCMakeProjectionShareResolvedTarget) {
     auto installed = distribution("projection"_str);
     ASSERT_TRUE(installed.is_ok());

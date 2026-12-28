@@ -400,7 +400,7 @@ struct SdkUninstallSchema {
     auto decode(const Matches& matches) const -> Result<SdkUninstallOptions, CliDecodeError>;
 };
 
-struct SdkKindSchema {
+struct DistributionSchema {
     CommandKey          command;
     SdkListSchema       list;
     SdkInstallSchema    install;
@@ -408,16 +408,22 @@ struct SdkKindSchema {
     SdkDeactivateSchema deactivate;
     SdkUninstallSchema  uninstall;
 
-    auto decode(const Matches& matches) const -> Result<SdkActionCommand, CliDecodeError>;
+    auto decode(const Matches& matches) const -> Result<DistributionAction, CliDecodeError>;
+};
+
+struct ToolchainSchema {
+    CommandKey         command;
+    DistributionSchema llvm;
+
+    auto decode(const Matches& matches) const -> Result<DistributionCommand, CliDecodeError>;
 };
 
 struct SdkSchema {
-    CommandKey    command;
-    SdkKindSchema llvm;
-    SdkKindSchema android_ndk;
-    SdkKindSchema windows;
+    CommandKey         command;
+    DistributionSchema android_ndk;
+    DistributionSchema windows;
 
-    auto decode(const Matches& matches) const -> Result<SdkCommand, CliDecodeError>;
+    auto decode(const Matches& matches) const -> Result<DistributionCommand, CliDecodeError>;
 };
 
 struct RegistryInspectSchema {
@@ -451,30 +457,31 @@ struct RegistrySchema {
 };
 
 struct CliSchema {
-    RootArgs       root;
-    BuildSchema    build;
-    BuildSchema    run;
-    CleanSchema    clean;
-    CacheSchema    cache;
-    InstallSchema  install;
-    ArtifactSchema test;
-    ArtifactSchema bench;
-    DocSchema      doc;
-    LintSchema     lint;
-    ScanSchema     scan;
-    FormatSchema   format;
-    UpdateSchema   update;
-    FetchSchema    fetch;
-    TreeSchema     tree;
-    InitSchema     init;
-    AddSchema      add;
-    PackSchema     pack;
-    PublishSchema  publish;
-    LockSchema     lock;
-    ConfigSchema   config;
-    SdkSchema      sdk;
-    RegistrySchema registry;
-    Parser         parser;
+    RootArgs        root;
+    BuildSchema     build;
+    BuildSchema     run;
+    CleanSchema     clean;
+    CacheSchema     cache;
+    InstallSchema   install;
+    ArtifactSchema  test;
+    ArtifactSchema  bench;
+    DocSchema       doc;
+    LintSchema      lint;
+    ScanSchema      scan;
+    FormatSchema    format;
+    UpdateSchema    update;
+    FetchSchema     fetch;
+    TreeSchema      tree;
+    InitSchema      init;
+    AddSchema       add;
+    PackSchema      pack;
+    PublishSchema   publish;
+    LockSchema      lock;
+    ConfigSchema    config;
+    ToolchainSchema toolchain;
+    SdkSchema       sdk;
+    RegistrySchema  registry;
+    Parser          parser;
 };
 
 template<typename Schema>
@@ -1286,18 +1293,18 @@ auto make_config_definition() -> CommandDefinition<ConfigSchema> {
     };
 }
 
-auto make_sdk_kind_definition(ref<str> name, ref<str> display, bool license_required)
-    -> CommandDefinition<SdkKindSchema> {
+auto make_distribution_definition(ref<str> name, ref<str> display, bool license_required)
+    -> CommandDefinition<DistributionSchema> {
     auto list_command = Command::make("list"_str);
-    list_command.about(rstd::format("List {} SDKs for the current host", display).as_str());
+    list_command.about(rstd::format("List {} versions for the current host", display).as_str());
     auto list_key = list_command.key();
 
     auto install_command = Command::make("install"_str);
-    install_command.about(rstd::format("Install the {} SDK", display).as_str());
+    install_command.about(rstd::format("Install the {}", display).as_str());
     auto       install_key = install_command.key();
     auto       version  = install_command.add_arg(Arg<String>::value("version"_str, string_parser())
                                                       .value_name("VERSION"_str)
-                                                      .help("Exact SDK version to install"_str)
+                                                      .help("Exact version to install"_str)
                                                       .required());
     const bool windows  = name == "windows"_str;
     auto       builtins = Option<ArgKey<String>> {};
@@ -1320,29 +1327,29 @@ auto make_sdk_kind_definition(ref<str> name, ref<str> display, bool license_requ
     }
 
     auto activate_command = Command::make("activate"_str);
-    activate_command.about(rstd::format("Activate an installed {} SDK", display).as_str());
+    activate_command.about(rstd::format("Activate an installed {} version", display).as_str());
     auto activate_key = activate_command.key();
     auto activate_version =
         activate_command.add_arg(Arg<String>::value("version"_str, string_parser())
                                      .value_name("VERSION"_str)
-                                     .help("Exact SDK version to activate"_str)
+                                     .help("Exact version to activate"_str)
                                      .required());
 
     auto deactivate_command = Command::make("deactivate"_str);
-    deactivate_command.about(rstd::format("Clear the active {} SDK", display).as_str());
+    deactivate_command.about(rstd::format("Clear the active {}", display).as_str());
     auto deactivate_key = deactivate_command.key();
 
     auto uninstall_command = Command::make("uninstall"_str);
-    uninstall_command.about(rstd::format("Uninstall an {} SDK", display).as_str());
+    uninstall_command.about(rstd::format("Uninstall a {} version", display).as_str());
     auto uninstall_key = uninstall_command.key();
     auto uninstall_version =
         uninstall_command.add_arg(Arg<String>::value("version"_str, string_parser())
                                       .value_name("VERSION"_str)
-                                      .help("Exact SDK version to uninstall"_str)
+                                      .help("Exact version to uninstall"_str)
                                       .required());
 
     auto command = Command::make(name);
-    command.about(rstd::format("Manage {} SDKs", display).as_str());
+    command.about(rstd::format("Manage {} versions", display).as_str());
     command.require_subcommand();
     auto key = command.key();
     command.add_subcommand(rstd::move(list_command));
@@ -1353,7 +1360,7 @@ auto make_sdk_kind_definition(ref<str> name, ref<str> display, bool license_requ
     }
     command.add_subcommand(rstd::move(uninstall_command));
     return {
-        SdkKindSchema {
+        DistributionSchema {
             .command = key,
             .list    = SdkListSchema { .command = list_key },
             .install =
@@ -1379,21 +1386,31 @@ auto make_sdk_kind_definition(ref<str> name, ref<str> display, bool license_requ
     };
 }
 
-auto make_sdk_definition() -> CommandDefinition<SdkSchema> {
-    auto llvm    = make_sdk_kind_definition("llvm"_str, "LLVM"_str, false);
-    auto android = make_sdk_kind_definition("android-ndk"_str, "Android NDK"_str, true);
-    auto windows = make_sdk_kind_definition("windows"_str, "Windows"_str, true);
-    auto command = Command::make("sdk"_str);
-    command.about("Manage SDK distributions"_str);
+auto make_toolchain_definition() -> CommandDefinition<ToolchainSchema> {
+    auto llvm    = make_distribution_definition("llvm"_str, "LLVM toolchain"_str, false);
+    auto command = Command::make("toolchain"_str);
+    command.about("Manage compiler toolchains"_str);
     command.require_subcommand();
     auto key = command.key();
     command.add_subcommand(rstd::move(llvm.command));
+    return {
+        ToolchainSchema { .command = key, .llvm = rstd::move(llvm.schema) },
+        rstd::move(command),
+    };
+}
+
+auto make_sdk_definition() -> CommandDefinition<SdkSchema> {
+    auto android = make_distribution_definition("android-ndk"_str, "Android NDK"_str, true);
+    auto windows = make_distribution_definition("windows"_str, "Windows SDK"_str, true);
+    auto command = Command::make("sdk"_str);
+    command.about("Manage target SDKs"_str);
+    command.require_subcommand();
+    auto key = command.key();
     command.add_subcommand(rstd::move(android.command));
     command.add_subcommand(rstd::move(windows.command));
     return {
         SdkSchema {
             .command     = key,
-            .llvm        = rstd::move(llvm.schema),
             .android_ndk = rstd::move(android.schema),
             .windows     = rstd::move(windows.schema),
         },
@@ -1498,21 +1515,22 @@ auto make_schema() -> Result<CliSchema, DefinitionError> {
         "test"_str, "Build and run test packages"_str, "Build tests without running"_str);
     auto bench = make_artifact_definition(
         "bench"_str, "Build and run benchmarks"_str, "Build benchmarks without running"_str);
-    auto doc      = make_doc_definition();
-    auto lint     = make_lint_definition();
-    auto scan     = make_scan_definition();
-    auto format   = make_format_definition();
-    auto update   = make_update_definition();
-    auto fetch    = make_fetch_definition();
-    auto tree     = make_tree_definition();
-    auto init     = make_init_definition();
-    auto add      = make_add_definition();
-    auto pack     = make_pack_definition();
-    auto publish  = make_publish_definition();
-    auto lock     = make_lock_definition();
-    auto config   = make_config_definition();
-    auto sdk      = make_sdk_definition();
-    auto registry = make_registry_definition();
+    auto doc       = make_doc_definition();
+    auto lint      = make_lint_definition();
+    auto scan      = make_scan_definition();
+    auto format    = make_format_definition();
+    auto update    = make_update_definition();
+    auto fetch     = make_fetch_definition();
+    auto tree      = make_tree_definition();
+    auto init      = make_init_definition();
+    auto add       = make_add_definition();
+    auto pack      = make_pack_definition();
+    auto publish   = make_publish_definition();
+    auto lock      = make_lock_definition();
+    auto config    = make_config_definition();
+    auto toolchain = make_toolchain_definition();
+    auto sdk       = make_sdk_definition();
+    auto registry  = make_registry_definition();
 
     auto root = Command::make("lito"_str);
     root.about("Module-first C++ builder"_str);
@@ -1548,36 +1566,38 @@ auto make_schema() -> Result<CliSchema, DefinitionError> {
     root.add_subcommand(rstd::move(publish.command));
     root.add_subcommand(rstd::move(lock.command));
     root.add_subcommand(rstd::move(config.command));
+    root.add_subcommand(rstd::move(toolchain.command));
     root.add_subcommand(rstd::move(sdk.command));
     root.add_subcommand(rstd::move(registry.command));
 
     auto parser = rstd::move(root).build();
     if (parser.is_err()) return Err(rstd::move(parser).unwrap_err());
     return Ok(CliSchema {
-        .root     = rstd::move(root_args),
-        .build    = rstd::move(build.schema),
-        .run      = rstd::move(run.schema),
-        .clean    = rstd::move(clean.schema),
-        .cache    = rstd::move(cache.schema),
-        .install  = rstd::move(install.schema),
-        .test     = rstd::move(test.schema),
-        .bench    = rstd::move(bench.schema),
-        .doc      = rstd::move(doc.schema),
-        .lint     = rstd::move(lint.schema),
-        .scan     = rstd::move(scan.schema),
-        .format   = rstd::move(format.schema),
-        .update   = rstd::move(update.schema),
-        .fetch    = rstd::move(fetch.schema),
-        .tree     = rstd::move(tree.schema),
-        .init     = rstd::move(init.schema),
-        .add      = rstd::move(add.schema),
-        .pack     = rstd::move(pack.schema),
-        .publish  = rstd::move(publish.schema),
-        .lock     = rstd::move(lock.schema),
-        .config   = rstd::move(config.schema),
-        .sdk      = rstd::move(sdk.schema),
-        .registry = rstd::move(registry.schema),
-        .parser   = rstd::move(parser).unwrap(),
+        .root      = rstd::move(root_args),
+        .build     = rstd::move(build.schema),
+        .run       = rstd::move(run.schema),
+        .clean     = rstd::move(clean.schema),
+        .cache     = rstd::move(cache.schema),
+        .install   = rstd::move(install.schema),
+        .test      = rstd::move(test.schema),
+        .bench     = rstd::move(bench.schema),
+        .doc       = rstd::move(doc.schema),
+        .lint      = rstd::move(lint.schema),
+        .scan      = rstd::move(scan.schema),
+        .format    = rstd::move(format.schema),
+        .update    = rstd::move(update.schema),
+        .fetch     = rstd::move(fetch.schema),
+        .tree      = rstd::move(tree.schema),
+        .init      = rstd::move(init.schema),
+        .add       = rstd::move(add.schema),
+        .pack      = rstd::move(pack.schema),
+        .publish   = rstd::move(publish.schema),
+        .lock      = rstd::move(lock.schema),
+        .config    = rstd::move(config.schema),
+        .toolchain = rstd::move(toolchain.schema),
+        .sdk       = rstd::move(sdk.schema),
+        .registry  = rstd::move(registry.schema),
+        .parser    = rstd::move(parser).unwrap(),
     });
 }
 
@@ -2137,35 +2157,41 @@ auto SdkUninstallSchema::decode(const Matches& matches) const
     });
 }
 
-auto SdkKindSchema::decode(const Matches& matches) const
-    -> Result<SdkActionCommand, CliDecodeError> {
+auto DistributionSchema::decode(const Matches& matches) const
+    -> Result<DistributionAction, CliDecodeError> {
     if (auto child = matches.subcommand_matches(list.command); child.is_some()) {
-        return Ok(SdkActionCommand::List(rstd_try(list.decode(**child))));
+        return Ok(DistributionAction::List(rstd_try(list.decode(**child))));
     }
     if (auto child = matches.subcommand_matches(install.command); child.is_some()) {
-        return Ok(SdkActionCommand::Install(rstd_try(install.decode(**child))));
+        return Ok(DistributionAction::Install(rstd_try(install.decode(**child))));
     }
     if (auto child = matches.subcommand_matches(activate.command); child.is_some()) {
-        return Ok(SdkActionCommand::Activate(rstd_try(activate.decode(**child))));
+        return Ok(DistributionAction::Activate(rstd_try(activate.decode(**child))));
     }
     if (auto child = matches.subcommand_matches(deactivate.command); child.is_some()) {
-        return Ok(SdkActionCommand::Deactivate(rstd_try(deactivate.decode(**child))));
+        return Ok(DistributionAction::Deactivate(rstd_try(deactivate.decode(**child))));
     }
     if (auto child = matches.subcommand_matches(uninstall.command); child.is_some()) {
-        return Ok(SdkActionCommand::Uninstall(rstd_try(uninstall.decode(**child))));
+        return Ok(DistributionAction::Uninstall(rstd_try(uninstall.decode(**child))));
     }
-    return Err(CliDecodeError::CommandMismatch("sdk"_Str));
+    return Err(CliDecodeError::CommandMismatch("distribution"_Str));
 }
 
-auto SdkSchema::decode(const Matches& matches) const -> Result<SdkCommand, CliDecodeError> {
+auto ToolchainSchema::decode(const Matches& matches) const
+    -> Result<DistributionCommand, CliDecodeError> {
     if (auto child = matches.subcommand_matches(llvm.command); child.is_some()) {
-        return Ok(SdkCommand::Llvm(rstd_try(llvm.decode(**child))));
+        return Ok(DistributionCommand::Llvm(rstd_try(llvm.decode(**child))));
     }
+    return Err(CliDecodeError::CommandMismatch("toolchain"_Str));
+}
+
+auto SdkSchema::decode(const Matches& matches) const
+    -> Result<DistributionCommand, CliDecodeError> {
     if (auto child = matches.subcommand_matches(android_ndk.command); child.is_some()) {
-        return Ok(SdkCommand::AndroidNdk(rstd_try(android_ndk.decode(**child))));
+        return Ok(DistributionCommand::AndroidNdk(rstd_try(android_ndk.decode(**child))));
     }
     if (auto child = matches.subcommand_matches(windows.command); child.is_some()) {
-        return Ok(SdkCommand::Windows(rstd_try(windows.decode(**child))));
+        return Ok(DistributionCommand::Windows(rstd_try(windows.decode(**child))));
     }
     return Err(CliDecodeError::CommandMismatch("sdk"_Str));
 }
@@ -2299,9 +2325,13 @@ auto decode_command(const CliSchema& schema, const Matches& matches)
         auto command = rstd_try(schema.config.decode(**child));
         return Ok(CliCommand::Config(rstd::move(command)));
     }
+    if (auto child = matches.subcommand_matches(schema.toolchain.command); child.is_some()) {
+        auto command = rstd_try(schema.toolchain.decode(**child));
+        return Ok(CliCommand::Distribution(rstd::move(command)));
+    }
     if (auto child = matches.subcommand_matches(schema.sdk.command); child.is_some()) {
         auto command = rstd_try(schema.sdk.decode(**child));
-        return Ok(CliCommand::Sdk(rstd::move(command)));
+        return Ok(CliCommand::Distribution(rstd::move(command)));
     }
     if (auto child = matches.subcommand_matches(schema.registry.command); child.is_some()) {
         auto command = rstd_try(schema.registry.decode(**child));

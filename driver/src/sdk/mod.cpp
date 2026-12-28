@@ -188,7 +188,7 @@ auto canonical_sdk_version(ref<str> value) -> lito::SdkResult<lito::LlvmVersion>
     auto canonical = rstd::format("{}.{}.{}", parsed->major, parsed->minor, parsed->patch);
     if (canonical.as_str() != value) {
         return Err(lito::SdkError::Message(rstd::format(
-            "LLVM SDK version '{}' is not canonical; expected '{}'", value, canonical)));
+            "LLVM toolchain version '{}' is not canonical; expected '{}'", value, canonical)));
     }
     return Ok(rstd::move(parsed).unwrap());
 }
@@ -309,7 +309,7 @@ auto installed_component_json(const InstalledRuntimeComponent& component) -> Jso
 
 auto parse_paths(const Json& value) -> lito::SdkResult<lito::LlvmSdkPaths> {
     rstd_try(sdk_known_fields(value,
-                              "LLVM SDK descriptor paths"_str,
+                              "LLVM toolchain descriptor paths"_str,
                               { "cc"_str,
                                 "cxx"_str,
                                 "linker"_str,
@@ -321,25 +321,25 @@ auto parse_paths(const Json& value) -> lito::SdkResult<lito::LlvmSdkPaths> {
                                 "clang-cpp"_str }));
     auto result = lito::LlvmSdkPaths {
         .cc = PathBuf::from(
-            rstd_try(sdk_required_string(value, "cc"_str, "LLVM SDK descriptor paths"_str))),
+            rstd_try(sdk_required_string(value, "cc"_str, "LLVM toolchain descriptor paths"_str))),
         .cxx = PathBuf::from(
-            rstd_try(sdk_required_string(value, "cxx"_str, "LLVM SDK descriptor paths"_str))),
-        .linker = PathBuf::from(
-            rstd_try(sdk_required_string(value, "linker"_str, "LLVM SDK descriptor paths"_str))),
-        .archiver = PathBuf::from(
-            rstd_try(sdk_required_string(value, "archiver"_str, "LLVM SDK descriptor paths"_str))),
-        .strip = PathBuf::from(
-            rstd_try(sdk_required_string(value, "strip"_str, "LLVM SDK descriptor paths"_str))),
-        .format = PathBuf::from(
-            rstd_try(sdk_required_string(value, "format"_str, "LLVM SDK descriptor paths"_str))),
+            rstd_try(sdk_required_string(value, "cxx"_str, "LLVM toolchain descriptor paths"_str))),
+        .linker      = PathBuf::from(rstd_try(
+            sdk_required_string(value, "linker"_str, "LLVM toolchain descriptor paths"_str))),
+        .archiver    = PathBuf::from(rstd_try(
+            sdk_required_string(value, "archiver"_str, "LLVM toolchain descriptor paths"_str))),
+        .strip       = PathBuf::from(rstd_try(
+            sdk_required_string(value, "strip"_str, "LLVM toolchain descriptor paths"_str))),
+        .format      = PathBuf::from(rstd_try(
+            sdk_required_string(value, "format"_str, "LLVM toolchain descriptor paths"_str))),
         .llvm_config = PathBuf::from(rstd_try(
-            sdk_required_string(value, "llvm-config"_str, "LLVM SDK descriptor paths"_str))),
-        .cmake       = PathBuf::from(
-            rstd_try(sdk_required_string(value, "cmake"_str, "LLVM SDK descriptor paths"_str))),
-        .clang_cpp = PathBuf::from(
-            rstd_try(sdk_required_string(value, "clang-cpp"_str, "LLVM SDK descriptor paths"_str))),
+            sdk_required_string(value, "llvm-config"_str, "LLVM toolchain descriptor paths"_str))),
+        .cmake       = PathBuf::from(rstd_try(
+            sdk_required_string(value, "cmake"_str, "LLVM toolchain descriptor paths"_str))),
+        .clang_cpp   = PathBuf::from(rstd_try(
+            sdk_required_string(value, "clang-cpp"_str, "LLVM toolchain descriptor paths"_str))),
     };
-    auto valid = lito::validate_llvm_sdk_paths(result, "LLVM SDK descriptor paths"_str);
+    auto valid = lito::validate_llvm_sdk_paths(result, "LLVM toolchain descriptor paths"_str);
     if (valid.is_err()) return Err(lito::SdkError::Catalog(rstd::move(valid).unwrap_err()));
     return Ok(rstd::move(result));
 }
@@ -486,7 +486,7 @@ auto parse_installed_component(const Json& value, ref<str> context)
 
 auto parse_descriptor(const Json& value) -> lito::SdkResult<InstalledSdkDescriptor> {
     rstd_try(sdk_known_fields(value,
-                              "LLVM SDK descriptor root"_str,
+                              "LLVM toolchain descriptor root"_str,
                               { "schema"_str,
                                 "kind"_str,
                                 "version"_str,
@@ -495,91 +495,96 @@ auto parse_descriptor(const Json& value) -> lito::SdkResult<InstalledSdkDescript
                                 "paths"_str,
                                 "certification"_str,
                                 "runtime-components"_str }));
-    auto schema = rstd_try(sdk_required_u64(value, "schema"_str, "LLVM SDK descriptor root"_str));
+    auto schema =
+        rstd_try(sdk_required_u64(value, "schema"_str, "LLVM toolchain descriptor root"_str));
     if (schema != u64(2)) {
         return Err(lito::SdkError::Message(
-            rstd::format("LLVM SDK descriptor schema {} is not supported", schema)));
+            rstd::format("LLVM toolchain descriptor schema {} is not supported", schema)));
     }
-    auto kind = rstd_try(sdk_required_string(value, "kind"_str, "LLVM SDK descriptor root"_str));
+    auto kind =
+        rstd_try(sdk_required_string(value, "kind"_str, "LLVM toolchain descriptor root"_str));
     if (kind.as_str() != "lito-llvm-sdk"_str) {
         return Err(lito::SdkError::Message(
-            rstd::format("LLVM SDK descriptor kind '{}' is not supported", kind)));
+            rstd::format("LLVM toolchain descriptor kind '{}' is not supported", kind)));
     }
     auto version =
-        rstd_try(sdk_required_string(value, "version"_str, "LLVM SDK descriptor root"_str));
+        rstd_try(sdk_required_string(value, "version"_str, "LLVM toolchain descriptor root"_str));
     auto parsed_version = lito::parse_llvm_version(version.as_str());
     if (parsed_version.is_err()) {
         return Err(lito::SdkError::Catalog(rstd::move(parsed_version).unwrap_err()));
     }
 
     auto host_value =
-        rstd_try(sdk_required_member(value, "host"_str, "LLVM SDK descriptor root"_str));
+        rstd_try(sdk_required_member(value, "host"_str, "LLVM toolchain descriptor root"_str));
     rstd_try(sdk_known_fields(
-        *host_value, "LLVM SDK descriptor host"_str, { "os"_str, "architecture"_str }));
-    auto os = rstd_try(sdk_required_string(*host_value, "os"_str, "LLVM SDK descriptor host"_str));
+        *host_value, "LLVM toolchain descriptor host"_str, { "os"_str, "architecture"_str }));
+    auto os =
+        rstd_try(sdk_required_string(*host_value, "os"_str, "LLVM toolchain descriptor host"_str));
     if (os.as_str() != "linux"_str && os.as_str() != "macos"_str && os.as_str() != "windows"_str) {
         return Err(lito::SdkError::Message(
-            rstd::format("LLVM SDK descriptor host OS '{}' is not canonical", os)));
+            rstd::format("LLVM toolchain descriptor host OS '{}' is not canonical", os)));
     }
     auto architecture_text = rstd_try(
-        sdk_required_string(*host_value, "architecture"_str, "LLVM SDK descriptor host"_str));
+        sdk_required_string(*host_value, "architecture"_str, "LLVM toolchain descriptor host"_str));
     auto architecture = lito::system::require_architecture(architecture_text.as_str());
     if (architecture.is_err()) {
         return Err(lito::SdkError::Message(rstd::format(
-            "LLVM SDK descriptor architecture '{}' is not canonical", architecture_text)));
+            "LLVM toolchain descriptor architecture '{}' is not canonical", architecture_text)));
     }
 
     auto archive =
-        rstd_try(sdk_required_member(value, "archive"_str, "LLVM SDK descriptor root"_str));
-    rstd_try(sdk_known_fields(
-        *archive, "LLVM SDK descriptor archive"_str, { "url"_str, "sha256"_str, "size"_str }));
-    auto archive_path = lito::parse::NodePath::root("LLVM SDK descriptor archive"_str);
+        rstd_try(sdk_required_member(value, "archive"_str, "LLVM toolchain descriptor root"_str));
+    rstd_try(sdk_known_fields(*archive,
+                              "LLVM toolchain descriptor archive"_str,
+                              { "url"_str, "sha256"_str, "size"_str }));
+    auto archive_path = lito::parse::NodePath::root("LLVM toolchain descriptor archive"_str);
     auto parsed_url =
         rstd_try(lito::parse::json::required_https_url(*archive, "url"_str, archive_path));
     auto parsed_sha256 = rstd_try(lito::parse::json::required_sha256(
         *archive, "sha256"_str, archive_path, lito::parse::Sha256TextMode::Canonical));
-    auto size = rstd_try(sdk_required_u64(*archive, "size"_str, "LLVM SDK descriptor archive"_str));
+    auto size =
+        rstd_try(sdk_required_u64(*archive, "size"_str, "LLVM toolchain descriptor archive"_str));
     auto archive_identity = lito::validate_llvm_sdk_archive_identity(
-        parsed_url, parsed_sha256, size, "LLVM SDK descriptor archive"_str);
+        parsed_url, parsed_sha256, size, "LLVM toolchain descriptor archive"_str);
     if (archive_identity.is_err()) {
         return Err(lito::SdkError::Catalog(rstd::move(archive_identity).unwrap_err()));
     }
     auto paths_value =
-        rstd_try(sdk_required_member(value, "paths"_str, "LLVM SDK descriptor root"_str));
+        rstd_try(sdk_required_member(value, "paths"_str, "LLVM toolchain descriptor root"_str));
     auto paths = rstd_try(parse_paths(*paths_value));
 
-    auto certification =
-        rstd_try(sdk_required_member(value, "certification"_str, "LLVM SDK descriptor root"_str));
+    auto certification = rstd_try(
+        sdk_required_member(value, "certification"_str, "LLVM toolchain descriptor root"_str));
     rstd_try(sdk_known_fields(
         *certification,
-        "LLVM SDK descriptor certification"_str,
+        "LLVM toolchain descriptor certification"_str,
         { "compiler-version"_str, "standard-library"_str, "exceptions"_str, "rtti"_str }));
     auto compiler_version = rstd_try(sdk_required_string(
-        *certification, "compiler-version"_str, "LLVM SDK descriptor certification"_str));
+        *certification, "compiler-version"_str, "LLVM toolchain descriptor certification"_str));
     if (compiler_version.as_str() != version.as_str()) {
-        return Err(lito::SdkError::Message(
-            rstd::format("LLVM SDK descriptor compiler version '{}' differs from version '{}'",
-                         compiler_version,
-                         version)));
+        return Err(lito::SdkError::Message(rstd::format(
+            "LLVM toolchain descriptor compiler version '{}' differs from version '{}'",
+            compiler_version,
+            version)));
     }
     auto standard_library_text = rstd_try(sdk_required_string(
-        *certification, "standard-library"_str, "LLVM SDK descriptor certification"_str));
+        *certification, "standard-library"_str, "LLVM toolchain descriptor certification"_str));
     auto standard_library = lito::config::parse_standard_library(standard_library_text.as_str());
     if (standard_library.is_none()) {
         return Err(lito::SdkError::Message(rstd::format(
-            "LLVM SDK descriptor standard library '{}' is invalid", standard_library_text)));
+            "LLVM toolchain descriptor standard library '{}' is invalid", standard_library_text)));
     }
     auto component_values = rstd_try(
-        sdk_required_array(value, "runtime-components"_str, "LLVM SDK descriptor root"_str));
+        sdk_required_array(value, "runtime-components"_str, "LLVM toolchain descriptor root"_str));
     auto components = Vec<InstalledRuntimeComponent>::with_capacity(component_values->len());
     for (usize index {}; index < component_values->len(); ++index) {
         auto component = rstd_try(parse_installed_component(
             (*component_values)[index],
-            rstd::format("LLVM SDK descriptor runtime-components[{}]", index).as_str()));
+            rstd::format("LLVM toolchain descriptor runtime-components[{}]", index).as_str()));
         for (const auto& existing : components) {
             if (existing.name == component.name.as_str()) {
                 return Err(lito::SdkError::Message(rstd::format(
-                    "LLVM SDK descriptor repeats runtime component '{}'", component.name)));
+                    "LLVM toolchain descriptor repeats runtime component '{}'", component.name)));
             }
         }
         components.push(rstd::move(component));
@@ -599,10 +604,12 @@ auto parse_descriptor(const Json& value) -> lito::SdkResult<InstalledSdkDescript
             lito::LlvmSdkCertification {
                 .compiler_version = rstd::move(compiler_version),
                 .standard_library = *standard_library,
-                .exceptions       = rstd_try(sdk_required_bool(
-                    *certification, "exceptions"_str, "LLVM SDK descriptor certification"_str)),
-                .rtti             = rstd_try(sdk_required_bool(
-                    *certification, "rtti"_str, "LLVM SDK descriptor certification"_str)),
+                .exceptions =
+                    rstd_try(sdk_required_bool(*certification,
+                                               "exceptions"_str,
+                                               "LLVM toolchain descriptor certification"_str)),
+                .rtti = rstd_try(sdk_required_bool(
+                    *certification, "rtti"_str, "LLVM toolchain descriptor certification"_str)),
             },
         .components = rstd::move(components),
     });
@@ -617,16 +624,17 @@ auto load_descriptor(ref<rstd::path::Path> prefix)
         if (error.kind() == rstd::io::error::ErrorKind { rstd::io::error::ErrorKind::NotFound }) {
             return Ok(None());
         }
-        return Err(lito::SdkError::Io(
-            "inspect LLVM SDK descriptor"_Str, PathBuf::from(path.as_path()), rstd::move(error)));
+        return Err(lito::SdkError::Io("inspect LLVM toolchain descriptor"_Str,
+                                      PathBuf::from(path.as_path()),
+                                      rstd::move(error)));
     }
     if (! metadata->is_file() || metadata->is_symlink()) {
-        return Err(lito::SdkError::Message(
-            rstd::format("LLVM SDK descriptor '{}' must be an ordinary file", path.as_path())));
+        return Err(lito::SdkError::Message(rstd::format(
+            "LLVM toolchain descriptor '{}' must be an ordinary file", path.as_path())));
     }
     auto contents = rstd::fs::read_to_string(path.as_path());
     if (contents.is_err()) {
-        return Err(lito::SdkError::Io("read LLVM SDK descriptor"_Str,
+        return Err(lito::SdkError::Io("read LLVM toolchain descriptor"_Str,
                                       PathBuf::from(path.as_path()),
                                       rstd::move(contents).unwrap_err()));
     }
@@ -855,54 +863,57 @@ auto active_state_json(const ActiveSdkState& state) -> Json {
 auto parse_active_state(const Json& value) -> lito::SdkResult<ActiveSdkState> {
     rstd_try(sdk_known_fields(
         value,
-        "LLVM SDK activation state"_str,
+        "LLVM toolchain activation state"_str,
         { "schema"_str, "kind"_str, "version"_str, "host"_str, "descriptor-sha256"_str }));
-    auto schema = rstd_try(sdk_required_u64(value, "schema"_str, "LLVM SDK activation state"_str));
+    auto schema =
+        rstd_try(sdk_required_u64(value, "schema"_str, "LLVM toolchain activation state"_str));
     if (schema != u64(1)) {
         return Err(lito::SdkError::Message(
-            rstd::format("LLVM SDK activation state schema {} is not supported", schema)));
+            rstd::format("LLVM toolchain activation state schema {} is not supported", schema)));
     }
-    auto kind = rstd_try(sdk_required_string(value, "kind"_str, "LLVM SDK activation state"_str));
+    auto kind =
+        rstd_try(sdk_required_string(value, "kind"_str, "LLVM toolchain activation state"_str));
     if (kind.as_str() != "lito-llvm-sdk-active"_str) {
         return Err(lito::SdkError::Message(
-            rstd::format("LLVM SDK activation state kind '{}' is not supported", kind)));
+            rstd::format("LLVM toolchain activation state kind '{}' is not supported", kind)));
     }
     auto version =
-        rstd_try(sdk_required_string(value, "version"_str, "LLVM SDK activation state"_str));
+        rstd_try(sdk_required_string(value, "version"_str, "LLVM toolchain activation state"_str));
     auto parsed_version = lito::parse_llvm_version(version.as_str());
     if (parsed_version.is_err()) {
         return Err(lito::SdkError::Message(
-            rstd::format("LLVM SDK activation state version '{}' is invalid: {}",
+            rstd::format("LLVM toolchain activation state version '{}' is invalid: {}",
                          version,
                          rstd::move(parsed_version).unwrap_err())));
     }
     auto canonical = rstd::format(
         "{}.{}.{}", parsed_version->major, parsed_version->minor, parsed_version->patch);
     if (canonical.as_str() != version.as_str()) {
-        return Err(lito::SdkError::Message(
-            rstd::format("LLVM SDK activation state version '{}' is not canonical; expected '{}'",
-                         version,
-                         canonical)));
+        return Err(lito::SdkError::Message(rstd::format(
+            "LLVM toolchain activation state version '{}' is not canonical; expected '{}'",
+            version,
+            canonical)));
     }
     auto host_value =
-        rstd_try(sdk_required_member(value, "host"_str, "LLVM SDK activation state"_str));
+        rstd_try(sdk_required_member(value, "host"_str, "LLVM toolchain activation state"_str));
     rstd_try(sdk_known_fields(
-        *host_value, "LLVM SDK activation state host"_str, { "os"_str, "architecture"_str }));
-    auto os =
-        rstd_try(sdk_required_string(*host_value, "os"_str, "LLVM SDK activation state host"_str));
+        *host_value, "LLVM toolchain activation state host"_str, { "os"_str, "architecture"_str }));
+    auto os = rstd_try(
+        sdk_required_string(*host_value, "os"_str, "LLVM toolchain activation state host"_str));
     if (os.as_str() != "linux"_str && os.as_str() != "macos"_str && os.as_str() != "windows"_str) {
         return Err(lito::SdkError::Message(
-            rstd::format("LLVM SDK activation state host OS '{}' is not canonical", os)));
+            rstd::format("LLVM toolchain activation state host OS '{}' is not canonical", os)));
     }
-    auto architecture_text = rstd_try(
-        sdk_required_string(*host_value, "architecture"_str, "LLVM SDK activation state host"_str));
-    auto architecture = lito::system::require_architecture(architecture_text.as_str());
+    auto architecture_text = rstd_try(sdk_required_string(
+        *host_value, "architecture"_str, "LLVM toolchain activation state host"_str));
+    auto architecture      = lito::system::require_architecture(architecture_text.as_str());
     if (architecture.is_err()) {
-        return Err(lito::SdkError::Message(rstd::format(
-            "LLVM SDK activation state architecture '{}' is not canonical", architecture_text)));
+        return Err(lito::SdkError::Message(
+            rstd::format("LLVM toolchain activation state architecture '{}' is not canonical",
+                         architecture_text)));
     }
     auto identity = rstd_try(
-        sdk_required_string(value, "descriptor-sha256"_str, "LLVM SDK activation state"_str));
+        sdk_required_string(value, "descriptor-sha256"_str, "LLVM toolchain activation state"_str));
     return Ok(ActiveSdkState {
         .version = rstd::move(version),
         .host =
@@ -911,7 +922,7 @@ auto parse_active_state(const Json& value) -> lito::SdkResult<ActiveSdkState> {
                 .os           = rstd::move(os),
             },
         .descriptor_sha256 = rstd_try(descriptor_sha256(
-            identity.as_str(), "LLVM SDK activation state descriptor-sha256"_str)),
+            identity.as_str(), "LLVM toolchain activation state descriptor-sha256"_str)),
     });
 }
 
@@ -922,7 +933,7 @@ auto active_marker_present(const SdkStoreLayout& layout) -> lito::SdkResult<bool
     if (error.kind() == rstd::io::error::ErrorKind { rstd::io::error::ErrorKind::NotFound }) {
         return Ok(false);
     }
-    return Err(lito::SdkError::Io("inspect LLVM SDK activation state"_Str,
+    return Err(lito::SdkError::Io("inspect LLVM toolchain activation state"_Str,
                                   PathBuf::from(layout.active.as_path()),
                                   rstd::move(error)));
 }
@@ -934,7 +945,7 @@ auto inspect_active_state(const SdkStoreLayout& layout) -> lito::SdkResult<Activ
         if (error.kind() == rstd::io::error::ErrorKind { rstd::io::error::ErrorKind::NotFound }) {
             return Ok(ActiveStateInspection {});
         }
-        return Err(lito::SdkError::Io("inspect LLVM SDK activation state"_Str,
+        return Err(lito::SdkError::Io("inspect LLVM toolchain activation state"_Str,
                                       PathBuf::from(layout.active.as_path()),
                                       rstd::move(error)));
     }
@@ -947,7 +958,7 @@ auto inspect_active_state(const SdkStoreLayout& layout) -> lito::SdkResult<Activ
     }
     auto contents = rstd::fs::read_to_string(layout.active.as_path());
     if (contents.is_err()) {
-        return Err(lito::SdkError::Io("read LLVM SDK activation state"_Str,
+        return Err(lito::SdkError::Io("read LLVM toolchain activation state"_Str,
                                       PathBuf::from(layout.active.as_path()),
                                       rstd::move(contents).unwrap_err()));
     }
@@ -986,7 +997,7 @@ auto write_active_state(const SdkStoreLayout& layout, const ActiveSdkState& stat
     text.push_ascii('\n');
     auto written = rstd::fs::write_atomic(layout.active.as_path(), text.as_str().as_bytes());
     if (written.is_err()) {
-        return Err(lito::SdkError::Io("write LLVM SDK activation state"_Str,
+        return Err(lito::SdkError::Io("write LLVM toolchain activation state"_Str,
                                       PathBuf::from(layout.active.as_path()),
                                       rstd::move(written).unwrap_err()));
     }
@@ -996,7 +1007,7 @@ auto write_active_state(const SdkStoreLayout& layout, const ActiveSdkState& stat
 auto remove_active_state(const SdkStoreLayout& layout) -> lito::SdkResult<empty> {
     auto removed = rstd::fs::remove_file(layout.active.as_path());
     if (removed.is_err()) {
-        return Err(lito::SdkError::Io("remove LLVM SDK activation state"_Str,
+        return Err(lito::SdkError::Io("remove LLVM toolchain activation state"_Str,
                                       PathBuf::from(layout.active.as_path()),
                                       rstd::move(removed).unwrap_err()));
     }
@@ -1006,76 +1017,76 @@ auto remove_active_state(const SdkStoreLayout& layout) -> lito::SdkResult<empty>
 auto validate_sdk_prefix(ref<rstd::path::Path> prefix) -> lito::SdkResult<empty> {
     auto metadata = rstd::fs::symlink_metadata(prefix);
     if (metadata.is_err()) {
-        return Err(lito::SdkError::Io("inspect LLVM SDK prefix"_Str,
+        return Err(lito::SdkError::Io("inspect LLVM toolchain prefix"_Str,
                                       PathBuf::from(prefix),
                                       rstd::move(metadata).unwrap_err()));
     }
     if (! metadata->is_dir() || metadata->is_symlink()) {
         return Err(lito::SdkError::Message(
-            rstd::format("LLVM SDK prefix '{}' must be a real directory", prefix)));
+            rstd::format("LLVM toolchain prefix '{}' must be a real directory", prefix)));
     }
     return Ok(empty {});
 }
 
-auto active_tool_path(ref<rstd::path::Path> prefix, ref<rstd::path::Path> relative, ref<str> name)
+auto llvm_tool_path(ref<rstd::path::Path> prefix, ref<rstd::path::Path> relative, ref<str> name)
     -> lito::SdkResult<PathBuf> {
     auto path     = PathBuf::from(prefix).join(relative);
     auto metadata = rstd::fs::metadata(path.as_path());
     if (metadata.is_err()) {
         return Err(
-            lito::SdkError::Io((rstd::format("inspect active LLVM SDK {}", name).as_str()).into(),
+            lito::SdkError::Io((rstd::format("inspect LLVM toolchain {}", name).as_str()).into(),
                                PathBuf::from(path.as_path()),
                                rstd::move(metadata).unwrap_err()));
     }
     if (! metadata->is_file()) {
         return Err(lito::SdkError::Message(
-            rstd::format("active LLVM SDK {} '{}' is not a file", name, path.as_path())));
+            rstd::format("LLVM toolchain {} '{}' is not a file", name, path.as_path())));
     }
     auto canonical_prefix = rstd::fs::canonicalize(prefix);
     if (canonical_prefix.is_err()) {
-        return Err(lito::SdkError::Io("resolve active LLVM SDK prefix"_Str,
+        return Err(lito::SdkError::Io("resolve LLVM toolchain prefix"_Str,
                                       PathBuf::from(prefix),
                                       rstd::move(canonical_prefix).unwrap_err()));
     }
     auto canonical = rstd::fs::canonicalize(path.as_path());
     if (canonical.is_err()) {
         return Err(
-            lito::SdkError::Io((rstd::format("resolve active LLVM SDK {}", name).as_str()).into(),
+            lito::SdkError::Io((rstd::format("resolve LLVM toolchain {}", name).as_str()).into(),
                                PathBuf::from(path.as_path()),
                                rstd::move(canonical).unwrap_err()));
     }
     if (canonical->as_path().strip_prefix(canonical_prefix->as_path()).is_none()) {
         return Err(lito::SdkError::Message(rstd::format(
-            "active LLVM SDK {} '{}' resolves outside prefix '{}'", name, path.as_path(), prefix)));
+            "LLVM toolchain {} '{}' resolves outside prefix '{}'", name, path.as_path(), prefix)));
     }
     return Ok(rstd::move(path));
 }
 
-auto active_project_defaults(ref<rstd::path::Path> prefix, const InstalledSdkDescriptor& descriptor)
+auto llvm_project_defaults(ref<rstd::path::Path> prefix, const InstalledSdkDescriptor& descriptor)
     -> lito::SdkResult<lito::config::ProjectConfigDefaults> {
     auto tools  = lito::tools::ToolSpec {};
-    tools.strip = rstd_try(active_tool_path(prefix, descriptor.paths.strip.as_path(), "strip"_str));
+    tools.strip = rstd_try(llvm_tool_path(prefix, descriptor.paths.strip.as_path(), "strip"_str));
     tools.mark_configured(lito::tools::Tool::Strip);
     tools.clang_format =
-        rstd_try(active_tool_path(prefix, descriptor.paths.format.as_path(), "format"_str));
+        rstd_try(llvm_tool_path(prefix, descriptor.paths.format.as_path(), "format"_str));
     tools.mark_configured(lito::tools::Tool::ClangFormat);
     return Ok(lito::config::ProjectConfigDefaults {
         .tools = rstd::move(tools),
         .toolchain =
             lito::config::ToolchainSpec {
                 .cc = rstd_try(
-                    active_tool_path(prefix, descriptor.paths.cc.as_path(), "C compiler"_str)),
+                    llvm_tool_path(prefix, descriptor.paths.cc.as_path(), "C compiler"_str)),
                 .cxx = rstd_try(
-                    active_tool_path(prefix, descriptor.paths.cxx.as_path(), "C++ compiler"_str)),
+                    llvm_tool_path(prefix, descriptor.paths.cxx.as_path(), "C++ compiler"_str)),
                 .ld = rstd_try(
-                    active_tool_path(prefix, descriptor.paths.linker.as_path(), "linker"_str)),
+                    llvm_tool_path(prefix, descriptor.paths.linker.as_path(), "linker"_str)),
                 .ar = rstd_try(
-                    active_tool_path(prefix, descriptor.paths.archiver.as_path(), "archiver"_str)),
+                    llvm_tool_path(prefix, descriptor.paths.archiver.as_path(), "archiver"_str)),
             },
     });
 }
 
-struct ResolvedActiveSdk {
+struct ResolvedLlvmToolchain {
     String                              version;
     String                              host;
     PathBuf                             prefix;
@@ -1083,30 +1094,31 @@ struct ResolvedActiveSdk {
     lito::config::ProjectConfigDefaults defaults;
 };
 
-auto resolve_installed_sdk(const SdkStoreLayout&         layout,
-                           ref<str>                      version,
-                           const lito::system::HostInfo& current_host)
-    -> lito::SdkResult<ResolvedActiveSdk> {
-    auto prefix = layout.version(version);
+auto resolve_llvm_prefix(PathBuf                       prefix,
+                         Option<ref<str>>              requested,
+                         const lito::system::HostInfo& current_host)
+    -> lito::SdkResult<ResolvedLlvmToolchain> {
     rstd_try(validate_sdk_prefix(prefix.as_path()));
     auto loaded = rstd_try(load_descriptor(prefix.as_path()));
     if (loaded.is_none()) {
         return Err(lito::SdkError::Message(
-            rstd::format("LLVM SDK '{}' is missing sdk.json", prefix.as_path())));
+            rstd::format("LLVM toolchain '{}' is missing sdk.json", prefix.as_path())));
     }
-    auto descriptor = rstd::move(loaded).unwrap();
-    if (descriptor.version.as_str() != version) {
-        return Err(lito::SdkError::Message(
-            rstd::format("LLVM SDK descriptor version '{}' differs from requested version '{}'",
-                         descriptor.version,
-                         version)));
+    auto       descriptor = rstd::move(loaded).unwrap();
+    const auto version    = descriptor.version.as_str();
+    if (requested.is_some() && version != *requested) {
+        return Err(lito::SdkError::Message(rstd::format(
+            "LLVM toolchain descriptor version '{}' differs from requested version '{}'",
+            descriptor.version,
+            *requested)));
     }
     if (descriptor.host.os != current_host.os.as_str() ||
         descriptor.host.architecture != current_host.architecture) {
-        return Err(lito::SdkError::Message(rstd::format("LLVM SDK {} is for {}, current host is {}",
-                                                        version,
-                                                        host_text(descriptor.host).as_str(),
-                                                        host_text(current_host).as_str())));
+        return Err(
+            lito::SdkError::Message(rstd::format("LLVM toolchain {} is for {}, current host is {}",
+                                                 version,
+                                                 host_text(descriptor.host).as_str(),
+                                                 host_text(current_host).as_str())));
     }
     auto catalog = lito::load_embedded_llvm_sdk_catalog();
     if (catalog.is_err()) {
@@ -1118,12 +1130,13 @@ auto resolve_installed_sdk(const SdkStoreLayout&         layout,
         if (artifact.is_some() &&
             ! descriptor_matches(descriptor, *catalog, **release, **artifact)) {
             return Err(lito::SdkError::Message(rstd::format(
-                "LLVM SDK {} installed artifact identity differs from repository data", version)));
+                "LLVM toolchain {} installed artifact identity differs from repository data",
+                version)));
         }
     }
     rstd_try(validate_installed_components(prefix.as_path(), descriptor.components));
-    auto defaults = rstd_try(active_project_defaults(prefix.as_path(), descriptor));
-    return Ok(ResolvedActiveSdk {
+    auto defaults = rstd_try(llvm_project_defaults(prefix.as_path(), descriptor));
+    return Ok(ResolvedLlvmToolchain {
         .version           = descriptor.version.clone(),
         .host              = host_text(descriptor.host),
         .prefix            = rstd::move(prefix),
@@ -1132,21 +1145,28 @@ auto resolve_installed_sdk(const SdkStoreLayout&         layout,
     });
 }
 
+auto resolve_installed_sdk(const SdkStoreLayout&         layout,
+                           ref<str>                      version,
+                           const lito::system::HostInfo& current_host)
+    -> lito::SdkResult<ResolvedLlvmToolchain> {
+    return resolve_llvm_prefix(layout.version(version), Some(version), current_host);
+}
+
 auto resolve_active_state(const SdkStoreLayout&         layout,
                           const ActiveSdkState&         state,
                           const lito::system::HostInfo& current_host)
-    -> lito::SdkResult<ResolvedActiveSdk> {
+    -> lito::SdkResult<ResolvedLlvmToolchain> {
     if (state.host.os != current_host.os.as_str() ||
         state.host.architecture != current_host.architecture) {
-        return Err(
-            lito::SdkError::Message(rstd::format("active LLVM SDK is for {}, current host is {}",
-                                                 host_text(state.host).as_str(),
-                                                 host_text(current_host).as_str())));
+        return Err(lito::SdkError::Message(
+            rstd::format("active LLVM toolchain is for {}, current host is {}",
+                         host_text(state.host).as_str(),
+                         host_text(current_host).as_str())));
     }
     auto resolved = rstd_try(resolve_installed_sdk(layout, state.version.as_str(), current_host));
     if (resolved.descriptor_sha256 != state.descriptor_sha256.as_str()) {
         return Err(lito::SdkError::Message(rstd::format(
-            "active LLVM SDK {} descriptor differs from activation state", state.version)));
+            "LLVM toolchain {} descriptor differs from activation state", state.version)));
     }
     return Ok(rstd::move(resolved));
 }
@@ -1160,16 +1180,17 @@ auto cleanup_removing_entry(const SdkStoreLayout& layout, ref<str> version)
         if (error.kind() == rstd::io::error::ErrorKind { rstd::io::error::ErrorKind::NotFound }) {
             return Ok(false);
         }
-        return Err(lito::SdkError::Io(
-            "inspect removing LLVM SDK"_Str, PathBuf::from(path.as_path()), rstd::move(error)));
+        return Err(lito::SdkError::Io("inspect removing LLVM toolchain"_Str,
+                                      PathBuf::from(path.as_path()),
+                                      rstd::move(error)));
     }
     if (! metadata->is_dir() || metadata->is_symlink()) {
-        return Err(lito::SdkError::Message(
-            rstd::format("removing LLVM SDK entry '{}' must be a real directory", path.as_path())));
+        return Err(lito::SdkError::Message(rstd::format(
+            "removing LLVM toolchain entry '{}' must be a real directory", path.as_path())));
     }
     auto removed = rstd::fs::remove_dir_all(path.as_path());
     if (removed.is_err()) {
-        return Err(lito::SdkError::Io("remove LLVM SDK tombstone"_Str,
+        return Err(lito::SdkError::Io("remove LLVM toolchain tombstone"_Str,
                                       PathBuf::from(path.as_path()),
                                       rstd::move(removed).unwrap_err()));
     }
@@ -1177,7 +1198,7 @@ auto cleanup_removing_entry(const SdkStoreLayout& layout, ref<str> version)
 }
 
 struct SdkAcquisitionObserver {
-    lito::config::SdkKind      sdk { lito::config::SdkKind::Llvm };
+    lito::DistributionKind     sdk { lito::DistributionKind::Llvm };
     ref<str>                   version;
     Option<lito::SdkEventSink> sink;
 };
@@ -1236,11 +1257,11 @@ public:
     auto extract(const Archive&             archive,
                  SdkAcquisitionObserver     observer,
                  lito::tools::ToolResolver& resolver) -> lito::SdkResult<PathBuf> {
-        const auto android = observer.sdk == lito::config::SdkKind::AndroidNdk;
-        const auto windows = observer.sdk == lito::config::SdkKind::Windows;
+        const auto android = observer.sdk == lito::DistributionKind::AndroidNdk;
+        const auto windows = observer.sdk == lito::DistributionKind::Windows;
         const auto command = windows   ? "sdk windows install"_str
                              : android ? "sdk android-ndk install"_str
-                                       : "sdk install"_str;
+                                       : "toolchain llvm install"_str;
         const auto label   = windows   ? "windows-compiler-runtime"_str
                              : android ? "android-ndk"_str
                                        : "llvm-sdk"_str;
@@ -1306,7 +1327,7 @@ auto emit_sdk_event(const Option<lito::SdkEventSink>& observer,
                     ref<str>                          version,
                     ref<str>                          source,
                     ref<rstd::path::Path>             destination,
-                    lito::config::SdkKind             sdk = lito::config::SdkKind::Llvm) -> void {
+                    lito::DistributionKind            sdk = lito::DistributionKind::Llvm) -> void {
     if (observer.is_none() || observer->notify == nullptr) return;
     observer->notify(observer->context,
                      lito::SdkEvent {
@@ -1484,7 +1505,6 @@ auto install_runtime_component(const lito::LlvmSdkRuntimeComponent&            c
                     .language_standard = "c++20"_Str,
                 },
             .profile  = Some(rstd::move(profile).unwrap()),
-            .locked   = true,
             .observer = Some(lito::BuildEventSink {
                 .context = rstd::addressof(build_observer),
                 .notify  = observe_component_build,
@@ -1554,7 +1574,7 @@ auto install_runtime_component(const lito::LlvmSdkRuntimeComponent&            c
     }
     if (toolchain->ld_path().starts_with(sdk_root)) {
         return Err(lito::SdkError::Message(
-            "bootstrap linker must not come from the LLVM SDK being installed"_Str));
+            "bootstrap linker must not come from the LLVM toolchain being installed"_Str));
     }
     auto archiver_version = rstd_try(
         sdk_tool_version(toolchain->ar_path(), "bootstrap archiver --version"_str, environment));
@@ -1581,6 +1601,8 @@ auto install_runtime_component(const lito::LlvmSdkRuntimeComponent&            c
         .soname            = component.soname.clone(),
         .version_script    = rstd::move(version_script),
         .working_directory = component_root.clone(),
+        // Upstream libxml2.syms includes optional modules omitted by the minimal build.
+        .allow_missing_version_symbols = true,
     });
     if (linked.is_err()) return Err(lito::SdkError::Toolchain(rstd::move(linked).unwrap_err()));
     auto link_identity = rstd_try(licrypto::sha256_hex(linked->link_identity.as_str()));
@@ -1689,23 +1711,24 @@ auto scan_installed(const SdkStoreLayout& layout, const lito::system::HostInfo& 
         if (error.kind() == rstd::io::error::ErrorKind { rstd::io::error::ErrorKind::NotFound }) {
             return Ok(rstd::move(result));
         }
-        return Err(lito::SdkError::Io(
-            "inspect LLVM SDK store"_Str, PathBuf::from(layout.root.as_path()), rstd::move(error)));
+        return Err(lito::SdkError::Io("inspect LLVM toolchain store"_Str,
+                                      PathBuf::from(layout.root.as_path()),
+                                      rstd::move(error)));
     }
     if (! metadata->is_dir() || metadata->is_symlink()) {
-        return Err(lito::SdkError::Message(
-            rstd::format("LLVM SDK store '{}' must be a real directory", layout.root.as_path())));
+        return Err(lito::SdkError::Message(rstd::format(
+            "LLVM toolchain store '{}' must be a real directory", layout.root.as_path())));
     }
     auto opened = rstd::fs::read_dir(layout.root.as_path());
     if (opened.is_err()) {
-        return Err(lito::SdkError::Io("read LLVM SDK store"_Str,
+        return Err(lito::SdkError::Io("read LLVM toolchain store"_Str,
                                       PathBuf::from(layout.root.as_path()),
                                       rstd::move(opened).unwrap_err()));
     }
     auto entries = rstd::move(opened).unwrap();
     for (auto next : entries) {
         if (next.is_err()) {
-            return Err(lito::SdkError::Io("read LLVM SDK store"_Str,
+            return Err(lito::SdkError::Io("read LLVM toolchain store"_Str,
                                           PathBuf::from(layout.root.as_path()),
                                           rstd::move(next).unwrap_err()));
         }
@@ -1715,7 +1738,7 @@ auto scan_installed(const SdkStoreLayout& layout, const lito::system::HostInfo& 
         auto path = entry.path();
         auto type = entry.file_type();
         if (type.is_err()) {
-            return Err(lito::SdkError::Io("inspect LLVM SDK entry"_Str,
+            return Err(lito::SdkError::Io("inspect LLVM toolchain entry"_Str,
                                           PathBuf::from(path.as_path()),
                                           rstd::move(type).unwrap_err()));
         }
@@ -1823,11 +1846,11 @@ auto active_list_selection(const SdkStoreLayout& layout, const lito::system::Hos
 namespace lito
 {
 
-ActiveSdkLease::ActiveSdkLease(String                              version,
-                               String                              host,
-                               PathBuf                             prefix,
-                               lito::config::ProjectConfigDefaults defaults,
-                               rstd::fs::FileLock                  lock) noexcept
+LlvmToolchainLease::LlvmToolchainLease(String                              version,
+                                       String                              host,
+                                       PathBuf                             prefix,
+                                       lito::config::ProjectConfigDefaults defaults,
+                                       Option<rstd::fs::FileLock>          lock) noexcept
     : m_version(rstd::move(version)),
       m_host(rstd::move(host)),
       m_prefix(rstd::move(prefix)),
@@ -1835,7 +1858,7 @@ ActiveSdkLease::ActiveSdkLease(String                              version,
       m_lock(rstd::move(lock)) {
 }
 
-auto ActiveSdkLease::project_defaults() const -> lito::config::ProjectConfigDefaults {
+auto LlvmToolchainLease::project_defaults() const -> lito::config::ProjectConfigDefaults {
     return m_defaults.clone();
 }
 
@@ -1899,7 +1922,7 @@ auto list_llvm_sdks() -> SdkResult<SdkListSummary> {
         }
         if (! matched) {
             active.issue = Some(rstd::format(
-                "active LLVM SDK {} is missing from installed inventory", *active.version));
+                "LLVM toolchain {} is missing from installed inventory", *active.version));
         }
     }
     sort_list_entries(entries);
@@ -1921,7 +1944,7 @@ auto activate_llvm_sdk(SdkActivateRequest request) -> SdkResult<SdkActivateSumma
     if (current.exists && ! current.removable) {
         return Err(lito::SdkError::Message(current.issue.is_some()
                                                ? rstd::move(current.issue).unwrap()
-                                               : "LLVM SDK activation state is invalid"_Str));
+                                               : "LLVM toolchain activation state is invalid"_Str));
     }
     auto version_lock = rstd_try(
         acquire_version_lock(layout, request.version.as_str(), rstd::fs::FileLockMode::Shared));
@@ -1961,7 +1984,7 @@ auto deactivate_llvm_sdk() -> SdkResult<SdkDeactivateSummary> {
     if (! current.removable) {
         return Err(lito::SdkError::Message(current.issue.is_some()
                                                ? rstd::move(current.issue).unwrap()
-                                               : "LLVM SDK activation state is invalid"_Str));
+                                               : "LLVM toolchain activation state is invalid"_Str));
     }
     auto summary = SdkDeactivateSummary {
         .invalid_state = current.state.is_none(),
@@ -1975,7 +1998,7 @@ auto deactivate_llvm_sdk() -> SdkResult<SdkDeactivateSummary> {
     return Ok(rstd::move(summary));
 }
 
-auto acquire_active_llvm_sdk() -> SdkResult<Option<ActiveSdkLease>> {
+auto acquire_active_llvm_sdk() -> SdkResult<Option<LlvmToolchainLease>> {
     auto layout = rstd_try(sdk_store_layout("llvm"_str));
     if (! rstd_try(active_marker_present(layout))) return Ok(None());
     auto active_lock = rstd_try(acquire_active_lock(layout, rstd::fs::FileLockMode::Shared));
@@ -1990,11 +2013,68 @@ auto acquire_active_llvm_sdk() -> SdkResult<Option<ActiveSdkLease>> {
     auto version_lock = rstd_try(acquire_version_lock(
         layout, current.state->version.as_str(), rstd::fs::FileLockMode::Shared));
     auto resolved     = rstd_try(resolve_active_state(layout, *current.state, *host));
-    return Ok(Some(ActiveSdkLease(rstd::move(resolved.version),
-                                  rstd::move(resolved.host),
-                                  rstd::move(resolved.prefix),
-                                  rstd::move(resolved.defaults),
-                                  rstd::move(version_lock))));
+    return Ok(Some(LlvmToolchainLease(rstd::move(resolved.version),
+                                      rstd::move(resolved.host),
+                                      rstd::move(resolved.prefix),
+                                      rstd::move(resolved.defaults),
+                                      Some(rstd::move(version_lock)))));
+}
+
+auto acquire_llvm_toolchain(const config::DistributionSource& source)
+    -> SdkResult<LlvmToolchainLease> {
+    auto host = lito::system::detect_host_info();
+    if (host.is_err()) return Err(SdkError::Platform(rstd::move(host).unwrap_err()));
+    auto lock      = Option<rstd::fs::FileLock> {};
+    auto prefix    = PathBuf {};
+    auto requested = Option<ref<str>> {};
+    if (source.is_Managed()) {
+        auto version = source.as_Managed().version.as_str();
+        (void)rstd_try(canonical_sdk_version(version));
+        auto layout = rstd_try(sdk_store_layout("llvm"_str));
+        lock =
+            Some(rstd_try(acquire_version_lock(layout, version, rstd::fs::FileLockMode::Shared)));
+        prefix    = layout.version(version);
+        requested = Some(version);
+    } else {
+        prefix = source.as_Directory().path.clone();
+    }
+    auto resolved = rstd_try(resolve_llvm_prefix(rstd::move(prefix), requested, *host));
+    return Ok(LlvmToolchainLease(rstd::move(resolved.version),
+                                 rstd::move(resolved.host),
+                                 rstd::move(resolved.prefix),
+                                 rstd::move(resolved.defaults),
+                                 rstd::move(lock)));
+}
+
+auto resolve_project_toolchains(config::ProjectConfig& project, bool build_command)
+    -> SdkResult<ProjectToolchainLeases> {
+    auto       leases = ProjectToolchainLeases {};
+    const bool pinned = project.llvm.is_some();
+    if (pinned) {
+        leases.llvm = Some(rstd_try(acquire_llvm_toolchain(*project.llvm)));
+    } else {
+        leases.llvm = rstd_try(acquire_active_llvm_sdk());
+    }
+    if (leases.llvm.is_some()) {
+        auto  defaults   = leases.llvm->project_defaults();
+        auto& host_tools = project.tools;
+        auto& spec       = project.toolchain;
+        if (! host_tools.explicitly_configured(tools::Tool::Strip)) {
+            host_tools.strip = rstd::move(defaults.tools.strip);
+            host_tools.mark_configured(tools::Tool::Strip);
+        }
+        if (! host_tools.explicitly_configured(tools::Tool::ClangFormat)) {
+            host_tools.clang_format = rstd::move(defaults.tools.clang_format);
+            host_tools.mark_configured(tools::Tool::ClangFormat);
+        }
+        spec.apply_llvm_defaults(rstd::move(defaults.toolchain), pinned);
+    }
+    if (build_command && project.build_target.is_Android() && project.toolchain.sdk.is_none()) {
+        leases.android = rstd_try(acquire_active_android_ndk());
+        if (leases.android.is_some())
+            project.toolchain.sdk = leases.android->project_defaults().toolchain.sdk;
+    }
+    return Ok(rstd::move(leases));
 }
 
 auto uninstall_llvm_sdk(SdkUninstallRequest request) -> SdkResult<SdkUninstallSummary> {
@@ -2009,9 +2089,10 @@ auto uninstall_llvm_sdk(SdkUninstallRequest request) -> SdkResult<SdkUninstallSu
 
     auto current = rstd_try(inspect_active_state(layout));
     if (current.issue.is_some()) {
-        return Err(lito::SdkError::Message(rstd::format(
-            "LLVM SDK activation state is invalid; run 'lito sdk deactivate' first: {}",
-            *current.issue)));
+        return Err(
+            lito::SdkError::Message(rstd::format("LLVM toolchain activation state is invalid; run "
+                                                 "'lito toolchain llvm deactivate' first: {}",
+                                                 *current.issue)));
     }
 
     auto was_active = current.state.is_some() && current.state->version == request.version.as_str();
@@ -2030,15 +2111,15 @@ auto uninstall_llvm_sdk(SdkUninstallRequest request) -> SdkResult<SdkUninstallSu
                 });
             }
             return Err(lito::SdkError::Message(
-                rstd::format("LLVM SDK version '{}' is not installed", request.version)));
+                rstd::format("LLVM toolchain version '{}' is not installed", request.version)));
         }
-        return Err(lito::SdkError::Io("inspect LLVM SDK uninstall target"_Str,
+        return Err(lito::SdkError::Io("inspect LLVM toolchain uninstall target"_Str,
                                       PathBuf::from(prefix.as_path()),
                                       rstd::move(error)));
     }
     if (! metadata->is_dir() || metadata->is_symlink()) {
         return Err(lito::SdkError::Message(rstd::format(
-            "LLVM SDK uninstall target '{}' must be a real directory", prefix.as_path())));
+            "LLVM toolchain uninstall target '{}' must be a real directory", prefix.as_path())));
     }
 
     auto invalid_entry    = false;
@@ -2065,13 +2146,13 @@ auto uninstall_llvm_sdk(SdkUninstallRequest request) -> SdkResult<SdkUninstallSu
     auto tombstone = layout.removing_area(request.version.as_str());
     auto published = rstd::fs::rename(prefix.as_path(), tombstone.as_path());
     if (published.is_err()) {
-        return Err(lito::SdkError::Io("publish LLVM SDK removal"_Str,
+        return Err(lito::SdkError::Io("publish LLVM toolchain removal"_Str,
                                       PathBuf::from(prefix.as_path()),
                                       rstd::move(published).unwrap_err()));
     }
     auto removed = rstd::fs::remove_dir_all(tombstone.as_path());
     if (removed.is_err()) {
-        return Err(lito::SdkError::Io("remove LLVM SDK tombstone"_Str,
+        return Err(lito::SdkError::Io("remove LLVM toolchain tombstone"_Str,
                                       PathBuf::from(tombstone.as_path()),
                                       rstd::move(removed).unwrap_err()));
     }
@@ -2091,16 +2172,16 @@ auto install_llvm_sdk(SdkInstallRequest request) -> SdkResult<SdkInstallSummary>
     auto release = find_llvm_sdk_release(catalog, request.version.as_str());
     if (release.is_none()) {
         return Err(lito::SdkError::Message(
-            rstd::format("LLVM SDK version '{}' is not available", request.version)));
+            rstd::format("LLVM toolchain version '{}' is not available", request.version)));
     }
     auto host = lito::system::detect_host_info();
     if (host.is_err()) return Err(SdkError::Platform(rstd::move(host).unwrap_err()));
     auto artifact = find_llvm_sdk_artifact(**release, *host);
     if (artifact.is_none()) {
-        return Err(
-            lito::SdkError::Message(rstd::format("LLVM SDK version '{}' is not available for {}",
-                                                 request.version,
-                                                 host_text(*host).as_str())));
+        return Err(lito::SdkError::Message(
+            rstd::format("LLVM toolchain version '{}' is not available for {}",
+                         request.version,
+                         host_text(*host).as_str())));
     }
     auto environment = lito::system::ResolvedProcessEnvironment::resolve(request.environment);
     if (environment.is_err()) return Err(SdkError::System(rstd::move(environment).unwrap_err()));
@@ -2115,16 +2196,16 @@ auto install_llvm_sdk(SdkInstallRequest request) -> SdkResult<SdkInstallSummary>
     if (prefix_metadata.is_ok()) {
         if (! prefix_metadata->is_dir() || prefix_metadata->is_symlink()) {
             return Err(lito::SdkError::Message(rstd::format(
-                "LLVM SDK destination '{}' is not a real directory", prefix.as_path())));
+                "LLVM toolchain destination '{}' is not a real directory", prefix.as_path())));
         }
         auto descriptor = rstd_try(load_descriptor(prefix.as_path()));
         if (descriptor.is_none()) {
             return Err(lito::SdkError::Message(rstd::format(
-                "LLVM SDK destination '{}' exists without sdk.json", prefix.as_path())));
+                "LLVM toolchain destination '{}' exists without sdk.json", prefix.as_path())));
         }
         if (! descriptor_matches(*descriptor, catalog, **release, **artifact)) {
             return Err(lito::SdkError::Message(
-                rstd::format("LLVM SDK destination '{}' conflicts with the catalog artifact",
+                rstd::format("LLVM toolchain destination '{}' conflicts with the catalog artifact",
                              prefix.as_path())));
         }
         rstd_try(validate_installed_components(prefix.as_path(), descriptor->components));
@@ -2135,7 +2216,7 @@ auto install_llvm_sdk(SdkInstallRequest request) -> SdkResult<SdkInstallSummary>
         }
         if (! certification_matches(descriptor->certification, *certification)) {
             return Err(lito::SdkError::Message(
-                rstd::format("LLVM SDK destination '{}' certification differs from sdk.json",
+                rstd::format("LLVM toolchain destination '{}' certification differs from sdk.json",
                              prefix.as_path())));
         }
         return Ok(SdkInstallSummary {
@@ -2148,7 +2229,7 @@ auto install_llvm_sdk(SdkInstallRequest request) -> SdkResult<SdkInstallSummary>
     auto prefix_error = rstd::move(prefix_metadata).unwrap_err();
     if (prefix_error.kind() !=
         rstd::io::error::ErrorKind { rstd::io::error::ErrorKind::NotFound }) {
-        return Err(lito::SdkError::Io("inspect LLVM SDK destination"_Str,
+        return Err(lito::SdkError::Io("inspect LLVM toolchain destination"_Str,
                                       PathBuf::from(prefix.as_path()),
                                       rstd::move(prefix_error)));
     }
@@ -2175,7 +2256,8 @@ auto install_llvm_sdk(SdkInstallRequest request) -> SdkResult<SdkInstallSummary>
             auto component = lito::find_llvm_sdk_runtime_component(catalog, reference.as_str());
             if (component.is_none()) {
                 return Err(lito::SdkError::Message(rstd::format(
-                    "LLVM SDK artifact references unknown runtime component '{}'", reference)));
+                    "LLVM toolchain artifact references unknown runtime component '{}'",
+                    reference)));
             }
             auto installed = install_runtime_component(**component,
                                                        *recipe,
@@ -2219,7 +2301,7 @@ auto install_llvm_sdk(SdkInstallRequest request) -> SdkResult<SdkInstallSummary>
         .components    = rstd::move(installed_components),
     };
     auto text = serialize_descriptor(descriptor);
-    rstd_try(staging.publish(root, prefix, text.as_str(), "LLVM SDK"_str));
+    rstd_try(staging.publish(root, prefix, text.as_str(), "LLVM toolchain"_str));
     return Ok(SdkInstallSummary {
         .version = rstd::move(request.version),
         .host    = host_text(*host),
@@ -2705,8 +2787,9 @@ AndroidNdkLease::AndroidNdkLease(String             version,
 
 auto AndroidNdkLease::project_defaults() const -> lito::config::ProjectConfigDefaults {
     auto toolchain = lito::config::ToolchainSpec {};
-    toolchain.sdk  = Some(lito::config::ToolchainSdkSelection::Managed(
-        lito::config::SdkKind::AndroidNdk, m_version.clone()));
+    toolchain.sdk  = Some(config::TargetSdkSelection {
+        .kind   = config::TargetSdkKind::AndroidNdk,
+        .source = config::DistributionSource::Managed(m_version.clone()) });
     return lito::config::ProjectConfigDefaults {
         .toolchain = rstd::move(toolchain),
     };
@@ -3019,7 +3102,7 @@ auto install_android_ndk(AndroidNdkInstallRequest request) -> SdkResult<SdkInsta
     auto staging      = SdkStagingDirectory(layout.staging_area(request.version.as_str(), *host));
     auto root         = rstd_try(staging.extract((**artifact).archive,
                                                  SdkAcquisitionObserver {
-                                                     .sdk     = lito::config::SdkKind::AndroidNdk,
+                                                     .sdk     = lito::DistributionKind::AndroidNdk,
                                                      .version = request.version.as_str(),
                                                      .sink    = request.observer,
                                                  },
@@ -3039,7 +3122,7 @@ auto install_android_ndk(AndroidNdkInstallRequest request) -> SdkResult<SdkInsta
                    request.version.as_str(),
                    "android-toolchain"_str,
                    root.as_path(),
-                   lito::config::SdkKind::AndroidNdk);
+                   lito::DistributionKind::AndroidNdk);
     auto certification = certify_android_ndk(*distribution, *environment);
     if (certification.is_err()) {
         return Err(SdkError::Toolchain(rstd::move(certification).unwrap_err()));
@@ -3116,7 +3199,7 @@ auto finish_removal(const PathBuf& removing) -> SdkResult<empty> {
 }
 } // namespace windows_sdk
 
-auto acquire_windows_sdk(const config::ToolchainSdkSelection& selection)
+auto acquire_windows_sdk(const config::DistributionSource& selection)
     -> SdkResult<WindowsSdkLease> {
     if (selection.is_Directory())
         return Ok(WindowsSdkLease {
@@ -3180,7 +3263,7 @@ auto install_windows_sdk(WindowsSdkInstallRequest request) -> SdkResult<SdkInsta
             *environment, request.tools.clone(), rstd::move(request.tool_reporter));
         auto staging = SdkStagingDirectory(layout.staging_area(version, *host));
         rstd_try(staging.prepare());
-        auto observer = SdkAcquisitionObserver { .sdk     = config::SdkKind::Windows,
+        auto observer = SdkAcquisitionObserver { .sdk     = DistributionKind::Windows,
                                                  .version = version,
                                                  .sink    = request.observer };
         auto sdk = WindowsSdk { .root    = staging.path().join(PathBuf::from("sdk"_str).as_path()),
@@ -3220,7 +3303,7 @@ auto install_windows_sdk(WindowsSdkInstallRequest request) -> SdkResult<SdkInsta
                        version,
                        ""_str,
                        prefix.as_path(),
-                       config::SdkKind::Windows);
+                       DistributionKind::Windows);
     }
     return Ok(SdkInstallSummary { .version = request.version.clone(),
                                   .host    = "x86_64-windows-msvc"_Str,

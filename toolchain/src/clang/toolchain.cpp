@@ -253,7 +253,24 @@ auto ClangToolchain::create_impl(const lito::config::ToolchainSpec&     specific
     }
 
     auto linker_path = Option<PathBuf> {};
-    if (specification.ld.as_path().is_absolute()) {
+    if (lito::config::is_llvm_distribution_tool(specification.ld_origin)) {
+        auto directory = specification.ld.as_path().parent();
+        auto name      = lld_executable_name(compile_target->info);
+        auto requested = PathBuf::from(name);
+        if (directory.is_none())
+            return Err(ToolchainError::Message("LLVM linker directory is missing"_Str));
+        auto located = environment.locate_executable_in_directory(
+            *directory, requested.as_path(), "LLVM linker"_str);
+        if (located.is_err())
+            return Err(rstd::into<ToolchainError>(rstd::move(located).unwrap_err()));
+        linker_path = rstd::move(located).unwrap();
+        if (linker_path.is_none())
+            return Err(ToolchainError::Message(
+                rstd::format("LLVM toolchain is missing '{}' for target '{}' in '{}'",
+                             name,
+                             compile_target->info.triple.as_str(),
+                             *directory)));
+    } else if (specification.ld.as_path().is_absolute()) {
         auto configured_linker = resolve(specification.ld.as_path(), "linker"_str);
         if (configured_linker.is_err()) {
             return Err(rstd::move(configured_linker).unwrap_err());
@@ -2086,6 +2103,7 @@ auto ClangToolchain::link_elf_shared_library(const ElfSharedLibraryLinkRequest& 
     }));
     auto linker_options = Vec<String>::make();
     linker_options.push(rstd::format("-Wl,--version-script={}", *version_script_text));
+    if (request.allow_missing_version_symbols) linker_options.push("-Wl,--undefined-version"_Str);
     linker_options.push("-Wl,--gc-sections"_Str);
     linker_options.push("-Wl,--no-undefined"_Str);
     auto linked = link_shared_library(request.output.as_path(),
@@ -2113,6 +2131,7 @@ auto ClangToolchain::link_elf_shared_library(const ElfSharedLibraryLinkRequest& 
         request.archive.mode == LinkArchiveMode::Whole ? "whole"_str : "normal"_str,
         request.soname.as_str(),
         rstd_try(licrypto::sha256_hex(version_script->as_slice())).as_str());
+    if (request.allow_missing_version_symbols) link_identity.push_str(",undefined-version"_str);
     return Ok(ElfSharedLibraryArtifact {
         .file          = request.output.clone(),
         .soname        = request.soname.clone(),

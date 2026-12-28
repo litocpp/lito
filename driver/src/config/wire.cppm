@@ -16,6 +16,11 @@ struct Environment {
     Option<Vec<String>> append_path;
 };
 
+struct Llvm {
+    Option<String> version;
+    Option<String> path;
+};
+
 struct Sdk {
     String         kind;
     Option<String> version;
@@ -39,6 +44,7 @@ struct Toolchain {
     Option<String> environment;
     Option<String> standard_library;
     Option<String> standard_library_runtime;
+    Option<Llvm>   llvm;
     Option<Sdk>    sdk;
     Option<Wasm>   wasm;
 };
@@ -183,6 +189,22 @@ struct Impl<serde::Deserialize, lito::config::wire::Environment> {
 };
 
 template<>
+struct Impl<serde::Deserialize, lito::config::wire::Llvm> {
+    template<typename Deserializer>
+    static auto deserialize(Deserializer& deserializer)
+        -> Result<lito::config::wire::Llvm, typename Deserializer::error_type> {
+        auto version = serde::OptionalField<String>("version"_str);
+        auto path    = serde::OptionalField<String>("path"_str);
+        rstd_try(serde::deserialize_record(
+            deserializer, serde::UnknownFieldPolicy::Reject, version, path));
+        return Ok(lito::config::wire::Llvm {
+            .version = version.take(),
+            .path    = path.take(),
+        });
+    }
+};
+
+template<>
 struct Impl<serde::Deserialize, lito::config::wire::Sdk> {
     template<typename Deserializer>
     static auto deserialize(Deserializer& deserializer)
@@ -233,6 +255,7 @@ struct Impl<serde::Deserialize, lito::config::wire::Toolchain> {
         auto env     = serde::OptionalField<String>("env"_str);
         auto stdlib  = serde::OptionalField<String>("stdlib"_str);
         auto runtime = serde::OptionalField<String>("stdlib-runtime"_str);
+        auto llvm    = serde::OptionalField<lito::config::wire::Llvm>("llvm"_str);
         auto sdk     = serde::OptionalField<lito::config::wire::Sdk>("sdk"_str);
         auto wasm    = serde::OptionalField<lito::config::wire::Wasm>("wasm"_str);
         rstd_try(serde::deserialize_record(deserializer,
@@ -247,6 +270,7 @@ struct Impl<serde::Deserialize, lito::config::wire::Toolchain> {
                                            env,
                                            stdlib,
                                            runtime,
+                                           llvm,
                                            sdk,
                                            wasm));
         return Ok(lito::config::wire::Toolchain {
@@ -260,6 +284,7 @@ struct Impl<serde::Deserialize, lito::config::wire::Toolchain> {
             .environment              = env.take(),
             .standard_library         = stdlib.take(),
             .standard_library_runtime = runtime.take(),
+            .llvm                     = llvm.take(),
             .sdk                      = sdk.take(),
             .wasm                     = wasm.take(),
         });

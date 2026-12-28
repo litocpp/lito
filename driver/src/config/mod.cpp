@@ -178,6 +178,25 @@ auto replace_builtin_package_entries(Toml& destination, const Toml& source) -> v
     }
 }
 
+auto merge_config_document(Toml& destination, const Toml& source) -> void {
+    replace_builtin_package_entries(destination, source);
+    auto overlay  = source.get("toolchain"_str);
+    auto original = destination.get_mut("toolchain"_str);
+    if (overlay.is_some() && original.is_some()) {
+        constexpr ref<str> selections[] = { "llvm"_str, "sdk"_str };
+        for (auto name : selections) {
+            auto incoming = (**overlay).get(name);
+            auto existing = (**original).get_mut(name);
+            if (incoming.is_none() || existing.is_none()) continue;
+            auto fields = (**existing).as_table_mut();
+            if (fields.is_none()) continue;
+            if ((**incoming).get("version"_str).is_some()) (void)(*fields)->remove("path"_str);
+            if ((**incoming).get("path"_str).is_some()) (void)(*fields)->remove("version"_str);
+        }
+    }
+    merge_config_value(destination, source);
+}
+
 auto open_config_document(ref<rstd::path::Path> root, ConfigLoadMode mode)
     -> ConfigResult<ConfigDocument> {
     auto location = rstd_try(resolve_config_location(root));
@@ -209,8 +228,7 @@ auto open_config_document(ref<rstd::path::Path> root, ConfigLoadMode mode)
         rstd_try(read_config_value(document.location.path.as_path(), "configuration"_str, false));
     if (local.is_some()) {
         normalize_host_tool_provider_shorthand(*local);
-        replace_builtin_package_entries(document.value, *local);
-        merge_config_value(document.value, *local);
+        merge_config_document(document.value, *local);
     }
     return Ok(rstd::move(document));
 }
@@ -449,8 +467,7 @@ auto lito::config::load_project_config(ref<rstd::path::Path> root, ProjectConfig
             .value = Toml::Table(Table::make()),
         };
         rstd_try(apply_config_override(overlay, request.overrides[index].as_str(), index));
-        replace_builtin_package_entries(document.value, overlay.value);
-        merge_config_value(document.value, overlay.value);
+        merge_config_document(document.value, overlay.value);
     }
     return decode_project_config(document.location.root.clone(),
                                  document.value,
@@ -479,8 +496,7 @@ auto lito::config::load_host_tool_command_config(ref<rstd::path::Path> root,
             .value = Toml::Table(Table::make()),
         };
         rstd_try(apply_config_override(overlay, request.overrides[index].as_str(), index));
-        replace_builtin_package_entries(document.value, overlay.value);
-        merge_config_value(document.value, overlay.value);
+        merge_config_document(document.value, overlay.value);
     }
     return decode_host_tool_command_config(
         document.location.root.clone(), document.value, rstd::move(request.defaults));

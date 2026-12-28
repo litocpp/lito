@@ -24,6 +24,14 @@ struct DocConfig {
     Option<PathBuf> litodoc_executable;
 };
 
+auto host_toolchain(ToolchainSpec specification) -> ToolchainSpec {
+    specification.sdk                        = None();
+    specification.target                     = ToolchainTargetSelection::CompilerDefault();
+    specification.wasm                       = None();
+    specification.runtime_resource_directory = None();
+    return specification;
+}
+
 struct BuildConfigurationRequest {
     ToolchainSpec            toolchain;
     StandardLibrarySelection standard_library { StandardLibrarySelection::Auto };
@@ -84,14 +92,15 @@ auto resolve_build_configuration(BuildConfigurationRequest request,
 }
 
 struct ProjectConfig {
-    PathBuf                  root;
-    lito::lock::LockConfig   lock;
-    ProcessEnvironmentSpec   environment;
-    lito::tools::ToolSpec    tools;
-    ToolchainSpec            toolchain;
-    StandardLibrarySelection standard_library { StandardLibrarySelection::Auto };
-    StandardLibraryRuntime   standard_library_runtime { StandardLibraryRuntime::Dynamic };
-    ProjectBuildOptions      build_options;
+    Option<DistributionSource> llvm;
+    PathBuf                    root;
+    lito::lock::LockConfig     lock;
+    ProcessEnvironmentSpec     environment;
+    lito::tools::ToolSpec      tools;
+    ToolchainSpec              toolchain;
+    StandardLibrarySelection   standard_library { StandardLibrarySelection::Auto };
+    StandardLibraryRuntime     standard_library_runtime { StandardLibraryRuntime::Dynamic };
+    ProjectBuildOptions        build_options;
     Vec<lito::package::PackageFeatureRequest> package_features;
     BuildTargetRequest                        build_target;
     lito::source::PackageSourceConfig         sources;

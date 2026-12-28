@@ -147,59 +147,43 @@ auto parse_standard_library_runtime(ref<str> value) noexcept -> Option<StandardL
     return None();
 }
 
-enum class SdkKind
+enum class TargetSdkKind
 {
-    Llvm,
     AndroidNdk,
     Windows,
 };
 
-constexpr auto sdk_kind_name(SdkKind value) noexcept -> ref<str> {
+constexpr auto target_sdk_kind_name(TargetSdkKind value) noexcept -> ref<str> {
     switch (value) {
-    case SdkKind::Llvm: return "llvm"_str;
-    case SdkKind::AndroidNdk: return "android-ndk"_str;
-    case SdkKind::Windows: return "windows"_str;
+    case TargetSdkKind::AndroidNdk: return "android-ndk"_str;
+    case TargetSdkKind::Windows: return "windows"_str;
     }
     return ""_str;
 }
 
-auto parse_sdk_kind(ref<str> value) noexcept -> Option<SdkKind> {
-    if (value == sdk_kind_name(SdkKind::Llvm)) return Some(SdkKind::Llvm);
-    if (value == sdk_kind_name(SdkKind::Windows)) return Some(SdkKind::Windows);
-    if (value == sdk_kind_name(SdkKind::AndroidNdk)) return Some(SdkKind::AndroidNdk);
+auto parse_target_sdk_kind(ref<str> value) noexcept -> Option<TargetSdkKind> {
+    if (value == target_sdk_kind_name(TargetSdkKind::Windows)) return Some(TargetSdkKind::Windows);
+    if (value == target_sdk_kind_name(TargetSdkKind::AndroidNdk))
+        return Some(TargetSdkKind::AndroidNdk);
     return None();
 }
 
-class ToolchainSdkSelection : public Clone::Members<ToolchainSdkSelection> {
-    RSTD_ENUM(ToolchainSdkSelection,
-              (Managed, (SdkKind kind; String version;)),
-              (Directory, (SdkKind kind; PathBuf path;)))
+class DistributionSource : public Clone::Members<DistributionSource> {
+    RSTD_ENUM(DistributionSource, (Managed, (String version;)), (Directory, (PathBuf path;)))
 
 public:
-    auto clone() const -> ToolchainSdkSelection {
-        RSTD_MATCH(*this) {
-            RSTD_CASE(Managed, kind, version) {
-                return Managed(kind, version.clone());
-            }
-            RSTD_CASE(Directory, kind, path) {
-                return Directory(kind, path.clone());
-            }
-        }
-        rstd::unreachable();
+    auto clone() const -> DistributionSource {
+        if (is_Managed()) return Managed(as_Managed().version.clone());
+        return Directory(as_Directory().path.clone());
     }
+};
 
-    auto kind() const noexcept -> SdkKind {
-        RSTD_MATCH(*this) {
-            RSTD_CASE(Managed, kind, version) {
-                static_cast<void>(version);
-                return kind;
-            }
-            RSTD_CASE(Directory, kind, path) {
-                static_cast<void>(path);
-                return kind;
-            }
-        }
-        rstd::unreachable();
+struct TargetSdkSelection : Clone::Members<TargetSdkSelection> {
+    TargetSdkKind      kind;
+    DistributionSource source;
+
+    auto clone() const -> TargetSdkSelection {
+        return TargetSdkSelection { .kind = kind, .source = source.clone() };
     }
 };
 
@@ -240,16 +224,45 @@ struct WasmToolchainSpec {
     }
 };
 
+enum class ToolOrigin
+{
+    Default,
+    ActiveLlvm,
+    ProjectLlvm,
+    Explicit,
+};
+
+constexpr auto is_project_tool(ToolOrigin origin) noexcept -> bool {
+    return origin == ToolOrigin::ProjectLlvm || origin == ToolOrigin::Explicit;
+}
+
+constexpr auto is_llvm_distribution_tool(ToolOrigin origin) noexcept -> bool {
+    return origin == ToolOrigin::ActiveLlvm || origin == ToolOrigin::ProjectLlvm;
+}
+
 struct ToolchainSpec {
-    PathBuf                       cc { PathBuf::from("clang"_str) };
-    PathBuf                       cxx;
-    PathBuf                       ld { PathBuf::from("lld"_str) };
-    PathBuf                       ar;
-    Option<ToolchainSdkSelection> sdk;
-    ToolchainTargetSelection      target { ToolchainTargetSelection::CompilerDefault() };
-    Option<WasmToolchainSpec>     wasm;
-    Option<PathBuf>               runtime_resource_directory;
-    bool                          cc_configured {}, cxx_configured {};
+    PathBuf                    cc { PathBuf::from("clang"_str) };
+    PathBuf                    cxx;
+    PathBuf                    ld { PathBuf::from("lld"_str) };
+    PathBuf                    ar;
+    Option<TargetSdkSelection> sdk;
+    ToolchainTargetSelection   target { ToolchainTargetSelection::CompilerDefault() };
+    Option<WasmToolchainSpec>  wasm;
+    Option<PathBuf>            runtime_resource_directory;
+    ToolOrigin                 cc_origin {}, cxx_origin {}, ld_origin {}, ar_origin {};
+
+    auto apply_llvm_defaults(ToolchainSpec defaults, bool pinned) -> void {
+        const auto origin = pinned ? ToolOrigin::ProjectLlvm : ToolOrigin::ActiveLlvm;
+        auto       apply  = [&](PathBuf& path, ToolOrigin& current, PathBuf& candidate) {
+            if (current == ToolOrigin::Explicit) return;
+            path    = rstd::move(candidate);
+            current = origin;
+        };
+        apply(cc, cc_origin, defaults.cc);
+        apply(cxx, cxx_origin, defaults.cxx);
+        apply(ld, ld_origin, defaults.ld);
+        apply(ar, ar_origin, defaults.ar);
+    }
 
     auto clone() const -> ToolchainSpec {
         return ToolchainSpec {
@@ -261,8 +274,10 @@ struct ToolchainSpec {
             .target = target.clone(),
             .wasm   = wasm.is_some() ? Some(wasm->clone()) : Option<WasmToolchainSpec> {},
             .runtime_resource_directory = as<Clone>(runtime_resource_directory).clone(),
-            .cc_configured              = cc_configured,
-            .cxx_configured             = cxx_configured,
+            .cc_origin                  = cc_origin,
+            .cxx_origin                 = cxx_origin,
+            .ld_origin                  = ld_origin,
+            .ar_origin                  = ar_origin,
         };
     }
 };
@@ -272,7 +287,7 @@ struct ToolchainOverride {
     Option<PathBuf>                  cxx;
     Option<PathBuf>                  ld;
     Option<PathBuf>                  ar;
-    Option<ToolchainSdkSelection>    sdk;
+    Option<TargetSdkSelection>       sdk;
     Option<ToolchainTargetSelection> target;
     Option<WasmToolchainSpec>        wasm;
 };
@@ -280,15 +295,21 @@ struct ToolchainOverride {
 auto apply_toolchain_override(ToolchainSpec specification, ToolchainOverride values)
     -> ToolchainSpec {
     if (values.cc.is_some()) {
-        specification.cc            = rstd::move(values.cc).unwrap();
-        specification.cc_configured = true;
+        specification.cc        = rstd::move(values.cc).unwrap();
+        specification.cc_origin = ToolOrigin::Explicit;
     }
     if (values.cxx.is_some()) {
-        specification.cxx            = rstd::move(values.cxx).unwrap();
-        specification.cxx_configured = true;
+        specification.cxx        = rstd::move(values.cxx).unwrap();
+        specification.cxx_origin = ToolOrigin::Explicit;
     }
-    if (values.ld.is_some()) specification.ld = rstd::move(values.ld).unwrap();
-    if (values.ar.is_some()) specification.ar = rstd::move(values.ar).unwrap();
+    if (values.ld.is_some()) {
+        specification.ld        = rstd::move(values.ld).unwrap();
+        specification.ld_origin = ToolOrigin::Explicit;
+    }
+    if (values.ar.is_some()) {
+        specification.ar        = rstd::move(values.ar).unwrap();
+        specification.ar_origin = ToolOrigin::Explicit;
+    }
     if (values.sdk.is_some()) specification.sdk = Some(rstd::move(values.sdk).unwrap());
     if (values.target.is_some()) specification.target = rstd::move(values.target).unwrap();
     if (values.wasm.is_some()) specification.wasm = Some(rstd::move(values.wasm).unwrap());

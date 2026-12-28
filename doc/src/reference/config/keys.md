@@ -67,7 +67,7 @@ Compiler and archiver fields accept a searchable name or an absolute path:
 - `cxx`, default `clang++`;
 - `ar`, default `llvm-ar`.
 
-For an Android build target, omitted `cc` and `cxx` use the selected NDK's drivers.
+For Android builds, the selected NDK supplies the default tools unless the project pins LLVM.
 Explicit compiler fields override those defaults independently. The NDK still owns the ABI,
 minimum API, sysroot, and target runtime libraries. Compiler builtin headers come from the
 selected driver; the NDK's compiler runtime resource directory is used only for linking.
@@ -79,10 +79,10 @@ aliases such as `amd64`, `x64`, and `arm64` are rejected. If both fields are omi
 the default target from the C++ compiler. Lito always queries the compiler's registered targets and
 rejects a selected architecture without a corresponding backend.
 
-`ld` accepts only `"lld"` (the default) or an absolute path to an LLD executable. Lito resolves
-`"lld"` from the materialized target to `lld-link`, `ld64.lld`, or `ld.lld`, searching the effective
-PATH followed by the C++ and C compiler directories. Every resolved or explicitly configured
-linker is verified with `--version` before use.
+The linker frontend depends on the final target. Lito selects `lld-link`, `ld64.lld`,
+`wasm-ld` or `ld.lld`. A selected LLVM toolchain supplies the frontend from its own
+tool directory. Explicit `ld = "lld"` searches PATH and then the compiler directories.
+An absolute `ld` selects that exact LLD executable. Lito verifies the linker with `--version`.
 
 `stdlib` accepts `"auto"`, `"libc++"`, `"libstdc++"`, or `"msvc"` and defaults to `"auto"`.
 Automatic selection uses the resolved toolchain operating system before the compile target is
@@ -103,7 +103,44 @@ arch = "x86_64"
 stdlib = "auto"
 ```
 
+## `[toolchain.llvm]`
+
+Select the host LLVM installation separately from the build target. This example pins
+the [installed toolchain](../cli/toolchain.md) for native tools and target compilation.
+
+```toml
+[toolchain.llvm]
+version = "22.1.8"
+```
+
+Set exactly one of `version` and `path`. A version selects an installed release and holds
+a shared lock during the command. A path selects an absolute installation root containing
+Lito's `sdk.json`. Keep that directory available for the entire command.
+
+Explicit `cc`, `cxx`, `ar`, `ld`, `tools.strip` and `tools.clang-format` settings take priority
+over the corresponding LLVM tools. Without a project pin Lito uses the active LLVM
+installation, falling back to PATH when none is active. For Android, the NDK's bundled
+target tools take priority over a globally active LLVM.
+
 ## `[toolchain.sdk]`
+
+A target SDK supplies the platform headers, libraries and runtime. Choose `windows` or
+`android-ndk` with exactly one of `version` and `path`. This selection can coexist with
+`[toolchain.llvm]`. Host tools and compiler plugins use the native target.
+
+For Android provide the ABI and API level in `[build.target]`. A directory selection
+points to the NDK root. An active NDK can supply the SDK when the table is omitted.
+
+```toml
+[build.target]
+kind = "android"
+abi = "arm64-v8a"
+min-api = 26
+
+[toolchain.sdk]
+kind = "android-ndk"
+version = "30.0.16248370"
+```
 
 Select the [managed Windows SDK](../cli/sdk.md#windows-targets-on-linux) for Linux cross builds
 with the following configuration in `.lito/config.toml`.
@@ -115,7 +152,7 @@ version = "10.0.26100.7705"
 ```
 
 The SDK selects `x86_64-pc-windows-msvc` when the target is omitted. Explicit target fields
-must be compatible. Host tools and compiler plugins use the compiler's native target.
+must be compatible.
 Use `path` in place of `version` to select an absolute path to a Lito-installed distribution
 containing its `sdk.json` descriptor. Keep that directory available for the entire build.
 

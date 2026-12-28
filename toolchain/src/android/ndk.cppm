@@ -770,7 +770,18 @@ auto select_android_compilers(ResolvedAndroidToolchain                        se
                               const lito::config::ToolchainSpec&              configured,
                               const lito::system::ResolvedProcessEnvironment& environment)
     -> ToolchainResult<ResolvedAndroidToolchain> {
-    if (! configured.cc_configured && ! configured.cxx_configured) return Ok(rstd::move(selected));
+    using lito::config::is_project_tool;
+    if (is_project_tool(configured.ld_origin)) {
+        selected.tools.ld        = configured.ld.clone();
+        selected.tools.ld_origin = configured.ld_origin;
+    }
+    if (is_project_tool(configured.ar_origin)) {
+        selected.tools.ar        = configured.ar.clone();
+        selected.tools.ar_origin = configured.ar_origin;
+    }
+    const bool replace_cc  = is_project_tool(configured.cc_origin);
+    const bool replace_cxx = is_project_tool(configured.cxx_origin);
+    if (! replace_cc && ! replace_cxx) return Ok(rstd::move(selected));
     const auto resolve = [&](ref<rstd::path::Path> requested,
                              ref<str>              description) -> ToolchainResult<PathBuf> {
         auto located = environment.locate_executable(requested, description);
@@ -781,11 +792,15 @@ auto select_android_compilers(ResolvedAndroidToolchain                        se
                 "cannot resolve {} '{}' from effective PATH", description, requested)));
         return Ok(rstd::move(located).unwrap().unwrap());
     };
-    if (configured.cc_configured)
+    if (replace_cc) {
         selected.tools.cc = rstd_try(resolve(configured.cc.as_path(), "Android C compiler"_str));
-    if (configured.cxx_configured)
+        selected.tools.cc_origin = configured.cc_origin;
+    }
+    if (replace_cxx) {
         selected.tools.cxx =
             rstd_try(resolve(configured.cxx.as_path(), "Android C++ compiler"_str));
+        selected.tools.cxx_origin = configured.cxx_origin;
+    }
     auto command = Vec<String>::make();
     rstd_try(toolchain::command::push_path(command, selected.distribution.paths().cxx.as_path()));
     command.push("-print-resource-dir"_Str);
@@ -796,8 +811,6 @@ auto select_android_compilers(ResolvedAndroidToolchain                        se
         resource_path.as_path(), "Android NDK Clang resource directory"_str));
     // External Clang still uses the selected NDK's Android builtins and unwind runtime.
     selected.tools.runtime_resource_directory = Some(canonical.clone());
-    selected.tools.cc_configured              = configured.cc_configured;
-    selected.tools.cxx_configured             = configured.cxx_configured;
     selected.cmake.compilers                  = Some(AndroidCmakeCompilerSelection {
         .ndk                        = PathBuf::from(selected.distribution.root()),
         .sysroot                    = selected.target.sysroot.clone(),

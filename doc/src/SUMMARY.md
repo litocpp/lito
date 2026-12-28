@@ -35,4 +35,5 @@
     - [Doc, lint, scan, and format](reference/cli/doc-scan-and-format.md)
     - [Update, lock, and config](reference/cli/update-lock-and-config.md)
     - [Tree](reference/cli/tree.md)
-    - [SDK](reference/cli/sdk.md)
+    - [Toolchain](reference/cli/toolchain.md)
+    - [Target SDK](reference/cli/sdk.md)

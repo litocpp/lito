@@ -266,8 +266,8 @@ class ConfigCommand {
               (Unset, (ConfigUnsetOptions options;)))
 };
 
-class SdkActionCommand {
-    RSTD_ENUM(SdkActionCommand,
+class DistributionAction {
+    RSTD_ENUM(DistributionAction,
               (List, (SdkListOptions options;)),
               (Install, (SdkInstallOptions options;)),
               (Activate, (SdkActivateOptions options;)),
@@ -275,11 +275,11 @@ class SdkActionCommand {
               (Uninstall, (SdkUninstallOptions options;)))
 };
 
-class SdkCommand {
-    RSTD_ENUM(SdkCommand,
-              (Llvm, (SdkActionCommand command;)),
-              (AndroidNdk, (SdkActionCommand command;)),
-              (Windows, (SdkActionCommand command;)))
+class DistributionCommand {
+    RSTD_ENUM(DistributionCommand,
+              (Llvm, (DistributionAction command;)),
+              (AndroidNdk, (DistributionAction command;)),
+              (Windows, (DistributionAction command;)))
 };
 
 class RegistryCommand {
@@ -311,7 +311,7 @@ class CliCommand {
               (Publish, (PublishOptions options;)),
               (Lock, (LockCommand command;)),
               (Config, (ConfigCommand command;)),
-              (Sdk, (SdkCommand command;)),
+              (Distribution, (DistributionCommand command;)),
               (Registry, (RegistryCommand command;)))
 
     auto consumes_build_options() const noexcept -> bool {

@@ -1,8 +1,28 @@
 # `sdk`
 
-Lito stores managed SDKs under its global data directory. Select a distribution with
-`lito sdk llvm`, `lito sdk android-ndk` or `lito sdk windows`. The installed Lito executable
-specifies the available versions and their source digests.
+Use `lito sdk` to manage platform files for a build target. Use
+[`lito toolchain llvm`](toolchain.md) to manage the compiler that runs on the host.
+The two selections can be combined in the same project.
+
+## Android targets
+
+Review the Android SDK License before passing `--accept-license`.
+
+```sh
+lito sdk android-ndk list
+lito sdk android-ndk install 30.0.16248370 --accept-license
+lito sdk android-ndk activate 30.0.16248370
+lito build -c 'build.target={kind="android",abi="arm64-v8a",min-api=26}'
+```
+
+Activation supplies a default NDK only for Android builds. A project can select a different
+[NDK and target](../config/keys.md#toolchainsdk). The NDK supplies the default Android
+compilers, sysroot, ABI and runtime. Host tools continue to use the host compiler.
+
+```sh
+lito sdk android-ndk deactivate
+lito sdk android-ndk uninstall 30.0.16248370
+```
 
 ## Windows targets on Linux
 
@@ -29,36 +49,3 @@ The command publishes the SDK under `<LitoDataRoot>/windows/10.0.26100.7705`.
 Use [toolchain.sdk](../config/keys.md#toolchainsdk) to select it explicitly. Installing it
 leaves the default build target unchanged. Run the resulting executable on Windows.
 Use `lito sdk windows uninstall 10.0.26100.7705` to remove the installation.
-
-## `lito sdk llvm list`
-
-```text
-lito sdk llvm list
-```
-
-List LLVM releases supported by the current host and merge them with locally installed SDK
-descriptors. Status is one of `available`, `installed`, `installed, unavailable`, or `invalid`.
-This command does not require a project, network access, or host tools.
-
-## `lito sdk llvm install VERSION`
-
-```text
-lito sdk llvm install 22.1.8
-```
-
-`VERSION` is required and must be an exact `major.minor.patch` release for the current host.
-Lito downloads the archive through the verified global file cache, checks its
-size and SHA-256 digest, extracts and certifies the LLVM tools, and atomically publishes it at:
-
-```text
-<LitoDataRoot>/llvm/<version>
-```
-
-Each installed version contains a deterministic `sdk.json` descriptor. A matching installation is
-re-certified and reused without requiring the download cache. An existing directory with a missing,
-invalid, or mismatched descriptor is reported as a conflict and is not overwritten.
-
-The command does not change `PATH`, project configuration, or the active toolchain. Host-tool
-providers such as curl and an archive extractor can be selected through `[tools]` configuration or
-`-c tools.<name>=...`. `--no-config` ignores `.lito/config.toml`; `--use-env-flags` is not valid for
-SDK commands.

@@ -39,6 +39,7 @@ persisted local config directly.
 - [`doc`, `lint`, `scan`, and `format`](doc-scan-and-format.md)
 - [`update`, `lock`, and `config`](update-lock-and-config.md)
 - [`tree`](tree.md)
+- [`toolchain`](toolchain.md)
 - [`sdk`](sdk.md)
 
 Lito reports errors as a cause chain on stderr and returns a non-zero exit status. Commands that

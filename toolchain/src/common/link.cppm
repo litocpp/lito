@@ -70,6 +70,7 @@ struct ElfSharedLibraryLinkRequest {
     String      soname;
     PathBuf     version_script;
     PathBuf     working_directory;
+    bool        allow_missing_version_symbols {};
 };
 
 struct ElfSharedLibraryArtifact {

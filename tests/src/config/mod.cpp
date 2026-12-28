@@ -541,6 +541,54 @@ processor = "wasmto-bindgen"
     }
 }
 
+TEST_F(Config, LlvmAndTargetSdkAreIndependentSelections) {
+    auto project = config("llvm-sdk"_str, R"toml([toolchain.llvm]
+version = "22.1.8"
+[toolchain.sdk]
+kind = "windows"
+path = "/opt/windows"
+)toml"_str);
+    ASSERT_TRUE(project.is_ok());
+    auto loaded = lito::config::load_project_config(project->root.as_path());
+    ASSERT_TRUE(loaded.is_ok());
+    ASSERT_TRUE(loaded->llvm.is_some() && loaded->llvm->is_Managed());
+    EXPECT_EQ(loaded->llvm->as_Managed().version.as_str(), "22.1.8"_str);
+    ASSERT_TRUE(loaded->toolchain.sdk.is_some());
+    EXPECT_EQ(loaded->toolchain.sdk->kind, lito::config::TargetSdkKind::Windows);
+    EXPECT_TRUE(loaded->toolchain.sdk->source.is_Directory());
+
+    auto overrides = strings("toolchain.llvm.path=/opt/llvm"_str);
+    overrides.push("toolchain.sdk.version='10.0.26100.7705'"_Str);
+    auto changed = lito::config::load_project_config(
+        project->root.as_path(),
+        lito::config::ProjectConfigRequest { .overrides = rstd::move(overrides) });
+    ASSERT_TRUE(changed.is_ok());
+    ASSERT_TRUE(changed->llvm.is_some() && changed->llvm->is_Directory());
+    EXPECT_EQ(changed->llvm->as_Directory().path.as_path(),
+              PathBuf::from("/opt/llvm"_str).as_path());
+    ASSERT_TRUE(changed->toolchain.sdk.is_some());
+    EXPECT_EQ(changed->toolchain.sdk->kind, lito::config::TargetSdkKind::Windows);
+    EXPECT_TRUE(changed->toolchain.sdk->source.is_Managed());
+}
+
+TEST_F(Config, RejectsInvalidLlvmSelections) {
+    constexpr ref<str> invalid[] = {
+        "[toolchain.llvm]\n"_str,
+        "[toolchain.llvm]\nversion = ''\n"_str,
+        "[toolchain.llvm]\npath = 'relative'\n"_str,
+        "[toolchain.llvm]\nversion = '22.1.8'\npath = '/opt/llvm'\n"_str,
+        "[toolchain.llvm]\nkind = 'windows'\nversion = '22.1.8'\n"_str,
+        "[toolchain.sdk]\nkind = 'llvm'\nversion = '22.1.8'\n"_str,
+    };
+    auto index = usize {};
+    for (const auto contents : invalid) {
+        auto project = config(rstd::format("llvm-invalid-{}", index).as_str(), contents);
+        ASSERT_TRUE(project.is_ok());
+        EXPECT_TRUE(lito::config::load_project_config(project->root.as_path()).is_err());
+        ++index;
+    }
+}
+
 TEST_F(Config, AndroidTargetAndSdkSelectionAreTyped) {
     auto project = config("android-target"_str, R"toml([build.target]
 kind = "android"
@@ -562,9 +610,9 @@ version = "29.0.14206865"
     EXPECT_EQ(loaded->build_target.as_Android().target.minimum_api, u32(21));
     EXPECT_EQ(loaded->standard_library_runtime, lito::config::StandardLibraryRuntime::Static);
     ASSERT_TRUE(loaded->toolchain.sdk.is_some());
-    ASSERT_TRUE(loaded->toolchain.sdk->is_Managed());
-    EXPECT_EQ(loaded->toolchain.sdk->as_Managed().kind, lito::config::SdkKind::AndroidNdk);
-    EXPECT_EQ(loaded->toolchain.sdk->as_Managed().version.as_str(), "29.0.14206865"_str);
+    ASSERT_TRUE(loaded->toolchain.sdk->source.is_Managed());
+    EXPECT_EQ(loaded->toolchain.sdk->kind, lito::config::TargetSdkKind::AndroidNdk);
+    EXPECT_EQ(loaded->toolchain.sdk->source.as_Managed().version.as_str(), "29.0.14206865"_str);
 
     constexpr ref<str> invalid[] = {
         "[build.target]\nkind = \"android\"\nabi = \"arm64-v8a\"\n"_str,
@@ -747,6 +795,11 @@ TEST_F(Config, HostToolCommandConfigDoesNotDecodeProjectOnlyDomains) {
                           "curl = \"sdk-curl\"\n"
                           "[toolchain]\n"
                           "ld = \"lld\"\n"
+                          "os = \"windows\"\n"
+                          "arch = \"x86_64\"\n"
+                          "[toolchain.sdk]\n"
+                          "kind = \"windows\"\n"
+                          "version = \"10.0.26100.7705\"\n"
                           "[lock]\n"
                           "path = 7\n"_str);
     ASSERT_TRUE(project.is_ok());
@@ -755,6 +808,9 @@ TEST_F(Config, HostToolCommandConfigDoesNotDecodeProjectOnlyDomains) {
     ASSERT_TRUE(command.is_ok());
     EXPECT_EQ(command->tools.curl.as_path(), PathBuf::from("sdk-curl"_str).as_path());
     EXPECT_EQ(command->toolchain.ld.as_path(), PathBuf::from("lld"_str).as_path());
+    EXPECT_TRUE(command->toolchain.sdk.is_none());
+    EXPECT_TRUE(command->toolchain.target.is_CompilerDefault());
+    EXPECT_EQ(command->toolchain.ld_origin, lito::config::ToolOrigin::Explicit);
     EXPECT_TRUE(command->tools.explicitly_configured(lito::tools::Tool::Curl));
     EXPECT_TRUE(lito::config::load_project_config(project->root.as_path()).is_err());
 

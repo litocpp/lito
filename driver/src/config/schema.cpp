@@ -94,37 +94,45 @@ auto configured_linker_override(const Option<String>& value, rstd::serde::DataPa
         rstd::move(path), "must be 'lld' or an absolute path to LLD"_str)));
 }
 
-auto configured_toolchain_sdk(const Option<lito::config::wire::Sdk>& value)
-    -> ConfigResult<Option<ToolchainSdkSelection>> {
-    if (value.is_none()) return Ok(Option<ToolchainSdkSelection> {});
-    auto path = rstd::serde::DataPath().with_field("toolchain"_str).with_field("sdk"_str);
-    auto kind = parse_sdk_kind(value->kind.as_str());
-    if (kind.is_none()) {
-        return Err(ConfigError::Data(rstd::serde::Error::invalid_value(
-            path.with_field("kind"_str), "must be 'llvm', 'android-ndk' or 'windows'"_str)));
-    }
-    if (value->version.is_some() == value->path.is_some()) {
+auto configured_distribution(const auto& value, rstd::serde::DataPath path)
+    -> ConfigResult<DistributionSource> {
+    if (value.version.is_some() == value.path.is_some()) {
         return Err(ConfigError::Data(rstd::serde::Error::invalid_value(
             rstd::move(path), "must contain exactly one of 'version' or 'path'"_str)));
     }
-    if (value->version.is_some()) {
-        if (value->version->is_empty()) {
+    if (value.version.is_some()) {
+        if (value.version->is_empty()) {
             return Err(ConfigError::Data(rstd::serde::Error::invalid_value(
                 path.with_field("version"_str), "must not be empty"_str)));
         }
-        return Ok(
-            Some(ToolchainSdkSelection::Managed(*kind, String::make(value->version->as_str()))));
+        return Ok(DistributionSource::Managed(String::make(value.version->as_str())));
     }
-    if (value->path->is_empty()) {
+    if (value.path->is_empty()) {
         return Err(ConfigError::Data(rstd::serde::Error::invalid_value(path.with_field("path"_str),
                                                                        "must not be empty"_str)));
     }
-    auto directory = PathBuf::from(value->path->as_str());
+    auto directory = PathBuf::from(value.path->as_str());
     if (! directory.as_path().is_absolute()) {
         return Err(ConfigError::Data(rstd::serde::Error::invalid_value(path.with_field("path"_str),
                                                                        "must be absolute"_str)));
     }
-    return Ok(Some(ToolchainSdkSelection::Directory(*kind, rstd::move(directory))));
+    return Ok(DistributionSource::Directory(rstd::move(directory)));
+}
+
+auto configured_toolchain_sdk(const Option<lito::config::wire::Sdk>& value)
+    -> ConfigResult<Option<TargetSdkSelection>> {
+    if (value.is_none()) return Ok(Option<TargetSdkSelection> {});
+    auto path = rstd::serde::DataPath().with_field("toolchain"_str).with_field("sdk"_str);
+    auto kind = parse_target_sdk_kind(value->kind.as_str());
+    if (kind.is_none()) {
+        return Err(ConfigError::Data(rstd::serde::Error::invalid_value(
+            path.with_field("kind"_str),
+            value->kind.as_str() == "llvm"_str
+                ? "use toolchain.llvm to select the LLVM toolchain"_str
+                : "must be 'android-ndk' or 'windows'"_str)));
+    }
+    return Ok(Some(TargetSdkSelection {
+        .kind = *kind, .source = rstd_try(configured_distribution(*value, rstd::move(path))) }));
 }
 
 auto configured_standard_library(const Option<lito::config::wire::Toolchain>& toolchain)
@@ -945,6 +953,12 @@ auto decode_project_config(PathBuf                       root,
         tool_defaults      = rstd::move(defaults->tools);
         toolchain_defaults = rstd::move(defaults->toolchain);
     }
+    auto llvm = Option<DistributionSource> {};
+    if (wire.toolchain.is_some() && wire.toolchain->llvm.is_some()) {
+        llvm = Some(rstd_try(configured_distribution(
+            *wire.toolchain->llvm,
+            rstd::serde::DataPath().with_field("toolchain"_str).with_field("llvm"_str))));
+    }
     auto toolchain = rstd_try(configured_toolchain(wire.toolchain, rstd::move(toolchain_defaults)));
     auto tools =
         rstd_try(configured_host_tools(wire.tools, root.as_path(), rstd::move(tool_defaults)));
@@ -964,6 +978,7 @@ auto decode_project_config(PathBuf                       root,
     rstd_try(append_environment_build_options(build_options, environment_flags));
 
     return Ok(ProjectConfig {
+        .llvm                     = rstd::move(llvm),
         .root                     = rstd::move(root),
         .lock                     = rstd::move(lock),
         .environment              = rstd::move(environment),
@@ -1003,6 +1018,6 @@ auto decode_host_tool_command_config(PathBuf                       root,
         .root        = rstd::move(root),
         .environment = rstd::move(environment),
         .tools       = rstd::move(tools.executables),
-        .toolchain   = rstd::move(toolchain),
+        .toolchain   = host_toolchain(rstd::move(toolchain)),
     });
 }

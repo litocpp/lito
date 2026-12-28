@@ -44,7 +44,11 @@ built-in defaults
   -> repeated -c/--config assignments
 ```
 
-Later values replace earlier scalar/array values. Nested tables merge by key. The scalar
+Later values replace earlier scalar/array values. Nested tables merge by key.
+For `toolchain.llvm` and `toolchain.sdk` a higher priority `path` replaces a previous `version`
+and vice versa. Setting both in the same table is an error.
+
+The scalar
 `tools.cmake` and `tools.pkg-config` forms are executable shorthands: Lito normalizes them to the
 provider table before merging, so they replace only `executable` rather than the complete provider.
 
