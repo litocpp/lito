@@ -706,18 +706,88 @@ auto parse_curl_response(String output, const RegistryPackageId& package)
     });
 }
 
+auto github_publish_token(RegistryPublishHttpTransport  transport,
+                          const RegistryPublishRequest& request)
+    -> RegistryPublishResult<lito::config::RegistryBearerToken> {
+    using Token     = lito::config::RegistryBearerToken;
+    auto actions    = rstd::env::var("GITHUB_ACTIONS"_str);
+    auto url        = rstd::env::var("ACTIONS_ID_TOKEN_REQUEST_URL"_str);
+    auto credential = rstd::env::var("ACTIONS_ID_TOKEN_REQUEST_TOKEN"_str);
+    if (actions.is_err() || actions->as_str() != "true"_str || url.is_err() ||
+        credential.is_err() || credential->is_empty()) {
+        return publish_failure<Token>(
+            RegistryPublishErrorKind::Authentication,
+            request.package,
+            "Registry publish requires a configured token or GitHub Actions id-token: write"_str);
+    }
+    auto endpoint = lito::parse::FetchUrl::parse(url->as_str());
+    if (endpoint.is_err() || endpoint->url()->scheme() != "https"_str ||
+        ! endpoint->url()->authority().ends_with(".actions.githubusercontent.com"_str) ||
+        endpoint->url()->authority().contains("@"_str) || endpoint->url()->fragment().is_some() ||
+        request.package.registry.as_str() != "https://registry.litocpp.org/"_str ||
+        request.api.as_str() != "https://registry.litocpp.org/api/"_str) {
+        return publish_failure<Token>(RegistryPublishErrorKind::Authentication,
+                                      request.package,
+                                      "untrusted GitHub Actions or Registry endpoint"_str);
+    }
+    url->push_str(url->as_str().contains("?"_str) ? "&"_str : "?"_str);
+    url->push_str("audience=https%3A%2F%2Fregistry.litocpp.org%2F"_str);
+    auto identity = rstd_try(execute_request(
+        transport,
+        request.package,
+        RegistryPublishHttpRequest {
+            .method  = "GET"_Str,
+            .url     = rstd::move(url).unwrap(),
+            .headers = authorization_headers(Token(rstd::move(credential).unwrap())),
+        },
+        { u16(200) },
+        "request GitHub Actions identity"_str));
+    auto parsed = rstd::json::from_str(identity.body.as_str(),
+                                       rstd::json::ParseOptions { .reject_duplicate_keys = true });
+    if (parsed.is_err())
+        return publish_failure<Token>(RegistryPublishErrorKind::Protocol,
+                                      request.package,
+                                      "invalid GitHub Actions response"_str);
+    auto jwt = rstd_try(
+        string_member(*parsed, "value"_str, "GitHub Actions identity"_str, request.package));
+    auto body = JsonMap::make();
+    body.insert("package"_Str, rstd::into<Json>(request.package.name.as_str()));
+    body.insert("checksum"_Str, rstd::into<Json>(request.artifact.checksum.text().as_str()));
+    auto headers = authorization_headers(Token(String::make(jwt)));
+    headers.push(
+        RegistryPublishHeader { .name = "Content-Type"_Str, .value = "application/json"_Str });
+    auto exchange = rstd_try(
+        execute_request(transport,
+                        request.package,
+                        RegistryPublishHttpRequest {
+                            .method  = "POST"_Str,
+                            .url     = api_url(request.api, "/v1/trusted-publishing/exchange"_str),
+                            .headers = rstd::move(headers),
+                            .body    = Some(rstd::json::to_string(Json::Object(rstd::move(body)))),
+                        },
+                        { u16(200) },
+                        "exchange GitHub Actions identity"_str));
+    auto result = rstd::json::from_str(exchange.body.as_str(),
+                                       rstd::json::ParseOptions { .reject_duplicate_keys = true });
+    if (result.is_err() ||
+        rstd_try(string_member(*result, "schema"_str, "token exchange"_str, request.package)) !=
+            "lito.registry.trusted-token.v1"_str)
+        return publish_failure<Token>(RegistryPublishErrorKind::Protocol,
+                                      request.package,
+                                      "invalid token exchange response"_str);
+    auto value =
+        rstd_try(string_member(*result, "token"_str, "token exchange"_str, request.package));
+    return Ok(Token(String::make(value)));
+}
+
 } // namespace
 
 auto lito::registry::RegistryPublishClient::publish(const RegistryPublishRequest& request)
     -> RegistryPublishResult<RegistryPublishSession> {
-    if (request.token == nullptr) {
-        return publish_failure<RegistryPublishSession>(
-            RegistryPublishErrorKind::Authentication,
-            request.package,
-            "Registry publish requires a bearer token"_str);
-    }
-    auto body = request_body(request);
-    auto hash = licrypto::sha256_hex(body.as_str());
+    auto token = request.token ? request.token->clone()
+                               : rstd_try(github_publish_token(transport_, request));
+    auto body  = request_body(request);
+    auto hash  = licrypto::sha256_hex(body.as_str());
     if (hash.is_err()) {
         auto error   = rstd::move(hash).unwrap_err();
         auto message = rstd::format("publish identity: {}", error);
@@ -727,7 +797,7 @@ auto lito::registry::RegistryPublishClient::publish(const RegistryPublishRequest
                                           .message = rstd::move(message) });
     }
     auto idempotency = rstd::format("lito-{}", hash->as_str());
-    auto headers     = authorization_headers(*request.token);
+    auto headers     = authorization_headers(token);
     headers.push(RegistryPublishHeader {
         .name  = "Content-Type"_Str,
         .value = "application/json"_Str,
@@ -781,7 +851,7 @@ auto lito::registry::RegistryPublishClient::publish(const RegistryPublishRequest
                 .method = "POST"_Str,
                 .url = api_url(request.api,
                                rstd::format("/v1/publish/sessions/{}/submit", session.id).as_str()),
-                .headers = authorization_headers(*request.token),
+                .headers = authorization_headers(token),
             },
             { u16(200) },
             "submit publish session"_str));

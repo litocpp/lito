@@ -1148,11 +1148,6 @@ auto run_publish(lito::cli::PublishOptions  options,
                            options.registry.is_some() ? options.registry->as_str() : "default"_str);
         return 1;
     }
-    if ((**selected).token.is_none()) {
-        rstd::io::eprintln("lito: Registry '{}' has no publish credential",
-                           (**selected).name.as_str());
-        return 1;
-    }
     Option<String> provenance = None();
     if (options.provenance.is_some()) {
         auto path = rstd::move(options.provenance).unwrap();
@@ -1234,7 +1229,7 @@ auto run_publish(lito::cli::PublishOptions  options,
     auto client    = lito::registry::RegistryPublishClient(transport.transport());
     auto published = client.publish(lito::registry::RegistryPublishRequest {
         .api        = (**selected).api.clone(),
-        .token      = rstd::addressof(*(**selected).token),
+        .token      = (**selected).token.is_some() ? rstd::addressof(*(**selected).token) : nullptr,
         .package    = package.package.clone(),
         .version    = package.version.clone(),
         .artifact   = package.artifact->archive.clone(),

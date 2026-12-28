@@ -68,3 +68,49 @@ Provenance is optional. The publish credential is still required. The Registry e
 the entire submitted bundle publicly once the release is visible. Supply only a public
 Sigstore bundle. A verified workflow identity identifies the signer of the build statement.
 Check that its repository and workflow are the ones you trust for the package.
+
+## Trusted publishing from GitHub Actions
+
+Publish the first version with a Registry key. On the Registry website, open
+**Your packages → Packages → Trusted publishing** as an owner. Enable both keys
+and GitHub Actions while migrating. Enter the public repository (for example,
+`team/sample`), the caller workflow filename (`publish.yml`) and optionally an
+environment. Protect the release tags and environment in GitHub before enabling
+the workflow. A job with permission to create an accepted tag can run the workflow
+from that tag.
+
+On a GitHub-hosted runner, use a release event or tag push. Grant the job
+`id-token: write` and omit the Registry key. Lito uses the configured key if one
+is present. Otherwise it requests a GitHub OIDC identity for the built-in Litocpp
+Registry and exchanges it for a ten-minute credential scoped to the package and
+archive digest. Each publish requests its own identity. The package manifest needs
+no credentials or new metadata.
+
+For a direct workflow, leave the reusable workflow field empty. For a reusable
+workflow, enter its complete path and pinned 40-character commit SHA, matching the
+caller's `uses` line. For example, replace both placeholders below with a published
+workflow revision and a Lito release that supports Trusted Publishing.
+
+```yaml
+name: Publish
+on:
+  release:
+    types: [published]
+permissions:
+  contents: read
+  id-token: write
+  attestations: write
+jobs:
+  publish:
+    uses: hypengw/lito-action/.github/workflows/publish.yml@<commit-sha>
+    with:
+      lito-version: <release-tag>
+      environment: release
+```
+
+The reusable workflow packs and attests one archive. Supply the optional `package`
+input to select a workspace member. The environment defaults to `release`.
+Once the workflow succeeds, select **GitHub Actions only** to disable key-based
+uploads. **Require verified provenance** applies to all publishing methods. When
+publishing via OIDC the proof must match the same repository, revision, workflow
+and run attempt. A direct workflow using only `lito publish` supplies no proof.
