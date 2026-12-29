@@ -1,3 +1,20 @@
+<release version="0.8.23" date="2026-12-29">
+  <description>
+    <ul>
+      <li>Publish from trusted GitHub Actions workflows using OIDC without storing a Registry key.</li>
+      <li>Use lito publish --archive to upload an existing package archive and --provenance to include its Sigstore bundle.</li>
+      <li>Manage host LLVM installations with lito toolchain llvm and select target SDKs separately with lito sdk. Lito selects the LLD frontend for the target.</li>
+      <li>Cross-compile for x86-64 Windows from Linux with the Windows SDK and CRT installed by lito sdk windows.</li>
+      <li>Set per-file compiler options in [source-options] for both discovered and explicitly listed sources. Use -falign-loops=N to request loop alignment.</li>
+      <li>Store shared compile cache entries under compile/v1 with zstd compression and a default soft limit of 50 GiB. Rename max-size-bytes to max-size in [build-cache].</li>
+      <li>Inspect shared cache usage with lito cache stats and set pruning limits in units such as GB or GiB.</li>
+      <li>Shorten Git dependency paths and extend hash prefixes only when they collide.</li>
+      <li>Inspect record members and source tokens with pmacro::Context. Rebuild macro providers and aggregate plugins for the pmacro 0.13.0 host ABI.</li>
+      <li>Preserve module partition imports and conditional arguments in procedural macros. Allow providers to declare attributes and reuse a name across macro forms.</li>
+      <li>Prove fixed-size array bounds for constant, masked and unsigned remainder indices in safety checks. Emit scoped noalias metadata for accesses proven to use disjoint storage.</li>
+    </ul>
+  </description>
+</release>
 <release version="0.8.22" date="2026-12-19">
   <description>
     <ul>
