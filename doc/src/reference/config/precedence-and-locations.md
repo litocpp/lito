@@ -54,6 +54,27 @@ store uncompressed outputs. Lito can read both encodings in the same cache. Chan
 setting keeps existing entries usable and leaves the compile key unchanged. The size limit
 counts the encoded file lengths, including headers, before any filesystem compression.
 
+### Experimental non-cascading module builds
+
+Set this option in the global user config to limit recompilation within a build directory.
+It defaults to `false` and works independently of `global`.
+
+```toml
+[build-cache]
+non-cascading-bmi = true
+```
+
+After each directly imported module is ready, Lito compares its compiled module interface
+(`.pcm`) with the content used by the previous build. For example, if B imports A and C
+imports B, a change to A may recompile B. If B produces the same PCM and C's other inputs
+are unchanged, Lito can reuse C. A changed object file still participates in archiving
+and linking. The shared cache continues to check the full set of module inputs.
+
+This mode uses [Clang's experimental non-cascading changes](https://clang.llvm.org/docs/StandardCPlusPlusModules.html#experimental-non-cascading-changes)
+with verified Clang 22 or 23 drivers and reduced BMIs. Builds with the safety plugin,
+other compilers or full BMIs retain the conservative behavior. Switching modes can cause
+a one-time rebuild. Set the option to `false` to restore the default behavior.
+
 ## Project config
 
 Lito builds one typed project configuration in this order:

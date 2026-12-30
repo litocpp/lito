@@ -450,7 +450,10 @@ auto ClangToolchain::create_impl(const lito::config::ToolchainSpec&     specific
         .full_bmi_precompile  = help->as_str().contains("--precompile "_str),
         .reduced_bmi_precompile =
             help->as_str().contains(toolchain::clang_options::PRECOMPILE_REDUCED_BMI),
-        .source_embedding = help->as_str().contains("-fmodules-embed-all-files"_str),
+        .source_embedding  = help->as_str().contains("-fmodules-embed-all-files"_str),
+        .non_cascading_bmi = identity.verified_driver &&
+                             (identity.version.as_str().starts_with("clang version 22."_str) ||
+                              identity.version.as_str().starts_with("clang version 23."_str)),
     };
     if (! capabilities.one_phase_bmi || ! capabilities.exact_module_mapping ||
         ! capabilities.reduced_bmi) {

@@ -20,6 +20,7 @@ export namespace lito::config
 
 struct UserBuildCacheConfig {
     bool             enabled {};
+    bool             non_cascading_bmi {};
     Option<PathBuf>  directory;
     Option<u64>      max_size_bytes;
     CacheCompression compression { CacheCompression::Zstd };
@@ -33,10 +34,11 @@ struct UserBuildCacheConfig {
 
     auto clone() const -> UserBuildCacheConfig {
         return UserBuildCacheConfig {
-            .enabled        = enabled,
-            .directory      = directory.is_some() ? Some(directory->clone()) : None(),
-            .max_size_bytes = max_size_bytes,
-            .compression    = compression,
+            .enabled           = enabled,
+            .non_cascading_bmi = non_cascading_bmi,
+            .directory         = directory.is_some() ? Some(directory->clone()) : None(),
+            .max_size_bytes    = max_size_bytes,
+            .compression       = compression,
         };
     }
 
@@ -339,16 +341,23 @@ auto parse_user_build_cache(const Toml& document)
     auto value = rstd_try(table(**member, "build-cache"_str));
     rstd_try(reject_unknown(*value,
                             "build-cache"_str,
-                            { "global"_str, "directory"_str, "max-size"_str, "compression"_str }));
+                            { "global"_str,
+                              "non-cascading-bmi"_str,
+                              "directory"_str,
+                              "max-size"_str,
+                              "compression"_str }));
 
-    if (auto shared = value->get("global"_str); shared.is_some()) {
-        auto boolean = (**shared).as_bool();
-        if (boolean.is_none()) {
-            return Err(
-                lito::config::ConfigError::Schema("build-cache.global must be a boolean"_Str));
-        }
-        config.enabled = *boolean;
-    }
+    auto flag = [&](ref<str> key) -> lito::config::ConfigResult<bool> {
+        auto member = value->get(key);
+        if (member.is_none()) return Ok(false);
+        auto boolean = (**member).as_bool();
+        if (boolean.is_none())
+            return Err(lito::config::ConfigError::Schema(
+                rstd::format("build-cache.{} must be a boolean", key)));
+        return Ok(*boolean);
+    };
+    config.enabled           = rstd_try(flag("global"_str));
+    config.non_cascading_bmi = rstd_try(flag("non-cascading-bmi"_str));
     if (value->get("directory"_str).is_some()) {
         auto path =
             PathBuf::from(rstd_try(required_string(**member, "directory"_str, "build-cache"_str)));

@@ -70,6 +70,7 @@ struct CppToolchainCapabilities {
     bool full_bmi_precompile { false };
     bool reduced_bmi_precompile { false };
     bool source_embedding { false };
+    bool non_cascading_bmi { false };
 };
 
 struct BmiFormatIdentity : Clone::Members<BmiFormatIdentity> {

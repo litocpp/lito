@@ -191,6 +191,7 @@ auto materialize_build_actions(const cpp::PackageSpec&               package,
                                slice<lito::package::PackageTargetId> selected_targets,
                                BuildResultProjection                 projection,
                                const Option<BuildEventSink>&         observer,
+                               bool                                  non_cascading_bmi,
                                const ResolvedCompilerPluginUsage*    safety)
     -> BuildResult<MaterializedBuildActions>;
 

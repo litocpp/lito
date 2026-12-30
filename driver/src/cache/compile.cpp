@@ -31,13 +31,13 @@ auto SharedCachePublications::record(u64 bytes, const GlobalCompileCache& cache)
     (void)cache.maintain(limit_);
 }
 
-auto CompileCacheSession::shared_digest(ref<rstd::path::Path> path) const -> CacheResult<String> {
+auto CompileCacheSession::input_digest(ref<rstd::path::Path> path) const -> CacheResult<String> {
     auto text = rstd_try(path_string(path));
     auto cell = [&] {
-        auto digests = (*shared_)->digests.lock().unwrap_unchecked();
+        auto digests = digests_->lock().unwrap_unchecked();
         auto found   = digests->get(text.as_str());
         if (found.is_some()) return (**found).clone();
-        auto created = SharedState::Digest::make();
+        auto created = Digest::make();
         digests->insert(rstd::move(text), created.clone());
         return created;
     }();
@@ -74,14 +74,14 @@ auto CompileCacheSession::shared_key(const SharedCompileRequest& request,
     key.add(invocation.final_object.is_some() ? "object"_str : ""_str);
     key.add(invocation.final_bmi.is_some() ? "bmi"_str : ""_str);
     auto compiler =
-        rstd_try(shared_digest(PathBuf::from(invocation.arguments[usize {}].as_str()).as_path()));
+        rstd_try(input_digest(PathBuf::from(invocation.arguments[usize {}].as_str()).as_path()));
     key.add(compiler.as_str());
     for (const auto& input : invocation.shared_cache_inputs) {
         if (! relocate_modules) {
             auto path = rstd_try(path_string(input.as_path()));
             key.add(path.as_str());
         }
-        auto digest = rstd_try(shared_digest(input.as_path()));
+        auto digest = rstd_try(input_digest(input.as_path()));
         key.add(digest.as_str());
     }
     return rstd::move(key).finish();
@@ -186,17 +186,13 @@ auto CompileCacheSession::publish_shared(ref<str>                    key,
     return (*shared_)->cache.publish(key, metadata, outputs.as_slice());
 }
 
-void CompileCacheSession::remember_bmi(const CompileInvocation& invocation,
-                                       const Option<String>&    digest) const {
-    if (invocation.final_bmi.is_none() || digest.is_none()) return;
-    auto path = path_string(invocation.final_bmi->as_path());
-    if (path.is_err()) return;
-    auto cell = SharedState::Digest::make();
+void CompileCacheSession::remember_bmi(ref<str> path, ref<str> digest) const {
+    auto cell = Digest::make();
     cell->get_or_init([&] {
-        return Some(digest->clone());
+        return Some(String::make(digest));
     });
-    auto digests = (*shared_)->digests.lock().unwrap_unchecked();
-    digests->insert(rstd::move(path).unwrap(), rstd::move(cell));
+    auto digests = digests_->lock().unwrap_unchecked();
+    digests->insert(String::make(path), rstd::move(cell));
 }
 
 auto CompileCacheSession::execute(const ClangCompileExecutor&         compiler,
@@ -268,8 +264,7 @@ auto CompileCacheSession::execute(const ClangCompileExecutor&         compiler,
             }
             execution.lookup         = SharedCacheLookup::Hit;
             execution.restored_bytes = restored->bytes;
-            remember_bmi(invocation, restored->outputs->bmi_sha256);
-            execution.outputs = rstd::move(restored).unwrap().outputs;
+            execution.outputs        = rstd::move(restored).unwrap().outputs;
             return Ok(CompileCommandResult {});
         }
     }
@@ -306,8 +301,7 @@ auto CompileCacheSession::execute(const ClangCompileExecutor&         compiler,
                                             ? SharedCachePublication::Published
                                             : SharedCachePublication::AlreadyPresent;
                 execution.lock_wait   = execution.lock_wait.saturating_add(published->lock_wait);
-                remember_bmi(invocation, published->outputs.bmi_sha256);
-                execution.outputs = Some(rstd::move(published).unwrap().outputs);
+                execution.outputs     = Some(rstd::move(published).unwrap().outputs);
             }
         }
     }

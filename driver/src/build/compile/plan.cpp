@@ -270,6 +270,7 @@ auto materialize_compile_plan(const cpp::PackageSpec&            package,
                               Vec<cpp::PreparedUnit>&            units,
                               const Vec<cpp::ScanResult>&        scans,
                               cpp::ResolvedSemanticBuildGraph    semantics,
+                              bool                               non_cascading_bmi,
                               const ResolvedCompilerPluginUsage* safety)
     -> BuildResult<CompilePlan> {
     if (scans.len() != units.len() || semantics.direct_inputs.len() != units.len() ||
@@ -314,9 +315,10 @@ auto materialize_compile_plan(const cpp::PackageSpec&            package,
         if (module.is_err()) return Err(rstd::into<BuildError>(rstd::move(module).unwrap_err()));
         if (module->output.is_some()) {
             auto artifact = rstd::move(module->output).unwrap();
-            artifact.path = layout.bmi(bmi_planner.format_key(),
-                                       artifact.key.value.as_str(),
-                                       artifact.logical_name.as_str());
+            auto key =
+                non_cascading_bmi ? cpp::bmi_provider_key(artifact) : artifact.key.value.clone();
+            artifact.path =
+                layout.bmi(bmi_planner.format_key(), key.as_str(), artifact.logical_name.as_str());
             if (! cpp::assign_unit_bmi(units[unit].unit, rstd::move(artifact)))
                 return Err(BuildError::Message("C source unexpectedly provided a BMI"_Str));
         }
@@ -370,11 +372,19 @@ auto materialize_build_actions(const cpp::PackageSpec&               package,
                                slice<lito::package::PackageTargetId> selected_targets,
                                BuildResultProjection                 projection,
                                const Option<BuildEventSink>&         observer,
+                               bool                                  non_cascading_bmi,
                                const ResolvedCompilerPluginUsage*    safety)
     -> BuildResult<MaterializedBuildActions> {
     auto started = rstd::time::Instant::now();
-    auto compile = materialize_compile_plan(
-        package, layout, toolchain, bmi_format, units, scans, rstd::move(semantics), safety);
+    auto compile = materialize_compile_plan(package,
+                                            layout,
+                                            toolchain,
+                                            bmi_format,
+                                            units,
+                                            scans,
+                                            rstd::move(semantics),
+                                            non_cascading_bmi,
+                                            safety);
     if (compile.is_err()) return Err(rstd::move(compile).unwrap_err());
 
     auto documentation = Vec<DocumentationBuildUnit>::make();
@@ -564,7 +574,10 @@ auto CompileActionSession::submit(cpp::UnitId unit) -> BuildResult<CompileAction
     auto        cache_decision = rstd::move(decisions_[unit]).unwrap_unchecked();
     auto        target         = cpp::project_target((*units_)[unit].unit);
     const auto* test           = (*units_)[unit].unit.compile_test;
-    if (cache_decision.current() && test == nullptr) {
+    const bool  was_current    = cache_decision.current();
+    auto        current = cache_->resolve_inputs(cache_decision, plan_->nodes[unit].dependencies);
+    if (current.is_err()) return Err(rstd::into<BuildError>(rstd::move(current).unwrap_err()));
+    if (*current && test == nullptr) {
         auto identity = cache_decision.object_identity();
         if (identity.is_some()) (*object_identities_)[unit] = Some((**identity).clone());
         ++result_.reused;
@@ -575,7 +588,7 @@ auto CompileActionSession::submit(cpp::UnitId unit) -> BuildResult<CompileAction
             result_.statistics.coordinator_work.saturating_add(started.elapsed());
         return Ok(CompileActionSubmission { .completed = true });
     }
-    if (cache_decision.current() && test != nullptr &&
+    if (*current && test != nullptr &&
         test->outcome == lito::manifest::CompileTestOutcome::Success) {
         auto execution = evaluate_compile_test(package_->targets[*target].id.package.as_str(),
                                                *test,
@@ -594,6 +607,11 @@ auto CompileActionSession::submit(cpp::UnitId unit) -> BuildResult<CompileAction
         result_.statistics.coordinator_work =
             result_.statistics.coordinator_work.saturating_add(started.elapsed());
         return Ok(CompileActionSubmission { .completed = true });
+    }
+    if (was_current && ! *current) {
+        --result_.statistics.cache_check.hits;
+        ++result_.statistics.cache_check.misses;
+        progress_->include(unit, plan_->nodes.len());
     }
     auto begun =
         test == nullptr

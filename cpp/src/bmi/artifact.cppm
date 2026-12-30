@@ -133,6 +133,14 @@ auto bmi_format_key(const BmiFormatIdentity& format) -> String {
     return bmi_identity_digest("lito-bmi-format-key-v1"_str, identity.as_str());
 }
 
+auto bmi_provider_key(const BmiArtifact& artifact) -> String {
+    auto hash = lito::hash::Fnv1a64 {};
+    hash.write_zero_terminated("lito-bmi-provider-v1"_str);
+    hash.write_zero_terminated(artifact.provider_identity.as_str());
+    hash.write_zero_terminated(artifact.logical_name.as_str());
+    return hash.hex64();
+}
+
 auto make_bmi_artifact_key(const BmiRecipe& recipe) -> BmiArtifactKey {
     auto identity = String::make(BMI_FORMAT_VERSION);
     identity.push_ascii('\n');

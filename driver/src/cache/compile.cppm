@@ -23,7 +23,7 @@ namespace lito
 {
 
 struct CacheModuleReceipt {
-    String artifact;
+    String identity;
     String logical_name;
 };
 
@@ -41,7 +41,7 @@ struct CacheObjectOutputReceipt {
 };
 
 struct CompileCacheReceipt {
-    String                           artifact;
+    bool                             non_cascading_bmi {};
     String                           command;
     String                           context;
     Vec<CacheModuleReceipt>          direct_modules;
@@ -56,14 +56,30 @@ struct CompileCacheReceipt {
     String                           target;
     String                           package;
 
+    auto artifact_key() const -> String {
+        auto hash = lito::hash::Fnv1a64 {};
+        hash.write_zero_terminated(non_cascading_bmi ? "lito-artifact-direct-bmi-v1"_str
+                                                     : "lito-artifact-v2"_str);
+        hash.write_zero_terminated(environment.as_str());
+        hash.write_zero_terminated(context.as_str());
+        hash.write_zero_terminated(command.as_str());
+        hash.write_zero_terminated(scan_receipt.as_str());
+        hash.write_zero_terminated(source_origin.as_str());
+        for (const auto& dependency : direct_modules) {
+            hash.write_zero_terminated(dependency.logical_name.as_str());
+            hash.write_zero_terminated(dependency.identity.as_str());
+        }
+        return hash.hex64();
+    }
+
     auto retained_bytes() const noexcept -> usize {
-        auto result = artifact.capacity() + command.capacity() + context.capacity() +
+        auto result = command.capacity() + context.capacity() +
                       direct_modules.capacity() * usize(sizeof(CacheModuleReceipt)) +
                       environment.capacity() + scan_receipt.capacity() + source.capacity() +
                       source_path.capacity() + source_origin.capacity() + target.capacity() +
                       package.capacity();
         for (const auto& module : direct_modules) {
-            result += module.artifact.capacity() + module.logical_name.capacity();
+            result += module.identity.capacity() + module.logical_name.capacity();
         }
         if (bmi.is_some()) {
             result += bmi->format.capacity() + bmi->path.capacity() + bmi->recipe.capacity() +
@@ -77,10 +93,12 @@ struct CompileCacheReceipt {
 };
 
 auto complete_receipt_json(const CompileCacheReceipt& receipt) -> Json {
-    auto direct = JsonArray::with_capacity(receipt.direct_modules.len());
+    auto artifact = receipt.artifact_key();
+    auto direct   = JsonArray::with_capacity(receipt.direct_modules.len());
     for (const auto& dependency : receipt.direct_modules) {
         auto value = JsonMap::make();
-        value.insert("artifact"_Str, cache_string(dependency.artifact.as_str()));
+        value.insert(receipt.non_cascading_bmi ? "bmi-sha256"_Str : "artifact"_Str,
+                     cache_string(dependency.identity.as_str()));
         value.insert("logical-name"_Str, cache_string(dependency.logical_name.as_str()));
         direct.push(Json::Object(rstd::move(value)));
     }
@@ -93,7 +111,9 @@ auto complete_receipt_json(const CompileCacheReceipt& receipt) -> Json {
         value.insert("format"_Str, cache_string(bmi.format.as_str()));
         value.insert("kind"_Str, cache_string("bmi"_str));
         value.insert("path"_Str, cache_string(bmi.path.as_str()));
-        value.insert("recipe"_Str, cache_string(bmi.recipe.as_str()));
+        value.insert(
+            "recipe"_Str,
+            cache_string(receipt.non_cascading_bmi ? artifact.as_str() : bmi.recipe.as_str()));
         value.insert("representation"_Str, cache_string(bmi.representation.as_str()));
         value.insert("source-embedding"_Str, cache_string(bmi.source_embedding.as_str()));
         bmi_json = Json::Object(rstd::move(value));
@@ -125,7 +145,7 @@ auto complete_receipt_json(const CompileCacheReceipt& receipt) -> Json {
     }
 
     auto complete = JsonMap::make();
-    complete.insert("artifact"_Str, cache_string(receipt.artifact.as_str()));
+    complete.insert("artifact"_Str, cache_string(artifact.as_str()));
     complete.insert("command"_Str, cache_string(receipt.command.as_str()));
     complete.insert("context"_Str, cache_string(receipt.context.as_str()));
     complete.insert("direct-modules"_Str, Json::Array(rstd::move(direct)));
@@ -143,7 +163,7 @@ auto complete_receipt_json(const CompileCacheReceipt& receipt) -> Json {
 
 auto building_receipt_json(const CompileCacheReceipt& receipt) -> Json {
     auto building = JsonMap::make();
-    building.insert("artifact"_Str, cache_string(receipt.artifact.as_str()));
+    building.insert("artifact"_Str, Json::String(receipt.artifact_key()));
     building.insert("command"_Str, cache_string(receipt.command.as_str()));
     building.insert("environment"_Str, cache_string(receipt.environment.as_str()));
     building.insert("source"_Str, cache_string(receipt.source.as_str()));
@@ -154,28 +174,31 @@ auto building_receipt_json(const CompileCacheReceipt& receipt) -> Json {
     return Json::Object(rstd::move(building));
 }
 
-class CacheDecision {
-    bool                           current_ { false };
-    bool                           reusable_ {};
-    CompileCacheReceipt            receipt_;
-    PathBuf                        record_;
-    Option<PathBuf>                object_;
-    Option<CachedArtifactIdentity> object_identity_;
-    Vec<PathBuf>                   stale_outputs_;
+struct CurrentCompileRecord {
+    bool                           current {};
+    Option<CachedArtifactIdentity> object;
+    Option<String>                 bmi_sha256;
+};
 
-    CacheDecision(bool                           current,
-                  bool                           reusable,
-                  CompileCacheReceipt            receipt,
-                  PathBuf                        record,
-                  Option<PathBuf>                object,
-                  Option<CachedArtifactIdentity> object_identity,
-                  Vec<PathBuf>                   stale_outputs)
-        : current_(current),
+class CacheDecision {
+    CurrentCompileRecord candidate_;
+    bool                 reusable_ {};
+    CompileCacheReceipt  receipt_;
+    PathBuf              record_;
+    Option<PathBuf>      object_;
+    Vec<PathBuf>         stale_outputs_;
+
+    CacheDecision(CurrentCompileRecord candidate,
+                  bool                 reusable,
+                  CompileCacheReceipt  receipt,
+                  PathBuf              record,
+                  Option<PathBuf>      object,
+                  Vec<PathBuf>         stale_outputs)
+        : candidate_(rstd::move(candidate)),
           reusable_(reusable),
           receipt_(rstd::move(receipt)),
           record_(rstd::move(record)),
           object_(rstd::move(object)),
-          object_identity_(rstd::move(object_identity)),
           stale_outputs_(rstd::move(stale_outputs)) {}
 
     friend class CompileCacheSession;
@@ -184,18 +207,18 @@ public:
     CacheDecision(CacheDecision&&) noexcept                    = default;
     auto operator=(CacheDecision&&) noexcept -> CacheDecision& = default;
 
-    auto current() const noexcept -> bool { return current_; }
-    auto artifact() const -> ref<str> { return receipt_.artifact.as_str(); }
+    auto current() const noexcept -> bool { return candidate_.current; }
     auto record() const -> ref<rstd::path::Path> { return record_.as_path(); }
     auto object_identity() const -> Option<ref<CachedArtifactIdentity>> {
-        return object_identity_.is_some() ? Some(ref<CachedArtifactIdentity>::from_raw_parts(
-                                                rstd::addressof(*object_identity_)))
-                                          : None<ref<CachedArtifactIdentity>>();
+        return candidate_.object.is_some()
+                   ? Some(ref<CachedArtifactIdentity>::from_ref(*candidate_.object))
+                   : None<ref<CachedArtifactIdentity>>();
     }
     auto retained_bytes() const noexcept -> usize {
         auto result = receipt_.retained_bytes() + record_.capacity() +
                       stale_outputs_.capacity() * usize(sizeof(PathBuf));
         if (object_.is_some()) result += object_->capacity();
+        if (candidate_.bmi_sha256.is_some()) result += candidate_.bmi_sha256->capacity();
         for (const auto& output : stale_outputs_) result += output.capacity();
         return result;
     }
@@ -225,24 +248,22 @@ public:
 
 using SharedCachePublicationMarker = rstd::sync::Arc<SharedCachePublications>;
 
-struct CurrentCompileRecord {
-    bool                           current {};
-    Option<CachedArtifactIdentity> object;
-};
-
 class CompileCacheSession {
     String  environment_;
     PathBuf owner_root_;
     bool    force_refresh_ { false };
+    bool    non_cascading_bmi_ {};
+
+    using Digest          = rstd::sync::Arc<rstd::sync::OnceLock<Option<String>>>;
+    using DigestMap       = rstd::collections::HashMap<String, Digest>;
+    using InputDigests    = rstd::sync::Arc<rstd::sync::Mutex<DigestMap>>;
+    InputDigests digests_ = InputDigests::make(DigestMap::make());
 
     struct SharedState {
-        using Digest = rstd::sync::Arc<rstd::sync::OnceLock<Option<String>>>;
-
-        GlobalCompileCache                                            cache;
-        ScanCacheSession                                              scans;
-        String                                                        toolchain;
-        Option<SharedCachePublicationMarker>                          publication;
-        rstd::sync::Mutex<rstd::collections::HashMap<String, Digest>> digests;
+        GlobalCompileCache                   cache;
+        ScanCacheSession                     scans;
+        String                               toolchain;
+        Option<SharedCachePublicationMarker> publication;
 
         SharedState(PathBuf                              directory,
                     ScanCacheSession                     scans,
@@ -252,13 +273,12 @@ class CompileCacheSession {
             : cache(rstd::move(directory), compression),
               scans(rstd::move(scans)),
               toolchain(rstd::move(toolchain)),
-              publication(rstd::move(publication)),
-              digests(rstd::collections::HashMap<String, Digest>::make()) {}
+              publication(rstd::move(publication)) {}
     };
 
     Option<rstd::sync::Arc<SharedState>> shared_;
 
-    auto shared_digest(ref<rstd::path::Path> path) const -> CacheResult<String>;
+    auto input_digest(ref<rstd::path::Path> path) const -> CacheResult<String>;
 
     auto shared_key(const SharedCompileRequest& request,
                     const CompileInvocation&    invocation,
@@ -278,39 +298,35 @@ class CompileCacheSession {
                         const CompileInvocation&    invocation) const
         -> CacheResult<GlobalCachePublish>;
 
-    void remember_bmi(const CompileInvocation& invocation, const Option<String>& digest) const;
+    void remember_bmi(ref<str> path, ref<str> digest) const;
 
-    auto record_current(const cpp::PreparedUnit&   unit,
-                        const CompileCacheReceipt& receipt,
-                        const Option<PathBuf>&     final_object) const
+    auto record_current(Json                     previous,
+                        const cpp::PreparedUnit& unit,
+                        CompileCacheReceipt&     receipt,
+                        const Option<PathBuf>&   final_object) const
         -> CacheResult<CurrentCompileRecord> {
         if (force_refresh_) return Ok(CurrentCompileRecord {});
-        auto exists = rstd::fs::exists(unit.unit.cache_record.as_path());
-        if (exists.is_err()) {
-            return Err(CacheError::Io("inspect compile record"_Str,
-                                      PathBuf::from(unit.unit.cache_record.as_path()),
-                                      rstd::move(exists).unwrap_err()));
+        auto fields = previous.as_object_mut();
+        if (fields.is_none()) return Ok(CurrentCompileRecord {});
+        auto digests = (**fields).remove("content-digests"_str);
+        if (digests.is_none()) return Ok(CurrentCompileRecord {});
+        // Providers may still be rebuilding. Validate the previous inputs again at submission.
+        if (receipt.non_cascading_bmi) {
+            auto direct = json_array(ref<Json>::from_ref(previous), "direct-modules"_str);
+            if (direct.is_none() || (**direct).len() != receipt.direct_modules.len())
+                return Ok(CurrentCompileRecord {});
+            auto index = usize {};
+            for (const auto& entry : **direct) {
+                auto digest = json_text(ref<Json>::from_ref(entry), "bmi-sha256"_str);
+                if (digest.is_none()) return Ok(CurrentCompileRecord {});
+                receipt.direct_modules[index++].identity = String::make(*digest);
+            }
         }
-        if (! *exists) return Ok(CurrentCompileRecord {});
-        auto contents = rstd::fs::read_to_string(unit.unit.cache_record.as_path());
-        if (contents.is_err()) {
-            return Err(CacheError::Io("read compile record"_Str,
-                                      PathBuf::from(unit.unit.cache_record.as_path()),
-                                      rstd::move(contents).unwrap_err()));
-        }
-        auto parsed = rstd::json::from_str(contents->as_str());
-        if (parsed.is_err()) return Ok(CurrentCompileRecord {});
-        auto comparable        = parsed->clone();
-        auto comparable_object = comparable.as_object_mut();
-        if (comparable_object.is_none()) return Ok(CurrentCompileRecord {});
-        (**comparable_object).remove("content-digests"_str);
-        auto complete = complete_receipt_json(receipt);
-        if (comparable != complete) return Ok(CurrentCompileRecord {});
-        auto stored_digests = parsed->get("content-digests"_str);
-        if (stored_digests.is_none()) return Ok(CurrentCompileRecord {});
+        if (previous != complete_receipt_json(receipt)) return Ok(CurrentCompileRecord {});
+        auto stored_digests  = ref<Json>::from_ref(*digests);
         auto object_identity = Option<CachedArtifactIdentity> {};
         if (final_object.is_some()) {
-            auto stored_object_digest = json_text(*stored_digests, "object"_str);
+            auto stored_object_digest = json_text(stored_digests, "object"_str);
             if (stored_object_digest.is_none()) return Ok(CurrentCompileRecord {});
             auto object = output_exists(final_object->as_path());
             if (object.is_err()) {
@@ -323,25 +339,29 @@ class CompileCacheSession {
                 return Ok(CurrentCompileRecord {});
             }
             object_identity = Some(CachedArtifactIdentity {
-                .recipe  = receipt.artifact.clone(),
+                .recipe  = receipt.artifact_key(),
                 .content = rstd::move(object_digest).unwrap(),
             });
         }
+        auto        bmi_sha256   = Option<String> {};
         const auto* bmi_artifact = cpp::unit_bmi(unit.unit);
         if (bmi_artifact != nullptr) {
             auto bmi = output_exists(bmi_artifact->path.as_path());
             if (bmi.is_err()) return Err(rstd::move(bmi).unwrap_err());
             if (! *bmi) return Ok(CurrentCompileRecord {});
-            auto stored_bmi_digest = json_text(*stored_digests, "bmi"_str);
+            auto stored_bmi_digest = json_text(stored_digests, "bmi"_str);
             if (stored_bmi_digest.is_none()) return Ok(CurrentCompileRecord {});
-            auto bmi_digest = output_content_digest(bmi_artifact->path.as_path());
+            auto bmi_digest = receipt.non_cascading_bmi
+                                  ? cache::content_sha256(bmi_artifact->path.as_path())
+                                  : output_content_digest(bmi_artifact->path.as_path());
             if (bmi_digest.is_err()) return Err(rstd::move(bmi_digest).unwrap_err());
             if (bmi_digest->as_str() != *stored_bmi_digest) {
                 return Ok(CurrentCompileRecord {});
             }
+            if (receipt.non_cascading_bmi) bmi_sha256 = Some(rstd::move(bmi_digest).unwrap());
         }
         for (const auto& output : receipt.plugin_outputs) {
-            auto stored = json_text(*stored_digests, output.role.as_str());
+            auto stored = json_text(stored_digests, output.role.as_str());
             if (stored.is_none()) return Ok(CurrentCompileRecord {});
             auto path     = output.final_path.as_path();
             auto metadata = rstd::fs::symlink_metadata(path);
@@ -352,20 +372,25 @@ class CompileCacheSession {
             if (actual->as_str() != *stored) return Ok(CurrentCompileRecord {});
         }
         return Ok(CurrentCompileRecord {
-            .current = true,
-            .object  = rstd::move(object_identity),
+            .current    = true,
+            .object     = rstd::move(object_identity),
+            .bmi_sha256 = rstd::move(bmi_sha256),
         });
     }
 
 public:
-    static auto create(const CacheEnvironment& environment, ref<rstd::path::Path> owner_root)
-        -> CompileCacheSession {
-        auto session           = CompileCacheSession {};
-        session.environment_   = environment.key_.clone();
-        session.owner_root_    = PathBuf::from(owner_root);
-        session.force_refresh_ = environment.force_refresh_;
+    static auto create(const CacheEnvironment& environment,
+                       ref<rstd::path::Path>   owner_root,
+                       bool                    non_cascading_bmi) -> CompileCacheSession {
+        auto session               = CompileCacheSession {};
+        session.environment_       = environment.key_.clone();
+        session.owner_root_        = PathBuf::from(owner_root);
+        session.force_refresh_     = environment.force_refresh_;
+        session.non_cascading_bmi_ = non_cascading_bmi;
         return session;
     }
+
+    auto non_cascading_bmi() const -> bool { return non_cascading_bmi_; }
 
     void enable_shared(PathBuf                              directory,
                        const ScanCacheSession&              scans,
@@ -427,24 +452,14 @@ public:
         auto invocation_identity = invocation.identity();
         auto command_key =
             cache::text_identity("lito-command-key-v1"_str, invocation_identity.as_str());
-        auto artifact_hash = lito::hash::Fnv1a64 {};
-        artifact_hash.write_zero_terminated("lito-artifact-v2"_str);
-        artifact_hash.write_zero_terminated(environment_.as_str());
-        artifact_hash.write_zero_terminated(context_key.as_str());
-        artifact_hash.write_zero_terminated(command_key.as_str());
-        artifact_hash.write_zero_terminated(scan_receipt);
-        artifact_hash.write_zero_terminated(unit.unit.source_origin_identity.as_str());
-
         auto direct = Vec<CacheModuleReceipt>::with_capacity(dependencies.len());
         for (const auto& dependency : dependencies) {
             direct.push(CacheModuleReceipt {
-                .artifact     = dependency.artifact_key.value.clone(),
+                .identity =
+                    non_cascading_bmi_ ? String::make() : dependency.artifact_key.value.clone(),
                 .logical_name = dependency.logical_name.clone(),
             });
-            artifact_hash.write_zero_terminated(dependency.logical_name.as_str());
-            artifact_hash.write_zero_terminated(dependency.artifact_key.value.as_str());
         }
-        auto artifact = artifact_hash.hex64();
 
         auto        bmi_receipt  = Option<CacheBmiOutputReceipt> {};
         const auto* bmi_artifact = cpp::unit_bmi(unit.unit);
@@ -471,7 +486,8 @@ public:
         }
 
         auto receipt = CompileCacheReceipt {
-            .artifact       = rstd::move(artifact),
+            .non_cascading_bmi =
+                non_cascading_bmi_ && (bmi_artifact != nullptr || ! dependencies.is_empty()),
             .command        = rstd::move(command_key),
             .context        = rstd::move(context_key),
             .direct_modules = rstd::move(direct),
@@ -487,10 +503,10 @@ public:
             .package        = String::make(package),
         };
 
-        auto previous_outputs = read_receipt_output_paths(unit.unit.cache_record.as_path());
-        if (previous_outputs.is_err()) return Err(rstd::move(previous_outputs).unwrap_err());
+        auto previous = read_receipt(unit.unit.cache_record.as_path());
+        if (previous.is_err()) return Err(rstd::move(previous).unwrap_err());
         auto stale_outputs = Vec<PathBuf>::make();
-        for (auto& path : *previous_outputs) {
+        for (auto& path : receipt_output_paths(*previous)) {
             auto        current_output = invocation.final_object.is_some() &&
                                          path.as_path() == invocation.final_object->as_path();
             const auto* bmi_artifact   = cpp::unit_bmi(unit.unit);
@@ -501,19 +517,40 @@ public:
             if (! current_output) stale_outputs.push(rstd::move(path));
         }
 
-        auto current = invocation.supports_project_cache
-                           ? record_current(unit, receipt, invocation.final_object)
-                           : CacheResult<CurrentCompileRecord> { Ok(CurrentCompileRecord {}) };
+        auto current =
+            invocation.supports_project_cache
+                ? record_current(
+                      rstd::move(previous).unwrap(), unit, receipt, invocation.final_object)
+                : CacheResult<CurrentCompileRecord> { Ok(CurrentCompileRecord {}) };
         if (current.is_err()) return Err(rstd::move(current).unwrap_err());
-        return Ok(CacheDecision { current->current,
+        return Ok(CacheDecision { rstd::move(current).unwrap(),
                                   invocation.supports_project_cache,
                                   rstd::move(receipt),
                                   unit.unit.cache_record.clone(),
                                   invocation.final_object.is_some()
                                       ? Some(invocation.final_object->clone())
                                       : Option<PathBuf> {},
-                                  rstd::move(current->object),
                                   rstd::move(stale_outputs) });
+    }
+
+    auto resolve_inputs(CacheDecision&                            decision,
+                        const Vec<cpp::ModuleArtifactDependency>& dependencies)
+        -> CacheResult<bool> {
+        auto& receipt = decision.receipt_;
+        if (! receipt.non_cascading_bmi) return Ok(decision.current());
+        auto& candidate = decision.candidate_;
+        for (usize i {}; i < dependencies.len(); ++i) {
+            auto digest = input_digest(dependencies[i].path.as_path());
+            if (digest.is_err()) return Err(rstd::move(digest).unwrap_err());
+            auto& identity = receipt.direct_modules[i].identity;
+            if (identity.as_str() != digest->as_str()) {
+                candidate = CurrentCompileRecord {};
+                identity  = rstd::move(digest).unwrap();
+            }
+        }
+        if (candidate.bmi_sha256.is_some())
+            remember_bmi(receipt.bmi->path.as_str(), candidate.bmi_sha256->as_str());
+        return Ok(candidate.current);
     }
 
     auto begin_compile(const CacheDecision& decision) -> CacheResult<empty> {
@@ -584,7 +621,8 @@ public:
                 }
                 return Ok(previous->clone());
             }
-            return output_content_digest(path);
+            return member == &CompileOutputDigests::bmi_sha256 ? cache::content_sha256(path)
+                                                               : output_content_digest(path);
         };
         if (decision.object_.is_some()) {
             auto object = output_exists(decision.object_->as_path());
@@ -598,10 +636,11 @@ public:
             if (object_digest.is_err()) return Err(rstd::move(object_digest).unwrap_err());
             digests.insert("object"_Str, cache_string(object_digest->as_str()));
             object_identity = Some(CachedArtifactIdentity {
-                .recipe  = decision.receipt_.artifact.clone(),
+                .recipe  = decision.receipt_.artifact_key(),
                 .content = rstd::move(object_digest).unwrap(),
             });
         }
+        auto        bmi_sha256   = Option<String> {};
         const auto* bmi_artifact = cpp::unit_bmi(unit.unit);
         if (bmi_artifact != nullptr) {
             auto bmi = output_exists(bmi_artifact->path.as_path());
@@ -611,9 +650,13 @@ public:
                                                            bmi_artifact->path.as_path())));
             }
             auto bmi_digest =
-                digest(bmi_artifact->path.as_path(), &CompileOutputDigests::bmi_digest);
+                digest(bmi_artifact->path.as_path(),
+                       decision.receipt_.non_cascading_bmi ? &CompileOutputDigests::bmi_sha256
+                                                           : &CompileOutputDigests::bmi_digest);
             if (bmi_digest.is_err()) return Err(rstd::move(bmi_digest).unwrap_err());
             digests.insert("bmi"_Str, cache_string(bmi_digest->as_str()));
+            if (decision.receipt_.non_cascading_bmi)
+                bmi_sha256 = Some(rstd::move(bmi_digest).unwrap());
         }
         for (const auto& output : decision.receipt_.plugin_outputs) {
             if (verified != nullptr) {
@@ -643,6 +686,11 @@ public:
         }
         auto written = write_json(decision.record_.as_path(), complete);
         if (written.is_err()) return Err(rstd::move(written).unwrap_err());
+        if (bmi_sha256.is_some())
+            remember_bmi(decision.receipt_.bmi->path.as_str(), bmi_sha256->as_str());
+        else if (verified != nullptr && verified->bmi_sha256.is_some() &&
+                 decision.receipt_.bmi.is_some())
+            remember_bmi(decision.receipt_.bmi->path.as_str(), verified->bmi_sha256->as_str());
         return Ok(rstd::move(object_identity));
     }
 

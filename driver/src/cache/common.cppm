@@ -196,19 +196,25 @@ auto receipt_output_paths(const Json& document) -> Vec<PathBuf> {
     return result;
 }
 
-auto read_receipt_output_paths(ref<rstd::path::Path> path) -> CacheResult<Vec<PathBuf>> {
+auto read_receipt(ref<rstd::path::Path> path) -> CacheResult<Json> {
     auto exists = rstd::fs::exists(path);
     if (exists.is_err()) {
         return Err(CacheError::Io("inspect record"_Str, PathBuf::from(path), exists.unwrap_err()));
     }
-    if (! *exists) return Ok(Vec<PathBuf>::make());
+    if (! *exists) return Ok(Json::Null());
     auto contents = rstd::fs::read_to_string(path);
     if (contents.is_err()) {
         return Err(CacheError::Io("read record"_Str, PathBuf::from(path), contents.unwrap_err()));
     }
     auto parsed = rstd::json::from_str(contents->as_str());
-    if (parsed.is_err()) return Ok(Vec<PathBuf>::make());
-    return Ok(receipt_output_paths(*parsed));
+    if (parsed.is_err()) return Ok(Json::Null());
+    return Ok(rstd::move(parsed).unwrap());
+}
+
+auto read_receipt_output_paths(ref<rstd::path::Path> path) -> CacheResult<Vec<PathBuf>> {
+    auto record = read_receipt(path);
+    if (record.is_err()) return Err(rstd::move(record).unwrap_err());
+    return Ok(receipt_output_paths(*record));
 }
 
 auto remove_owned_output(ref<rstd::path::Path> path, ref<rstd::path::Path> owner_root)

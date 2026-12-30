@@ -1398,6 +1398,7 @@ struct NativeBuildSession {
                                                                    targets,
                                                                    projection,
                                                                    request.observer,
+                                                                   cache.non_cascading_bmi(),
                                                                    safety));
         plan.compile.database = rstd::move(database);
         return Ok(rstd::move(plan));
@@ -2106,10 +2107,14 @@ auto execute_build(const BuildRequest&                       request,
     auto package_plan = rstd_try(cpp::snapshot_package_plan(package, native_target_plan));
     auto prepare_span = profiler.span(ScanProbe::PrepareUnits);
     rstd_try(scan.prepare(package, package_plan, &prepare_span));
-    auto& units      = scan.inputs.units;
-    auto& scans      = scan.inputs.scans;
-    auto  bmi_format = toolchain.bmi_format(project.platform);
-    auto  cache      = CompileCacheSession::create(cache_environment, layout.output());
+    auto&      units      = scan.inputs.units;
+    auto&      scans      = scan.inputs.scans;
+    auto       bmi_format = toolchain.bmi_format(project.platform);
+    const auto non_cascading_bmi =
+        request.registries.is_some() && request.registries->build_cache().non_cascading_bmi &&
+        toolchain.capabilities().non_cascading_bmi &&
+        project.configuration.bmi_mode == cpp::BmiMode::Reduced && safety == nullptr;
+    auto cache = CompileCacheSession::create(cache_environment, layout.output(), non_cascading_bmi);
     if (shared_compile_cache.is_some()) {
         const auto limit = request.registries->build_cache().automatic_limit();
         auto       publication =
