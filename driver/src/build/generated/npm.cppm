@@ -14,6 +14,7 @@ namespace lito
 {
 struct NpmActionWorkspace {
     PathBuf      working_directory;
+    PathBuf      pnp_manifest;
     Vec<PathBuf> inputs;
 };
 
@@ -182,9 +183,11 @@ auto prepare_npm_action(const RegisteredAction& action,
     // esbuild resolves inherited TypeScript paths and browser aliases before PnP.
     rstd_try(write("tsconfig.json"_str, "{}"_str));
     rstd_try(write("package.json"_str, R"({"browser":{}})"_str));
-    auto manifest = rstd_try(npm_pnp_manifest(*action.npm, root));
-    rstd_try(write(".pnp.data.json"_str, manifest.as_str()));
-    return Ok(
-        NpmActionWorkspace { .working_directory = rstd::move(cwd), .inputs = rstd::move(inputs) });
+    auto           manifest = rstd_try(npm_pnp_manifest(*action.npm, root));
+    constexpr auto name     = ".pnp.data.json"_str;
+    rstd_try(write(name, manifest.as_str()));
+    return Ok(NpmActionWorkspace { .working_directory = rstd::move(cwd),
+                                   .pnp_manifest      = workspace.join(name),
+                                   .inputs            = rstd::move(inputs) });
 }
 } // namespace lito

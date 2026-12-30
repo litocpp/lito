@@ -170,21 +170,21 @@ auto host_configuration_request(const config::BuildConfigurationRequest& configu
     -> config::BuildConfigurationRequest;
 
 struct ProjectBuildInputs {
-    const lito::package::PackageSelection&           selection;
-    const config::BuildConfigurationRequest&         configuration;
-    const lito::manifest::BuildProfileName&          profile;
-    const lito::source::PackageSourceConfig&         sources;
-    const lito::lock::LockConfig&                    lock;
-    const lito::tools::cargo::Configuration&         cargo;
-    const lito::dependency::PkgConfigProviderConfig& pkg_config;
-    const lito::dependency::CMakeProviderConfig&     cmake;
-    const lito::dependency::CMakeBuildOverrideSet&   overrides;
-    lito::tools::ToolResolver&                       resolver;
-    bool                                             locked;
-    usize                                            jobs;
-    Option<BuildEventSink>                           observer;
-    Option<BuildSetupReportSink>                     setup_reporter;
-    const lito::config::LitoBootstrapConfig*         registries;
+    const lito::package::PackageSelection&         selection;
+    const config::BuildConfigurationRequest&       configuration;
+    const lito::manifest::BuildProfileName&        profile;
+    const lito::source::PackageSourceConfig&       sources;
+    const lito::lock::LockConfig&                  lock;
+    const lito::tools::cargo::Configuration&       cargo;
+    ref<lito::dependency::PkgConfigProviderConfig> pkg_config;
+    const lito::dependency::CMakeProviderConfig&   cmake;
+    const lito::dependency::CMakeBuildOverrideSet& overrides;
+    lito::tools::ToolResolver&                     resolver;
+    bool                                           locked;
+    usize                                          jobs;
+    Option<BuildEventSink>                         observer;
+    Option<BuildSetupReportSink>                   setup_reporter;
+    const lito::config::LitoBootstrapConfig*       registries;
 };
 
 auto project_build_inputs(const auto&                             request,
@@ -192,13 +192,14 @@ auto project_build_inputs(const auto&                             request,
                           lito::tools::ToolResolver&              resolver,
                           usize                                   jobs) -> ProjectBuildInputs {
     return {
-        .selection      = request.selection,
-        .configuration  = request.configuration,
-        .profile        = profile,
-        .sources        = request.sources,
-        .lock           = request.lock,
-        .cargo          = request.cargo,
-        .pkg_config     = request.pkg_config,
+        .selection     = request.selection,
+        .configuration = request.configuration,
+        .profile       = profile,
+        .sources       = request.sources,
+        .lock          = request.lock,
+        .cargo         = request.cargo,
+        .pkg_config =
+            ref<lito::dependency::PkgConfigProviderConfig>::from_raw_parts(&request.pkg_config),
         .cmake          = request.cmake,
         .overrides      = request.cmake_build_overrides,
         .resolver       = resolver,

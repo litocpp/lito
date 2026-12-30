@@ -221,7 +221,8 @@ private:
 
     auto render_process_invocation(const RegisteredAction& action,
                                    ref<rstd::path::Path>   staging,
-                                   const Vec<PathBuf>&     staged_inputs) const
+                                   const Vec<PathBuf>&     staged_inputs,
+                                   const Option<PathBuf>&  pnp_manifest) const
         -> BuildScriptResult<Vec<String>>;
 
     auto write_action_staging(const RegisteredAction& action, ref<rstd::path::Path> staging) const

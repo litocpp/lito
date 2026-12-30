@@ -337,7 +337,8 @@ auto ToolActionSession::current_action_dependencies(const RegisteredAction& acti
 
 auto ToolActionSession::render_process_invocation(const RegisteredAction& action,
                                                   ref<rstd::path::Path>   staging,
-                                                  const Vec<PathBuf>&     staged_inputs) const
+                                                  const Vec<PathBuf>&     staged_inputs,
+                                                  const Option<PathBuf>&  pnp_manifest) const
     -> BuildScriptResult<Vec<String>> {
     auto invocation = Vec<String>::make();
     if (action.tool.is_none() || action.tool->executable.is_empty()) {
@@ -348,6 +349,14 @@ auto ToolActionSession::render_process_invocation(const RegisteredAction& action
     auto replaced_output = false;
     for (const auto& original : action.arguments) {
         auto argument = original.clone();
+        if (argument.as_str().contains("@NPM_PNP@"_str)) {
+            if (! pnp_manifest) {
+                return Err(BuildScriptError::BuildToolAction(BuildToolActionError::InvalidRequest(
+                    "@NPM_PNP@ requires an npm dependency set"_Str)));
+            }
+            replace_all(
+                argument, "@NPM_PNP@"_str, pnp_manifest->as_path().to_string_lossy().as_str());
+        }
         for (usize output_index {}; output_index < action.outputs.len(); ++output_index) {
             auto name_marker = rstd::format("@OUTPUT_NAME:{}@", output_index + usize(1));
             auto name        = action.outputs[output_index].as_path().file_name();
@@ -605,16 +614,18 @@ auto ToolActionSession::execute_action(const RegisteredAction& action) const
     }
 
     if (action.kind == RegisteredActionKind::Process) {
-        auto process_working_directory = action.working_directory.clone();
-        auto staged_inputs             = Vec<PathBuf>::make();
+        auto            process_working_directory = action.working_directory.clone();
+        auto            staged_inputs             = Vec<PathBuf>::make();
+        Option<PathBuf> pnp_manifest;
         if (action.npm != nullptr) {
             auto workspace = rstd_try(
                 prepare_npm_action(action, action_root.as_path(), generated_root.as_path()));
             process_working_directory = rstd::move(workspace.working_directory);
             staged_inputs             = rstd::move(workspace.inputs);
+            pnp_manifest              = Some(rstd::move(workspace.pnp_manifest));
         }
-        auto invocation =
-            rstd_try(render_process_invocation(action, staging.as_path(), staged_inputs));
+        auto invocation = rstd_try(
+            render_process_invocation(action, staging.as_path(), staged_inputs, pnp_manifest));
         if (action.output_working_directory.is_some()) {
             auto output = staging.join(action.outputs[*action.output_working_directory].as_path());
             process_working_directory = PathBuf::from(output.as_path().parent().unwrap());

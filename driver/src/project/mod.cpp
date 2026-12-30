@@ -928,7 +928,7 @@ auto resolve_project_metadata(ResolvedProjectSession         session,
                                                                      project.selected_package_names,
                                                                      *prepared_external_sources,
                                                                      inputs.cargo,
-                                                                     inputs.pkg_config,
+                                                                     *inputs.pkg_config,
                                                                      inputs.cmake,
                                                                      resolved_configuration,
                                                                      resolved_profile,
@@ -1032,11 +1032,17 @@ auto prepare_resolved_build_project(ResolvedBuildProject      project,
                                          .join(PathBuf::from("plugin-host"_str).as_path());
         auto host_inputs           = inputs;
         host_inputs.setup_reporter = None();
-        auto prepared              = prepare_resolved_build_project(rstd::move(*host),
-                                                                    host_inputs,
-                                                                    host_output.as_path(),
-                                                                    None(),
-                                                                    resolved.layout.output_lock());
+        lito::dependency::PkgConfigProviderConfig native_pkg_config;
+        if (resolved.platform.cross) {
+            native_pkg_config.executable = lito::tools::ToolSpec {}.pkg_config;
+            host_inputs.pkg_config =
+                ref<lito::dependency::PkgConfigProviderConfig>::from_raw_parts(&native_pkg_config);
+        }
+        auto prepared = prepare_resolved_build_project(rstd::move(*host),
+                                                       host_inputs,
+                                                       host_output.as_path(),
+                                                       None(),
+                                                       resolved.layout.output_lock());
         if (prepared.is_err()) return Err(rstd::move(prepared).unwrap_err());
         for (auto& aggregate : isolated_aggregate_requests)
             add_proc_macro_request(prepared->proc_macro_aggregates, rstd::move(aggregate));

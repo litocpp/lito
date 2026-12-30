@@ -245,7 +245,9 @@ materialization needs none of them, and a source-bundle or verified file-cache h
 - `sysroot` is an existing path, canonicalized relative to the project root.
 
 Setting `executable`, `library-path`, or `sysroot` marks pkg-config as explicitly target-configured.
-Setting only `search-path` does not.
+Setting only `search-path` does not. In a cross build, isolated host tools use the host's
+`pkg-config` from the effective PATH and do not inherit the target provider's executable,
+search paths, library paths or sysroot. Native builds share the configured provider.
 
 ### `[tools.cmake]`
 

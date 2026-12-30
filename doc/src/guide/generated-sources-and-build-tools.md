@@ -183,7 +183,9 @@ local license = lito.copy({
 In `src/highlight.ts` use imports such as `import core from "highlight.js/lib/core"`.
 The `npm` field gives this action a private working directory. List all local inputs, including
 imported files and any required configuration, relative to `cwd`. Lito stages them with their
-relative paths and writes an action-local `.pnp.data.json` for esbuild. Explicitly include any
+relative paths and writes an action-local `.pnp.data.json`. For tools that require the manifest
+path explicitly, pass an argument such as `"--pnp=@NPM_PNP@"` to `lito.run`. This marker requires
+the `npm` field and expands to the absolute path of the action's manifest. Explicitly include any
 `tsconfig.json` or `package.json` that supplies local aliases. A working-directory input named
 `.pnp.data.json`, `.pnp.js` or `.pnp.cjs` would shadow the mapping and is rejected. This mode is
 incompatible with `output_cwd`. The package handle belongs to the target's package.

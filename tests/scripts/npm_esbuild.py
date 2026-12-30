@@ -169,6 +169,17 @@ console.log(sample, other, require("@example/sample"), local)
     assert license_file.read_text() == "License 1.0.0\n"
     verify("1.0.0")
     assert "[build-tool-run]" not in build()
+    explicit = '''lito.run({tool=esbuild, cwd="web", npm=packages,
+  inputs={"plain.js"}, outputs={"mapping.js"},
+  args={"@NPM_PNP@", "--bundle", "--format=esm", "--outfile=@OUTPUT@"}})
+'''
+    write("build.lua", SCRIPT + explicit)
+    build()
+    mapping = (generated / "mapping.js").read_text()
+    assert "packageRegistryData" in mapping and "@example/sample" in mapping
+    write("build.lua", SCRIPT + explicit.replace(", npm=packages", ""))
+    build("@NPM_PNP@ requires an npm dependency set")
+    write("build.lua", SCRIPT)
     pin("1.0.1")
     updated = build()
     verify("1.0.1")
