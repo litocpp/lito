@@ -49,8 +49,8 @@ If your user config contains `max-size-bytes`, rename it to `max-size`. The exis
 value keeps the same limit. [`lito cache prune --max-size`](../cli/build-and-install.md#build-cache)
 accepts the same units.
 
-`compression` controls new entries. The default is `"zstd"` at level 1. Use `"none"` to
-store uncompressed outputs. Lito can read both encodings in the same cache. Changing the
+`compression` controls new entries. By default, Lito uses `"zstd"` with fast compression.
+Use `"none"` to store uncompressed outputs. Lito can read both encodings in the same cache. Changing the
 setting keeps existing entries usable and leaves the compile key unchanged. The size limit
 counts the encoded file lengths, including headers, before any filesystem compression.
 

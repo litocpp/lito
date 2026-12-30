@@ -23,7 +23,7 @@ target_sources(
 target_link_libraries(
   lito.pack
   PUBLIC lito.core rstd.std
-  PRIVATE lito.zstd licrypto rstd.json)
+  PRIVATE licompto licrypto rstd.json)
 
 add_executable(lito-package-embed EXCLUDE_FROM_ALL)
 target_compile_features(lito-package-embed PRIVATE cxx_std_20)

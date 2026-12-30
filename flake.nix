@@ -39,7 +39,7 @@
         luatoSrc = fetchDependency "luato";
         licryptoSrc = fetchDependency "licrypto";
         lirestoSrc = fetchDependency "liresto";
-        zstdSrc = fetchDependency "zstd";
+        licomptoSrc = fetchDependency "licompto";
 
         luaSrc = pkgs.fetchzip {
           url = "https://www.lua.org/ftp/lua-5.5.1.tar.gz";
@@ -59,7 +59,6 @@
           ];
 
           buildInputs = with pkgs; [
-            zstd
             openssl
           ];
 
@@ -78,7 +77,7 @@
             "-DFETCHCONTENT_SOURCE_DIR_LUATO=${luatoSrc}"
             "-DFETCHCONTENT_SOURCE_DIR_LICRYPTO=${licryptoSrc}"
             "-DFETCHCONTENT_SOURCE_DIR_LIRESTO=${lirestoSrc}"
-            "-DFETCHCONTENT_SOURCE_DIR_ZSTD=${zstdSrc}"
+            "-DFETCHCONTENT_SOURCE_DIR_LICOMPTO=${licomptoSrc}"
             "-DFETCHCONTENT_SOURCE_DIR_LUA=${luaSrc}"
             "-DFETCHCONTENT_FULLY_DISCONNECTED=ON"
           ];
@@ -106,7 +105,6 @@
           ];
 
           buildInputs = with pkgs; [
-            zstd
             openssl
           ];
         };

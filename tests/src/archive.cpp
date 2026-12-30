@@ -49,6 +49,39 @@ auto write_fixture(ref<rstd::path::Path> path, ref<str> long_path, slice<u8> con
 
 } // namespace
 
+TEST(Archive, ReadsLegacyZstdAndVerifiesTheWholeFile) {
+    // libzstd 1.5.7 level 9, two blocks of "Lito Archive ! " repeated 10000 times.
+    auto frame = "\x28\xb5\x2f\xfd\x04\x60\xbc\x00\x00\x78\x4c\x69\x74\x6f\x20\x41"
+                 "\x72\x63\x68\x69\x76\x65\x20\x21\x20\x01\x00\xee\xff\x92\xcf\x3a"
+                 "\x45\x00\x00\x00\x01\x00\xed\x89\xec\x13\x08\x97\x11\x52\xbf"_bytes;
+    auto owner = rstd::test::TempDir::make().unwrap();
+    auto path  = fixture_path(owner, "legacy.zst"_str);
+    ASSERT_TRUE(rstd::fs::write(path.as_path(), frame).is_ok());
+    {
+        auto reader = lito::archive::ZstdReader::open(path.as_path(), u64(150000)).unwrap();
+        array<u8, 15> prefix {};
+        ASSERT_EQ(reader.read(prefix.as_mut_slice()).unwrap(), prefix.len());
+        EXPECT_EQ(prefix.as_slice(), "Lito Archive ! "_bytes);
+        ASSERT_TRUE(reader.finish().is_ok());
+        EXPECT_TRUE(reader.finish().is_ok());
+        EXPECT_EQ(reader.read(prefix.as_mut_slice()).unwrap(), usize {});
+    }
+    {
+        auto reader = lito::archive::ZstdReader::open(path.as_path(), u64(149999)).unwrap();
+        EXPECT_EQ(reader.finish().unwrap_err().kind, lito::archive::ArchiveErrorKind::Limit);
+    }
+    auto reject = [&](slice<u8> bytes) {
+        ASSERT_TRUE(rstd::fs::write(path.as_path(), bytes).is_ok());
+        auto reader = lito::archive::ZstdReader::open(path.as_path(), u64(300000)).unwrap();
+        EXPECT_EQ(reader.finish().unwrap_err().kind, lito::archive::ArchiveErrorKind::Zstd);
+    };
+    reject(frame.subslice(usize {}, frame.len() - usize(1)));
+    Vec<u8> bytes;
+    bytes.extend_from_slice(frame);
+    bytes.extend_from_slice(frame);
+    reject(bytes.as_slice());
+}
+
 TEST(Archive, StreamsUstarPaxAndZstdRoundTrip) {
     auto temporary = rstd::test::TempDir::make();
     ASSERT_TRUE(temporary.is_ok());

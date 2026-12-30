@@ -1,6 +1,6 @@
 [workspace]
 name = "lito"
-members = ["third-party/zstd", "frontend", "core", "pack", "cpp", "tools", "toolchain", "driver", "cli"]
+members = ["frontend", "core", "pack", "cpp", "tools", "toolchain", "driver", "cli"]
 default-members = ["cli"]
 
 [workspace.package]
@@ -15,7 +15,7 @@ lito-cpp = { path = "cpp" }
 lito-tools = { path = "tools" }
 lito-toolchain = { path = "toolchain" }
 lito-driver = { path = "driver" }
-lito-zstd = { path = "third-party/zstd" }
+licompto = { git = "https://github.com/litocpp/licompto.git", commit = "4d77e7ba13f2fd305af6330a9df34f688c1d691e" }
 licrypto = "0.2.2"
 liresto = "0.1.1"
 ligraph = "0.2.0"
@@ -29,10 +29,6 @@ rstd-argparse = "0.1.22"
 rstd-parse = "0.1.22"
 rstd-test = "0.1.22"
 luato = "0.1.4"
-
-[workspace.external-sources.zstd]
-git = "https://github.com/facebook/zstd.git"
-rev = "f8745da6ff1ad1e7bab384bd1f9d742439278e99"
 
 [profile.base]
 exceptions = false

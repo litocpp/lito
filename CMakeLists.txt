@@ -29,8 +29,6 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 set(CMAKE_INTERPROCEDURAL_OPTIMIZATION ON CACHE BOOL "Enable link-time optimization")
 set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_DEBUG OFF)
 
-option(LITO_USE_SYSTEM_ZSTD "Use the system zstd package" OFF)
-
 add_compile_options(
   "-Werror=return-type"
   "$<$<COMPILE_LANGUAGE:CXX>:-fmodules-reduced-bmi>"
@@ -80,18 +78,16 @@ set(LUATO_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 lito_declare_dependency(luato)
 FetchContent_MakeAvailable(luato)
 
-if(NOT LITO_USE_SYSTEM_ZSTD)
-  lito_declare_dependency(zstd)
-  FetchContent_MakeAvailable(zstd)
-endif()
-
 lito_declare_dependency(licrypto)
 FetchContent_MakeAvailable(licrypto)
+
+set(LICOMPTO_ZSTD ON CACHE BOOL "" FORCE)
+lito_declare_dependency(licompto)
+FetchContent_MakeAvailable(licompto)
 
 lito_declare_dependency(liresto)
 FetchContent_MakeAvailable(liresto)
 
-add_subdirectory(third-party/zstd)
 add_subdirectory(frontend)
 add_subdirectory(core)
 add_subdirectory(pack)
@@ -103,9 +99,9 @@ add_subdirectory(cli)
 
 install(FILES schema/lito.schema.json DESTINATION ${CMAKE_INSTALL_DATADIR}/lito)
 install(FILES LICENSE-MIT LICENSE-APACHE DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/lito)
-if(NOT LITO_USE_SYSTEM_ZSTD)
-  install(FILES third-party/zstd/LICENSE DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/zstd)
-endif()
+install(FILES ${licompto_SOURCE_DIR}/LICENSE-MIT
+              ${licompto_SOURCE_DIR}/LICENSE-APACHE
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/licompto)
 install(FILES ${licrypto_SOURCE_DIR}/LICENSE-MIT
               ${licrypto_SOURCE_DIR}/LICENSE-APACHE
         DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/licrypto)

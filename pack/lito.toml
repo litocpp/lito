@@ -16,7 +16,7 @@ link-stdlib = false
 
 [dependencies]
 lito-core = { workspace = true, pub = true }
-lito-zstd = { workspace = true }
+licompto = { workspace = true, features = ["zstd"] }
 licrypto = { workspace = true }
 liresto = { workspace = true }
 rstd-std = { workspace = true, pub = true }

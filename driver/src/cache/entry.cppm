@@ -273,7 +273,7 @@ auto write_entry(ref<rstd::path::Path>        path,
         auto writer = Option<archive::ZstdWriter> {};
         if (compression == CacheCompression::Zstd)
             writer = Some(rstd_try(
-                archive::ZstdWriter::create(rstd::move(file), 1, 0).map_err(compression_error)));
+                archive::ZstdWriter::create_fast(rstd::move(file)).map_err(compression_error)));
         auto buffer = array<u8, 65536> {};
         for (usize i {}; i < outputs.len(); ++i) {
             auto& item       = header.outputs[i];

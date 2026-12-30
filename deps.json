@@ -29,10 +29,10 @@
     "rev": "f5edd2cd78f5efccee9ff68b0e89197cc8269d3c",
     "narHash": "sha256-2hx9bhk0Ogkkz2lgHUSK+yMNhVJCMx2DvBk8ql20SzU="
   },
-  "zstd": {
-    "owner": "facebook",
-    "repo": "zstd",
-    "rev": "f8745da6ff1ad1e7bab384bd1f9d742439278e99",
-    "narHash": "sha256-tNFWIT9ydfozB8dWcmTMuZLCQmQudTFJIkSr0aG7S44="
+  "licompto": {
+    "owner": "litocpp",
+    "repo": "licompto",
+    "rev": "4d77e7ba13f2fd305af6330a9df34f688c1d691e",
+    "narHash": "sha256-o/WpDu2iGPzyhioLExujt7/xrrvely3r9eMl7lcsEgc="
   }
 }
