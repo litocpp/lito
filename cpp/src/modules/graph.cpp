@@ -854,9 +854,9 @@ auto resolve_semantic_build(const PackagePlan&           package,
 
     auto roots = c_units.clone();
     roots.extend_from_slice(cpp_units.as_slice());
-    auto traversal = ligraph::DfsWorkspace {};
-    auto ordered   = ligraph::dependency_order(
-        ligraph::adjacency_view(direct_inputs.as_slice()), roots.as_slice(), traversal);
+    auto traversal = ligraph::Postorder {};
+    auto ordered   = ligraph::postorder_from(
+        ligraph::adjacency(direct_inputs.as_slice()), roots.as_slice(), traversal);
     if (ordered.is_err()) {
         auto error = rstd::move(ordered).unwrap_err();
         if (error.kind == ligraph::ErrorKind::InvalidNode)
