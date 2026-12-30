@@ -21,10 +21,12 @@ struct External {
 };
 
 struct Npm {
-    String name;
-    String version;
-    String url;
-    String integrity;
+    String      name;
+    String      version;
+    String      url;
+    String      integrity;
+    Vec<String> dependencies;
+    Vec<String> peer_dependencies;
 };
 
 struct Package {
@@ -108,6 +110,10 @@ auto append_package(String& output, const lito::lock::wire::Package& package) ->
         append_string_field(output, "version"_str, dependency.version.as_str());
         append_string_field(output, "url"_str, dependency.url.as_str());
         append_string_field(output, "integrity"_str, dependency.integrity.as_str());
+        if (! dependency.dependencies.is_empty())
+            append_strings_field(output, "dependencies"_str, dependency.dependencies);
+        if (! dependency.peer_dependencies.is_empty())
+            append_strings_field(output, "peer-dependencies"_str, dependency.peer_dependencies);
     }
 }
 
@@ -149,17 +155,27 @@ struct Impl<serde::Deserialize, lito::lock::wire::Npm> {
     template<typename Deserializer>
     static auto deserialize(Deserializer& deserializer)
         -> Result<lito::lock::wire::Npm, typename Deserializer::error_type> {
-        auto name      = serde::RequiredField<String>("name"_str);
-        auto version   = serde::RequiredField<String>("version"_str);
-        auto url       = serde::RequiredField<String>("url"_str);
-        auto integrity = serde::RequiredField<String>("integrity"_str);
-        rstd_try(serde::deserialize_record(
-            deserializer, serde::UnknownFieldPolicy::Reject, name, version, url, integrity));
+        auto name         = serde::RequiredField<String>("name"_str);
+        auto version      = serde::RequiredField<String>("version"_str);
+        auto url          = serde::RequiredField<String>("url"_str);
+        auto integrity    = serde::RequiredField<String>("integrity"_str);
+        auto dependencies = serde::OptionalField<Vec<String>>("dependencies"_str);
+        auto peers        = serde::OptionalField<Vec<String>>("peer-dependencies"_str);
+        rstd_try(serde::deserialize_record(deserializer,
+                                           serde::UnknownFieldPolicy::Reject,
+                                           name,
+                                           version,
+                                           url,
+                                           integrity,
+                                           dependencies,
+                                           peers));
         return Ok(lito::lock::wire::Npm {
-            .name      = rstd_try(name.take(deserializer)),
-            .version   = rstd_try(version.take(deserializer)),
-            .url       = rstd_try(url.take(deserializer)),
-            .integrity = rstd_try(integrity.take(deserializer)),
+            .name              = rstd_try(name.take(deserializer)),
+            .version           = rstd_try(version.take(deserializer)),
+            .url               = rstd_try(url.take(deserializer)),
+            .integrity         = rstd_try(integrity.take(deserializer)),
+            .dependencies      = dependencies.take().unwrap_or(Vec<String>::make()),
+            .peer_dependencies = peers.take().unwrap_or(Vec<String>::make()),
         });
     }
 };

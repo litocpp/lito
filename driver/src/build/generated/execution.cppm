@@ -105,7 +105,7 @@ auto ToolActionSession::publish_actions(BuildActionGraph&        graph,
         };
         for (const auto& root : action.input_roots) rstd_try(append_root(root));
         if (action.npm != nullptr) {
-            for (const auto& root : action.npm->roots) rstd_try(append_root(root));
+            for (const auto& root : action.npm->roots) rstd_try(append_root(root.input));
         }
         for (const auto& input : action.inputs) {
             if (input.artifact.is_some()) {

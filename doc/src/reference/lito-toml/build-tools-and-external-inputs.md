@@ -51,7 +51,7 @@ dependencies.
 
 ## `[npm-dependencies]`
 
-Declare standalone JavaScript packages from the public npm registry in the package that uses
+Declare JavaScript packages from the public npm registry in the package that uses
 them. Quote names containing dots or a scope such as `"@scope/widgets"`.
 
 ```toml
@@ -59,14 +59,23 @@ them. Quote names containing dots or a scope such as `"@scope/widgets"`.
 "highlight.js" = "11.12.0"
 ```
 
-Each value is an exact semantic version. Tags, ranges, aliases and other registries are
-unsupported. Lito rejects runtime, optional, peer and bundled dependencies and the
-`preinstall`, `install` and `postinstall` hooks. It never runs npm package scripts.
+Lito resolves exact semantic versions from the declaring package and recursively follows
+`dependencies`. Each name must resolve to one version within that Lito package. Two workspace
+members can use different versions. For each `peerDependencies` entry, the declaring Lito
+package must provide the matching exact version directly in `[npm-dependencies]`. For example,
+if a plugin requires `@example/host` at `2.0.0` as a peer, declare both the plugin and
+`"@example/host" = "2.0.0"` here.
+
+Tags, ranges, aliases, other registries, optional dependencies, optional peers and bundled
+dependencies are unsupported. Lito rejects `preinstall`, `install` and `postinstall` hooks
+and never runs npm package scripts.
 
 Each declaring package has its own `[[packages.npm]]` entries in `lito.lock`. Each entry pins
-the package name, version, HTTPS tarball URL and SHA-512 integrity. Different workspace members
-can pin different versions of the same package. `lito tree` marks these entries with `[npm]`.
-Change the manifest version and run `lito update` to select a new version.
+the name, version, HTTPS tarball URL and SHA-512 integrity. The optional `dependencies` and
+`peer-dependencies` arrays list outgoing edges as `name@version`. Builds check these edges
+against each extracted package manifest. `lito tree` marks npm entries with `[npm]` and adds
+`[transitive]` for packages that the member does not declare directly. Change the manifest
+version and run `lito update` to select a new version.
 
 Use [an esbuild action](../../guide/generated-sources-and-build-tools.md#bundling-javascript-with-esbuild)
 to bundle modules or read a file such as a license from a direct dependency.

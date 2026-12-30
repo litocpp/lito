@@ -30,7 +30,13 @@ auto string_field(const Json& document, ref<str> field) -> Result<ref<str>, Stri
     return Err(rstd::format("expected a string for '{}'", field));
 }
 
-auto read_package(slice<u8> contents, ref<str> name, ref<str> version) -> Result<Json, String> {
+struct PackageInfo {
+    Json      document;
+    Vec<Edge> edges;
+};
+
+auto read_package(slice<u8> contents, ref<str> name, ref<str> version)
+    -> Result<PackageInfo, String> {
     auto parsed = rstd::json::from_slice(
         contents, rstd::json::ParseOptions { .reject_duplicate_keys = true });
     if (parsed.is_err())
@@ -40,24 +46,43 @@ auto read_package(slice<u8> contents, ref<str> name, ref<str> version) -> Result
         rstd_try(string_field(document, "version"_str)) != version)
         return Err(rstd::format("package identity does not match {}@{}", name, version));
 
+    auto edges = Vec<Edge>::make();
     for (auto key : { "dependencies"_str, "optionalDependencies"_str, "peerDependencies"_str }) {
         auto field = document.get(key);
         if (field.is_none()) continue;
         auto dependencies = (*field)->as_object();
         if (dependencies.is_none()) return Err(rstd::format("expected an object for '{}'", key));
-        for (auto dependency : (*dependencies)->keys())
-            return Err(rstd::format(
-                "unsupported npm {} entry '{}' (only standalone packages are supported)",
-                key,
-                dependency->as_str()));
+        for (auto dependency : (*dependencies)->keys()) {
+            auto target    = dependency->as_str();
+            auto requested = rstd_try(string_field(**field, target));
+            if (key == "optionalDependencies"_str || ! valid_name(target) ||
+                ! valid_exact_version(requested))
+                return Err(rstd::format("unsupported npm {} entry '{}' (expected a required "
+                                        "package at an exact version)",
+                                        key,
+                                        target));
+            edges.push({ { String::make(target), String::make(requested) },
+                         key == "peerDependencies"_str });
+        }
     }
+    if (auto meta = document.get("peerDependenciesMeta"_str); meta.is_some()) {
+        auto entries = (*meta)->as_object();
+        if (! entries) return Err("invalid npm peerDependenciesMeta"_Str);
+        for (auto key : (*entries)->keys()) {
+            auto entry = (*meta)->get(key->as_str()).unwrap();
+            if (! entry->as_object()) return Err("invalid npm peer metadata"_Str);
+            auto optional = entry->get("optional"_str);
+            if (optional && (*optional)->as_bool() != Some(false))
+                return Err(rstd::format("unsupported optional npm peer '{}'", key->as_str()));
+        }
+    }
+    sort_edges(edges);
     for (auto key : { "bundleDependencies"_str, "bundledDependencies"_str }) {
         auto field = document.get(key);
         if (field.is_none() || (*field)->as_bool() == Some(false)) continue;
         auto list = (*field)->as_array();
         if (list.is_some() && (*list)->is_empty()) continue;
-        return Err(
-            rstd::format("unsupported npm '{}' (only standalone packages are supported)", key));
+        return Err(rstd::format("unsupported npm '{}'", key));
     }
     auto scripts = document.get("scripts"_str);
     if (scripts.is_some()) {
@@ -66,7 +91,7 @@ auto read_package(slice<u8> contents, ref<str> name, ref<str> version) -> Result
             if ((*scripts)->get(hook).is_some())
                 return Err(rstd::format("unsupported npm lifecycle script '{}'", hook));
     }
-    return Ok(rstd::move(document));
+    return Ok(PackageInfo { rstd::move(document), rstd::move(edges) });
 }
 
 auto resolve_release(const Requirement& requirement, tools::ToolResolver& tools)
@@ -102,14 +127,21 @@ auto resolve_release(const Requirement& requirement, tools::ToolResolver& tools)
                                 result->standard_error.as_str().trim_ascii()));
     auto metadata =
         rstd_try(read_package(result->standard_output.as_str().as_bytes(), name, version));
-    auto dist = metadata.get("dist"_str);
+    auto dist = metadata.document.get("dist"_str);
     if (dist.is_none()) return Err("npmjs metadata is missing 'dist'"_Str);
     auto url    = rstd_try(parse_tarball_url(rstd_try(string_field(**dist, "tarball"_str))));
     auto digest = rstd_try(parse_integrity(rstd_try(string_field(**dist, "integrity"_str))));
     return Ok(Pin { requirement.name.clone(),
                     requirement.version.clone(),
                     rstd::move(url),
-                    rstd::move(digest) });
+                    rstd::move(digest),
+                    rstd::move(metadata.edges) });
+}
+
+auto direct_requirement(const Vec<Requirement>& declared, ref<str> name) -> const Requirement* {
+    for (const auto& item : declared)
+        if (item.name == name) return rstd::addressof(item);
+    return nullptr;
 }
 
 auto resolve_dependencies(package::ResolvedPackageGraph&         graph,
@@ -117,8 +149,29 @@ auto resolve_dependencies(package::ResolvedPackageGraph&         graph,
                           tools::ToolResolver&                   tools) -> ProjectResult<empty> {
     auto resolved = rstd::collections::BTreeMap<String, Pin>::make();
     for (auto& package : graph.packages) {
-        auto owner = package.manifest.name.as_str();
-        for (const auto& requirement : package.manifest.npm_dependencies) {
+        const auto& declared = package.manifest.npm_dependencies;
+        if (declared.is_empty()) continue;
+        auto owner    = package.manifest.name.as_str();
+        auto selected = rstd::collections::BTreeMap<String, String>::make();
+        auto pending  = Vec<Requirement>::make();
+        auto enqueue  = [&](const Requirement& requirement) -> ProjectResult<empty> {
+            if (auto version = selected.get(requirement.name.as_str()); version.is_some()) {
+                if (**version != requirement.version.as_str())
+                    return Err(ProjectError::Message(
+                        rstd::format("conflicting npm versions for '{} -> {}': {} and {}",
+                                     owner,
+                                     requirement.name.as_str(),
+                                     (*version)->as_str(),
+                                     requirement.version.as_str())));
+                return Ok(empty {});
+            }
+            selected.insert(requirement.name.clone(), requirement.version.clone());
+            pending.push(requirement.clone());
+            return Ok(empty {});
+        };
+        for (const auto& root : declared) rstd_try(enqueue(root));
+        for (usize index {}; index < pending.len(); ++index) {
+            auto requirement = rstd::move(pending[index]);
             auto label =
                 rstd::format("{}@{}", requirement.name.as_str(), requirement.version.as_str());
             const Pin* locked       = nullptr;
@@ -127,9 +180,10 @@ auto resolve_dependencies(package::ResolvedPackageGraph&         graph,
                 if (entry.pin.name != requirement.name.as_str() ||
                     entry.pin.version != requirement.version.as_str())
                     continue;
-                if (locked != nullptr && locked->sha512 != entry.pin.sha512)
-                    return Err(ProjectError::Message(
-                        rstd::format("conflicting npm integrity for {}", label.as_str())));
+                if (locked != nullptr &&
+                    (locked->sha512 != entry.pin.sha512 || ! locked->matches(entry.pin.edges)))
+                    return Err(ProjectError::Message(rstd::format(
+                        "conflicting npm integrity or dependencies for {}", label.as_str())));
                 locked = rstd::addressof(entry.pin);
                 if (entry.owner == owner) owner_locked = true;
             }
@@ -156,6 +210,23 @@ auto resolve_dependencies(package::ResolvedPackageGraph&         graph,
                 resolved.insert(rstd::move(label), pin->clone());
                 package.npm.push(rstd::move(pin).unwrap());
             }
+
+            const auto& pin = package.npm.last().unwrap().get();
+            for (const auto& edge : pin.edges) {
+                if (! edge.peer) {
+                    rstd_try(enqueue(edge.target));
+                    continue;
+                }
+                auto provider = direct_requirement(declared, edge.target.name.as_str());
+                if (! provider || provider->version != edge.target.version.as_str())
+                    return Err(ProjectError::Message(rstd::format(
+                        "npm '{} -> {}@{}' requires direct peer '{}@{}' in [npm-dependencies]",
+                        owner,
+                        pin.name.as_str(),
+                        pin.version.as_str(),
+                        edge.target.name.as_str(),
+                        edge.target.version.as_str())));
+            }
         }
     }
     return Ok(empty {});
@@ -165,8 +236,8 @@ auto prepare_roots(const package::ResolvedPackageGraph& graph,
                    const Vec<String>&                   selected,
                    tools::ToolResolver&                 tools,
                    const source::PackageSourceConfig&   config)
-    -> ProjectResult<Vec<cpp::ExternalSourceRoot>> {
-    auto roots    = Vec<cpp::ExternalSourceRoot>::make();
+    -> ProjectResult<Vec<cpp::NpmSourceRoot>> {
+    auto roots    = Vec<cpp::NpmSourceRoot>::make();
     auto prepared = rstd::collections::BTreeMap<String, usize>::make();
     for (usize index {}; index < graph.packages.len(); ++index) {
         const auto& package = graph.packages[index];
@@ -177,16 +248,29 @@ auto prepare_roots(const package::ResolvedPackageGraph& graph,
             continue;
         for (const auto& pin : package.npm) {
             auto label = rstd::format("{}@{}", pin.name.as_str(), pin.version.as_str());
+            cpp::NpmSourceRoot node {
+                .source  = { .package      = index,
+                             .package_name = package.manifest.name.clone(),
+                             .name         = pin.name.clone(),
+                             .root         = {},
+                             .identity     = {},
+                             .cacheable    = false },
+                .direct  = direct_requirement(package.manifest.npm_dependencies,
+                                              pin.name.as_str()) != nullptr,
+                .imports = {},
+            };
+            for (const auto& edge : pin.edges) {
+                if (! node.imports.iter().any([&](auto name) {
+                        return *name == edge.target.name.as_str();
+                    }))
+                    node.imports.push(edge.target.name.clone());
+            }
             if (auto previous = prepared.get(label.as_str()); previous.is_some()) {
-                const auto& root = roots[**previous];
-                roots.push(cpp::ExternalSourceRoot {
-                    .package      = index,
-                    .package_name = package.manifest.name.clone(),
-                    .name         = pin.name.clone(),
-                    .root         = root.root.clone(),
-                    .identity     = root.identity.clone(),
-                    .cacheable    = root.cacheable,
-                });
+                const auto& root      = roots[**previous].source;
+                node.source.root      = root.root.clone();
+                node.source.identity  = root.identity.clone();
+                node.source.cacheable = root.cacheable;
+                roots.push(rstd::move(node));
                 continue;
             }
             auto acquired =
@@ -212,15 +296,17 @@ auto prepare_roots(const package::ResolvedPackageGraph& graph,
                                                               owner,
                                                               label.as_str(),
                                                               rstd::move(checked).unwrap_err())));
+            if (! pin.matches(checked->edges))
+                return Err(ProjectError::Message(
+                    rstd::format("npm '{} -> {}': package dependencies do not match the lock",
+                                 owner,
+                                 label.as_str())));
             prepared.insert(label.clone(), roots.len());
-            roots.push(cpp::ExternalSourceRoot {
-                .package      = index,
-                .package_name = package.manifest.name.clone(),
-                .name         = pin.name.clone(),
-                .root         = rstd::move(acquired->root),
-                .identity  = rstd::format("npm:{}:{}", label.as_str(), acquired->identity.as_str()),
-                .cacheable = acquired->cacheable,
-            });
+            node.source.root = rstd::move(acquired->root);
+            node.source.identity =
+                rstd::format("npm:{}:{}", label.as_str(), acquired->identity.as_str());
+            node.source.cacheable = acquired->cacheable;
+            roots.push(rstd::move(node));
         }
     }
     return Ok(rstd::move(roots));

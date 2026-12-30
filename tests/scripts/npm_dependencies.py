@@ -142,6 +142,52 @@ link-stdlib = false
         run("fetch", requests=[metadata], error="package identity does not match")
         assert not lock.exists()
 
+    runtime = {"leaf": "2.0.0"}
+    peer = {"@scope/widgets": "1.2.3"}
+    leaf = {"name": "leaf", "version": "2.0.0", "peerDependencies": peer,
+            "dependencies": peer}
+    leaf_metadata = "https://registry.npmjs.org/leaf/2.0.0"
+    leaf_tarball = "https://registry.npmjs.org/leaf/-/leaf-2.0.0.tgz"
+    routes = {metadata: "metadata", tarball: "source.tgz",
+              leaf_metadata: "leaf.json", leaf_tarball: "leaf.tgz"}
+    (root / "routes").write_text(json.dumps(routes))
+
+    def publish(name, url, info):
+        payload = make_archive(info)
+        (root / routes[url]).write_bytes(payload)
+        checksum = base64.b64encode(hashlib.sha512(payload).digest()).decode()
+        (root / routes[name]).write_text(json.dumps(dict(info, dist={
+            "tarball": url, "integrity": "sha512-" + checksum})))
+
+    publish(metadata, tarball, dict(package, dependencies=runtime))
+    publish(leaf_metadata, leaf_tarball, leaf)
+    run("update", requests=[metadata, leaf_metadata])
+    graph = lock.read_text()
+    assert graph.count("[[packages.npm]]") == 2 and '"leaf@2.0.0"' in graph
+    assert "peer-dependencies = [" in graph and '"@scope/widgets@1.2.3"' in graph
+    assert "leaf v2.0.0 [npm] [transitive]" in run("tree", "--frozen")
+    run("fetch", "--locked", requests=[tarball, leaf_tarball])
+    run("fetch", "--frozen", "--output", root / "closure")
+    assert len(list((root / "closure/v1/npm/sha512").glob("*.tgz"))) == 2
+    run("update", "--offline")
+    assert lock.read_text() == graph
+    lock.write_text(graph[:graph.rindex("[[packages.npm]]")])
+    run("fetch", "--frozen", error="--locked has no npm source")
+    lock.write_text(graph.replace('"leaf@2.0.0"', '"leaf@^2.0.0"'))
+    run("fetch", "--frozen", error="expected a unique npm dependency")
+    lock.write_text(graph)
+    manifest.write_text(manifest.read_text() + 'leaf = "1.0.0"\n')
+    run("update", "--offline", error="conflicting npm versions")
+    require("1.2.3")
+    lock.unlink()
+    for requirement in ({"missing": "1.0.0"}, {"@scope/widgets": "2.0.0"}):
+        publish(leaf_metadata, leaf_tarball, dict(leaf, peerDependencies=requirement))
+        run("update", requests=[metadata, leaf_metadata], error="requires direct peer")
+        assert not lock.exists()
+    publish(metadata, tarball, dict(package, peerDependencies=runtime,
+                                    peerDependenciesMeta={"leaf": {"optional": True}}))
+    run("update", requests=[metadata], error="unsupported optional npm peer")
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)

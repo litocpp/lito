@@ -42,7 +42,11 @@ auto npm_pnp_manifest(const NpmDependencySet& set, ref<rstd::path::Path> directo
     -> BuildScriptResult<String> {
     auto registry     = rstd::json::Array::make();
     auto dependencies = rstd::json::Array::make();
-    for (const auto& root : set.roots) {
+    auto references   = rstd::collections::BTreeMap<String, String>::make();
+    for (const auto& item : set.roots)
+        references.insert(item.input.source->name.clone(), item.input.source->identity.clone());
+    for (const auto& item : set.roots) {
+        const auto& root     = item.input;
         const auto& source   = *root.source;
         auto        relative = rstd::path::lexically_relative(directory, root.path.as_path());
         if (relative.is_none() || relative->as_path().to_str().is_none())
@@ -55,12 +59,23 @@ auto npm_pnp_manifest(const NpmDependencySet& set, ref<rstd::path::Path> directo
         auto location = path.as_str().starts_with("../"_str) ? String::make() : "./"_Str;
         location.push_str(path.as_str());
         location.push_ascii('/');
-        dependencies.push(
-            pnp_pair(Json::String(source.name.clone()), Json::String(source.identity.clone())));
+        auto imports = rstd::json::Array::make();
+        for (const auto& name : item.package->imports) {
+            auto reference = references.get(name.as_str());
+            if (! reference)
+                return Err(BuildScriptError::Message(
+                    rstd::format("missing npm package '{}' required by '{}'",
+                                 name.as_str(),
+                                 source.name.as_str())));
+            imports.push(pnp_pair(Json::String(name.clone()), Json::String((*reference)->clone())));
+        }
+        if (item.package->direct)
+            dependencies.push(
+                pnp_pair(Json::String(source.name.clone()), Json::String(source.identity.clone())));
         registry.push(pnp_package(Json::String(source.name.clone()),
                                   Json::String(source.identity.clone()),
                                   rstd::move(location),
-                                  rstd::json::Array::make(),
+                                  rstd::move(imports),
                                   false));
     }
     registry.push(

@@ -18,14 +18,44 @@ struct Requirement {
     auto clone() const -> Requirement { return { name.clone(), version.clone() }; }
 };
 
+struct Edge {
+    Requirement target;
+    bool        peer {};
+
+    auto clone() const -> Edge { return { target.clone(), peer }; }
+};
+
+auto sort_edges(Vec<Edge>& edges) -> void {
+    rstd::slice_::sort_unstable_by(edges.as_mut_slice().as_mut_ref(),
+                                   [](const Edge& a, const Edge& b) {
+                                       if (a.peer != b.peer) return ! a.peer;
+                                       return a.target.name < b.target.name;
+                                   });
+}
+
 struct Pin {
     String                 name;
     String                 version;
     lito::parse::FetchUrl  url;
     licrypto::Sha512Digest sha512;
 
+    Vec<Edge> edges {};
+
+    auto matches(const Vec<Edge>& other) const -> bool {
+        if (edges.len() != other.len()) return false;
+        for (usize i {}; i < edges.len(); ++i) {
+            if (edges[i].peer != other[i].peer ||
+                edges[i].target.name != other[i].target.name.as_str() ||
+                edges[i].target.version != other[i].target.version.as_str())
+                return false;
+        }
+        return true;
+    }
+
     auto clone() const -> Pin {
-        return { name.clone(), version.clone(), url.clone(), sha512.clone() };
+        Pin result { name.clone(), version.clone(), url.clone(), sha512.clone() };
+        for (const auto& edge : edges) result.edges.push(edge.clone());
+        return result;
     }
 };
 

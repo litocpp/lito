@@ -27,15 +27,16 @@ lito.run({tool=esbuild, cwd="web", inputs={"plain.js"}, outputs={"plain.js"},
 '''
 
 
-def archive(version, extra=None):
-    manifest = {"name": "@example/sample", "version": version, "exports": {
+def archive(version, extra=None, *, name="@example/sample", fields=None, entry=None):
+    manifest = {"name": name, "version": version, "exports": {
         ".": {"import": "./entry.mjs", "require": "./entry.cjs"},
         "./other": "./other.mjs",
     }}
+    manifest.update(fields or {})
     files = {
         "package.json": json.dumps(manifest),
         "LICENSE": f"License {version}\n",
-        "entry.mjs": f'export default "esm-{version}"',
+        "entry.mjs": entry or f'export default "esm-{version}"',
         "entry.cjs": f'module.exports = "cjs-{version}"',
         "other.mjs": 'export default "package-subpath"',
     }
@@ -63,14 +64,16 @@ def check(root, args):
         path.parent.mkdir(exist_ok=True, parents=True)
         path.write_text(text, encoding="utf-8")
 
-    def pin(version, data=None):
-        if data is None:
-            data = archive(version)
+    def store(data):
         digest = hashlib.sha512(data)
         integrity = base64.b64encode(digest.digest()).decode()
         path = bundle / "v1/npm/sha512" / f"{digest.hexdigest()}.tgz"
         path.parent.mkdir(exist_ok=True, parents=True)
         path.write_bytes(data)
+        return "sha512-" + integrity
+
+    def pin(version, data=None):
+        integrity = store(archive(version) if data is None else data)
         write("lito.toml", f'''[package]
 name = "app"
 version = "0.1.0"
@@ -96,7 +99,7 @@ version = "0.1.0"
 name = "@example/sample"
 version = "{version}"
 url = "https://registry.npmjs.org/@example/sample/-/sample-{version}.tgz"
-integrity = "sha512-{integrity}"
+integrity = "{integrity}"
 ''')
 
     def build(error=None, *, cwd=project):
@@ -199,6 +202,49 @@ console.log(sample, other, require("@example/sample"), local)
         pin("1.0.1", archive("1.0.1", extra))
         build(error)
     assert not list(cache.glob("trees/*/staging"))
+
+    sample = archive("2.0.0", fields={"dependencies": {"leaf": "1.0.0"}},
+                     entry='export { default } from "leaf"')
+    pin("2.0.0", sample)
+    write("web/app.ts", 'import sample from "@example/sample"; console.log(sample)')
+    with (project / "lito.toml").open("a") as manifest:
+        manifest.write('host = "1.0.0"\n')
+    leaf = archive("1.0.0", name="leaf", fields={"peerDependencies": {"host": "1.0.0"}},
+                   entry='import host from "host"; export default host + "-leaf"')
+    host = archive("1.0.0", name="host", entry='export default "provided-host"')
+    with (project / "lito.lock").open("a") as output:
+        output.write('dependencies = [\n  "leaf@1.0.0",\n]\n')
+        for name, data in (("host", host), ("leaf", leaf)):
+            output.write(f"""
+[[packages.npm]]
+name = "{name}"
+version = "1.0.0"
+url = "https://registry.npmjs.org/{name}/-/{name}-1.0.0.tgz"
+integrity = "{store(data)}"
+""")
+            if name == "leaf":
+                output.write('peer-dependencies = [\n  "host@1.0.0",\n]\n')
+    build()
+    assert "provided-host" in (generated / "bundle.js").read_text()
+    assert "[build-tool-run]" not in build()
+    write("build.lua", SCRIPT.replace('packages.file("@example/sample"', 'packages.file("leaf"'))
+    build("no direct npm dependency")
+    write("build.lua", SCRIPT)
+    write("web/app.ts", 'import value from "leaf"; console.log(value)')
+    build("not listed as a dependency")
+    manifest = (project / "lito.toml").read_text()
+    write("lito.toml", manifest + 'leaf = "1.0.0"\n')
+    build()
+    write("lito.toml", manifest)
+    build("not listed as a dependency")
+    lock = (project / "lito.lock").read_text()
+    write("lito.lock", lock.replace('  "leaf@1.0.0",', '  "host@1.0.0",\n  "leaf@1.0.0",'))
+    build("package dependencies do not match the lock")
+    undeclared = archive("2.0.0", fields={"dependencies": {"leaf": "1.0.0"}},
+                         entry='export { default } from "host"')
+    write("lito.lock", lock.replace(store(sample), store(undeclared)))
+    write("web/app.ts", 'import sample from "@example/sample"; console.log(sample)')
+    build("not listed as a dependency")
 
 
 def main():

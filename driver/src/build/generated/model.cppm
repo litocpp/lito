@@ -95,9 +95,14 @@ struct ResolvedActionInputRoot {
     PathBuf                        path;
 };
 
+struct NpmActionRoot {
+    ResolvedActionInputRoot   input;
+    const cpp::NpmSourceRoot* package;
+};
+
 struct NpmDependencySet {
-    String                       package;
-    Vec<ResolvedActionInputRoot> roots;
+    String             package;
+    Vec<NpmActionRoot> roots;
 };
 
 enum class RegisteredActionKind

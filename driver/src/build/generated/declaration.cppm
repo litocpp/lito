@@ -141,14 +141,14 @@ auto ToolActionSession::npm_dependencies(BuildScriptHandle target)
         if (set->package == package.as_str())
             return Ok(BuildScriptHandle { .identity = rstd::addressof(*set) });
     }
-    auto roots = Vec<ResolvedActionInputRoot>::make();
-    for (const auto& source : metadata_->npm_sources) {
-        if (source.package_name == package.as_str())
-            roots.push(rstd_try(resolve_action_input_root(source)));
+    auto roots = Vec<NpmActionRoot>::make();
+    for (const auto& item : metadata_->npm_sources) {
+        if (item.source.package_name == package.as_str())
+            roots.push({ rstd_try(resolve_action_input_root(item.source)), rstd::addressof(item) });
     }
     rstd::slice_::sort_unstable_by(roots.as_mut_slice().as_mut_ref(),
                                    [](const auto& left, const auto& right) {
-                                       return left.source->name < right.source->name;
+                                       return left.input.source->name < right.input.source->name;
                                    });
     auto set = Box<NpmDependencySet>::make(
         NpmDependencySet { .package = package.clone(), .roots = rstd::move(roots) });
@@ -170,7 +170,8 @@ auto ToolActionSession::npm_file(BuildScriptHandle dependencies, ref<str> name, 
     -> BuildScriptResult<BuildScriptHandle> {
     auto set = rstd_try(npm_dependency_set(dependencies));
     for (const auto& root : set->roots) {
-        if (root.source->name == name) return source_file(*root.source, rstd::move(relative));
+        if (root.package->direct && root.input.source->name == name)
+            return source_file(*root.input.source, rstd::move(relative));
     }
     return Err(BuildScriptError::BuildToolAction(BuildToolActionError::InvalidRequest(rstd::format(
         "package '{}' has no direct npm dependency '{}'", set->package.as_str(), name))));
@@ -1158,8 +1159,14 @@ auto ToolActionSession::run(RunScriptRequest request) -> BuildScriptResult<ToolA
         identity_text.push_str(root.path.as_path().to_string_lossy().as_str());
     }
     if (npm != nullptr) {
-        identity_text.push_str("\nnpm-pnp:v1"_str);
-        for (const auto& root : npm->roots) {
+        identity_text.push_str("\nnpm-pnp:v2"_str);
+        for (const auto& item : npm->roots) {
+            const auto& root = item.input;
+            identity_text.push_str(item.package->direct ? "\ndirect"_str : "\ntransitive"_str);
+            for (const auto& name : item.package->imports) {
+                identity_text.push_ascii(':');
+                identity_text.push_str(name.as_str());
+            }
             identity_text.push_str("\nnpm:"_str);
             identity_text.push_str(root.source->name.as_str());
             identity_text.push_ascii(':');

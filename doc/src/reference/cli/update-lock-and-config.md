@@ -19,7 +19,7 @@ changing the external project's manifest or lock file.
 
 For [npm dependencies](../lito-toml/build-tools-and-external-inputs.md#npm-dependencies),
 fetch verifies each original `.tgz` against its locked SHA-512 integrity. A source bundle
-contains these original archives. Builds derive shared read-only package files from the
+contains the archives for the complete resolved graph, including transitive packages. Builds derive shared read-only package files from the
 verified bytes as needed. An offline build needs a matching lock and the archive in the
 local cache or a supplied source bundle.
 

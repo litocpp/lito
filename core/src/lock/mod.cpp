@@ -135,12 +135,20 @@ auto graph_wire(const lito::package::ResolvedPackageGraph& graph, u64 format_ver
 
         auto npm = Vec<lito::lock::wire::Npm>::with_capacity(package.npm.len());
         for (const auto& pin : package.npm) {
-            npm.push(lito::lock::wire::Npm {
-                .name      = pin.name.clone(),
-                .version   = pin.version.clone(),
-                .url       = String::make(pin.url.as_str()),
-                .integrity = lito::npm::format_integrity(pin.sha512),
-            });
+            lito::lock::wire::Npm entry {
+                .name              = pin.name.clone(),
+                .version           = pin.version.clone(),
+                .url               = String::make(pin.url.as_str()),
+                .integrity         = lito::npm::format_integrity(pin.sha512),
+                .dependencies      = {},
+                .peer_dependencies = {},
+            };
+            for (const auto& edge : pin.edges) {
+                auto& list = edge.peer ? entry.peer_dependencies : entry.dependencies;
+                list.push(
+                    rstd::format("{}@{}", edge.target.name.as_str(), edge.target.version.as_str()));
+            }
+            npm.push(rstd::move(entry));
         }
         rstd::slice_::sort_unstable_by(npm.as_mut_slice().as_mut_ref(),
                                        [](const auto& left, const auto& right) {
@@ -391,11 +399,30 @@ auto parse_locked_npm(Vec<lito::lock::wire::Npm> entries, rstd::serde::DataPath 
             return Err(LockError::Data(rstd::serde::Error::invalid_value(
                 item.with_field("integrity"_str), rstd::move(digest).unwrap_err().as_str())));
         }
+        auto edges = Vec<lito::npm::Edge>::make();
+        for (bool peer : { false, true }) {
+            auto& list  = peer ? entry.peer_dependencies : entry.dependencies;
+            auto  field = item.with_field(peer ? "peer-dependencies"_str : "dependencies"_str);
+            auto  seen  = StringSet::make();
+            for (usize i {}; i < list.len(); ++i) {
+                auto pair = list[i].as_str().rsplit_once("@"_str);
+                if (! pair || ! lito::npm::valid_name(pair->get<0>()) ||
+                    ! lito::npm::valid_exact_version(pair->get<1>()) ||
+                    seen.contains_key(pair->get<0>()))
+                    return Err(LockError::Data(rstd::serde::Error::invalid_value(
+                        field.with_index(i), "expected a unique npm dependency name@version"_str)));
+                seen.insert(String::make(pair->get<0>()), empty {});
+                edges.push(
+                    { { String::make(pair->get<0>()), String::make(pair->get<1>()) }, peer });
+            }
+        }
+        lito::npm::sort_edges(edges);
         pins.push(lito::npm::Pin {
             .name    = rstd::move(entry.name),
             .version = rstd::move(entry.version),
             .url     = rstd::move(url).unwrap(),
             .sha512  = rstd::move(digest).unwrap(),
+            .edges   = rstd::move(edges),
         });
     }
     return Ok(rstd::move(pins));

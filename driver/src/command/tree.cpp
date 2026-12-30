@@ -8,6 +8,7 @@ import lito.core;
 import lito.tools;
 import lito.system;
 import :command.tree;
+import :npm;
 import :project;
 
 using namespace rstd::prelude;
@@ -171,10 +172,15 @@ auto render_tree(const TreeReport& report, const TreeRenderOptions& options)
                 result.push_str(task.last ? (ascii ? "`-- "_str : "└── "_str)
                                           : (ascii ? "|-- "_str : "├── "_str));
             if (task.npm.is_some()) {
-                const auto& pin = packages[task.node / usize(2)].npm[*task.npm];
-                result.push_str(
-                    rstd::format("{} v{} [npm]\n", pin.name.as_str(), pin.version.as_str())
-                        .as_str());
+                const auto& package = packages[task.node / usize(2)];
+                const auto& pin     = package.npm[*task.npm];
+                auto        direct =
+                    npm::direct_requirement(package.manifest.npm_dependencies, pin.name.as_str());
+                result.push_str(rstd::format("{} v{} [npm]{}\n",
+                                             pin.name.as_str(),
+                                             pin.version.as_str(),
+                                             direct ? ""_str : " [transitive]"_str)
+                                    .as_str());
                 continue;
             }
             if (task.group.is_some()) {

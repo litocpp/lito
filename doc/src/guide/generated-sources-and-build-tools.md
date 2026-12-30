@@ -189,10 +189,11 @@ relative paths and writes an action-local `.pnp.data.json` for esbuild. Explicit
 incompatible with `output_cwd`. The package handle belongs to the target's package.
 
 esbuild 0.28.1 can read this mapping directly. It handles package exports, conditions and
-subpaths without a Node.js runtime or a project `node_modules` directory. Only direct packages
-declared by the owner are available through the mapping. Changes to the mapping invalidate
-actions that use it. `packages.file(name, path)` returns an input handle for a regular file
-inside the named package. Pass `app.outputs[1]` and `license.output` to downstream actions.
+subpaths without a Node.js runtime or a project `node_modules` directory. The entry script can import the
+owner's direct packages. Each npm package can import its own declared dependencies and peers.
+No top-level fallback is enabled. Changing package visibility or dependency edges invalidates
+actions that use the mapping. `packages.file(name, path)` returns an input handle for a regular
+file inside a direct dependency. Pass `app.outputs[1]` and `license.output` to downstream actions.
 
 ## Compiler plugin outputs
 
