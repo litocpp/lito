@@ -16,6 +16,7 @@ struct WindowsSdk {
     PathBuf root;
     String  version;
     String  identity;
+    bool    webview2 {};
 
     auto file(ref<str> relative) const -> PathBuf {
         return root.join(PathBuf::from(relative).as_path());
@@ -45,11 +46,7 @@ struct WindowsSdk {
     }
 
     void apply(cpp::ProfileSpec& profile) const {
-        for (auto directory : { "crt/include"_str,
-                                "sdk/include/ucrt"_str,
-                                "sdk/include/shared"_str,
-                                "sdk/include/um"_str,
-                                "sdk/include/winrt"_str }) {
+        auto include_path = [&](ref<str> directory) {
             auto include = compiler::IncludeDirectory {
                 .path = file(directory),
                 // Clang supplies stddef.h and other builtin headers before the UCRT.
@@ -57,11 +54,22 @@ struct WindowsSdk {
             };
             profile.c.include_directories.push(include.clone());
             profile.cpp.preprocessor.include_directories.push(rstd::move(include));
-        }
-        for (auto directory :
-             { "crt/lib/x86_64"_str, "sdk/lib/ucrt/x86_64"_str, "sdk/lib/um/x86_64"_str }) {
+        };
+        auto library_path = [&](ref<str> directory) {
             profile.linker_options.push("-Xlinker"_Str);
             profile.linker_options.push(rstd::format("/libpath:{}", file(directory).as_path()));
+        };
+        include_path("crt/include"_str);
+        include_path("sdk/include/ucrt"_str);
+        include_path("sdk/include/shared"_str);
+        include_path("sdk/include/um"_str);
+        include_path("sdk/include/winrt"_str);
+        library_path("crt/lib/x86_64"_str);
+        library_path("sdk/lib/ucrt/x86_64"_str);
+        library_path("sdk/lib/um/x86_64"_str);
+        if (webview2) {
+            include_path("webview2/include"_str);
+            library_path("webview2/lib/x86_64"_str);
         }
     }
 };

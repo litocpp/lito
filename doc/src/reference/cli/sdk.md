@@ -49,3 +49,29 @@ The command publishes the SDK under `<LitoDataRoot>/windows/10.0.26100.7705`.
 Use [toolchain.sdk](../config/keys.md#toolchainsdk) to select it explicitly. Installing it
 leaves the default build target unchanged. Run the resulting executable on Windows.
 Use `lito sdk windows uninstall 10.0.26100.7705` to remove the installation.
+
+### WebView2 on Windows x64
+
+The Linux cross SDK includes the native headers and static loader from
+[Microsoft.Web.WebView2 1.0.4443.33](https://www.nuget.org/packages/Microsoft.Web.WebView2/1.0.4443.33).
+The compiler and linker search the component directories when this SDK is selected.
+Only applications using WebView2 need to link the loader. For example, a Windows target
+using COM can declare the following libraries.
+
+```toml
+[[when]]
+condition = 'target.os == "windows"'
+[when.usage]
+system-libraries = ["WebView2LoaderStatic", "version", "ole32", "uuid"]
+```
+
+For an existing installation, `lito sdk windows list` reports a missing WebView2 component.
+Rerun `lito sdk windows install 10.0.26100.7705 --accept-license` after reviewing the license.
+This adds the component under `webview2/` and reuses the Windows SDK, CRT and compiler
+builtins. The component has its own `sdk.json` and participates in the build cache identity.
+Older installations still work for projects that do not need WebView2.
+
+The component keeps `LICENSE.txt` and `NOTICE.txt` alongside its include and library
+directories. Ship the appropriate notices with applications using the static loader.
+The target machine still needs the [WebView2 Runtime](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/distribution).
+Native Windows builds use the developer's own WebView2 SDK installation.

@@ -273,7 +273,14 @@ using namespace rstd::literals;
 inline constexpr auto llvm_version = "22.1.8"_str;
 inline constexpr auto version      = "10.0.26100.7705"_str;
 auto                  descriptor() -> String;
-auto                  validate(const WindowsSdk& sdk) -> SdkResult<empty>;
+auto                  webview2_descriptor() -> String;
+auto                  validate_webview2(const PathBuf& root) -> SdkResult<empty>;
+auto stage_webview2(const WindowsSdk&                              sdk,
+                    const PathBuf&                                 root,
+                    const PathBuf&                                 staging,
+                    lito::tools::ToolResolver&                     resolver,
+                    lito::tools::acquisition::AcquisitionEventSink sink) -> SdkResult<empty>;
+auto validate(const WindowsSdk& sdk) -> SdkResult<empty>;
 auto stage(const WindowsSdk&                              sdk,
            const PathBuf&                                 staging,
            lito::tools::ToolResolver&                     resolver,

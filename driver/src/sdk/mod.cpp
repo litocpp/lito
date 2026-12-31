@@ -3159,23 +3159,6 @@ auto store(ref<str> requested) -> SdkResult<SdkStoreLayout> {
     return sdk_store_layout("windows"_str);
 }
 
-auto open(const PathBuf& prefix) -> SdkResult<WindowsSdk> {
-    auto path     = prefix.join(PathBuf::from("sdk.json"_str).as_path());
-    auto contents = rstd::fs::read_to_string(path.as_path());
-    if (contents.is_err())
-        return Err(SdkError::Io("read Windows SDK descriptor"_Str,
-                                rstd::move(path),
-                                rstd::move(contents).unwrap_err()));
-    if (contents->as_str() != descriptor().as_str())
-        return Err(SdkError::Message(rstd::format(
-            "Windows SDK at '{}' does not match the expected distribution", prefix.as_path())));
-    auto sdk = WindowsSdk { .root     = prefix.clone(),
-                            .version  = String::make(version),
-                            .identity = rstd_try(licrypto::sha256_hex(contents->as_str())) };
-    rstd_try(validate(sdk));
-    return Ok(rstd::move(sdk));
-}
-
 auto present(const PathBuf& prefix) -> SdkResult<bool> {
     auto info = rstd::fs::symlink_metadata(prefix.as_path());
     if (info.is_err()) {
@@ -3188,6 +3171,34 @@ auto present(const PathBuf& prefix) -> SdkResult<bool> {
         return Err(SdkError::Message(
             rstd::format("expected a Windows SDK directory at '{}'", prefix.as_path())));
     return Ok(true);
+}
+
+auto read_descriptor(const PathBuf& prefix, ref<str> expected) -> SdkResult<String> {
+    auto path     = prefix.join(PathBuf::from("sdk.json"_str).as_path());
+    auto contents = rstd::fs::read_to_string(path.as_path());
+    if (contents.is_err())
+        return Err(SdkError::Io("read Windows SDK descriptor"_Str,
+                                rstd::move(path),
+                                rstd::move(contents).unwrap_err()));
+    if (contents->as_str() != expected)
+        return Err(SdkError::Message(rstd::format(
+            "Windows SDK at '{}' does not match the expected distribution", prefix.as_path())));
+    return Ok(rstd::move(contents).unwrap());
+}
+
+auto open(const PathBuf& prefix) -> SdkResult<WindowsSdk> {
+    auto contents = rstd_try(read_descriptor(prefix, descriptor().as_str()));
+    auto sdk      = WindowsSdk { .root = prefix.clone(), .version = String::make(version) };
+    rstd_try(validate(sdk));
+    auto web = sdk.file("webview2"_str);
+    if (rstd_try(present(web))) {
+        auto component = rstd_try(read_descriptor(web, webview2_descriptor().as_str()));
+        rstd_try(validate_webview2(web));
+        contents.push_str(component.as_str());
+        sdk.webview2 = true;
+    }
+    sdk.identity = rstd_try(licrypto::sha256_hex(contents.as_str()));
+    return Ok(rstd::move(sdk));
 }
 
 auto finish_removal(const PathBuf& removing) -> SdkResult<empty> {
@@ -3230,6 +3241,10 @@ auto list_windows_sdks() -> SdkResult<SdkListSummary> {
         entry.status = result.is_ok() ? SdkListStatus::Installed : SdkListStatus::Invalid;
         if (result.is_err())
             entry.issue = Some(rstd::format("{}", rstd::move(result).unwrap_err()));
+        else if (! result->webview2)
+            entry.issue = Some(rstd::format("WebView2 SDK missing, run 'lito sdk windows install "
+                                            "{} --accept-license' to upgrade",
+                                            version));
         entry.prefix = Some(rstd::move(prefix));
     }
     auto summary = SdkListSummary { .host = entry.host.clone() };
@@ -3251,11 +3266,10 @@ auto install_windows_sdk(WindowsSdkInstallRequest request) -> SdkResult<SdkInsta
     auto lock     = rstd_try(acquire_version_lock(layout, version));
     auto removing = layout.removing_area(version);
     if (rstd_try(windows_sdk::present(removing))) rstd_try(windows_sdk::finish_removal(removing));
-    auto prefix = layout.version(version);
-    auto reused = rstd_try(windows_sdk::present(prefix));
-    if (reused) {
-        (void)rstd_try(windows_sdk::open(prefix));
-    } else {
+    auto prefix    = layout.version(version);
+    auto installed = rstd_try(windows_sdk::present(prefix));
+    auto reused    = installed && rstd_try(windows_sdk::open(prefix)).webview2;
+    if (! reused) {
         auto environment = system::ResolvedProcessEnvironment::resolve(request.environment);
         if (environment.is_err())
             return Err(SdkError::System(rstd::move(environment).unwrap_err()));
@@ -3266,38 +3280,47 @@ auto install_windows_sdk(WindowsSdkInstallRequest request) -> SdkResult<SdkInsta
         auto observer = SdkAcquisitionObserver { .sdk     = DistributionKind::Windows,
                                                  .version = version,
                                                  .sink    = request.observer };
-        auto sdk = WindowsSdk { .root    = staging.path().join(PathBuf::from("sdk"_str).as_path()),
-                                .version = request.version.clone() };
-        auto runtime =
-            SdkStagingDirectory(staging.path().join(PathBuf::from("llvm"_str).as_path()));
-        auto builtins = PathBuf {};
-        if (request.builtins.is_some()) {
-            builtins = PathBuf::from(request.builtins->as_str());
-        } else {
-            auto releases = rstd_try(llvm_distributions());
-            auto release  = find_llvm_sdk_release(releases, windows_sdk::llvm_version);
-            if (release.is_none())
-                return Err(SdkError::Message("missing Windows LLVM release"_Str));
-            auto target   = system::HostInfo { .architecture = system::Architecture::X86_64,
-                                               .os           = "windows"_Str };
-            auto artifact = find_llvm_sdk_artifact(**release, target);
-            if (artifact.is_none())
-                return Err(SdkError::Message("missing Windows LLVM archive"_Str));
-            auto root = rstd_try(runtime.extract((**artifact).archive, observer, resolver));
-            builtins =
-                root.join(PathBuf::from("lib/clang/22/lib/windows/clang_rt.builtins-x86_64.lib"_str)
-                              .as_path());
+        auto sink = tools::acquisition::AcquisitionEventSink { .context = rstd::addressof(observer),
+                                                               .notify  = observe_sdk_acquisition };
+        auto sdk =
+            WindowsSdk { .root    = installed
+                                        ? prefix.clone()
+                                        : staging.path().join(PathBuf::from("sdk"_str).as_path()),
+                         .version = request.version.clone() };
+        if (! installed) {
+            auto runtime =
+                SdkStagingDirectory(staging.path().join(PathBuf::from("llvm"_str).as_path()));
+            auto builtins = PathBuf {};
+            if (request.builtins.is_some()) {
+                builtins = PathBuf::from(request.builtins->as_str());
+            } else {
+                auto releases = rstd_try(llvm_distributions());
+                auto release  = find_llvm_sdk_release(releases, windows_sdk::llvm_version);
+                if (release.is_none())
+                    return Err(SdkError::Message("missing Windows LLVM release"_Str));
+                auto target   = system::HostInfo { .architecture = system::Architecture::X86_64,
+                                                   .os           = "windows"_Str };
+                auto artifact = find_llvm_sdk_artifact(**release, target);
+                if (artifact.is_none())
+                    return Err(SdkError::Message("missing Windows LLVM archive"_Str));
+                auto root = rstd_try(runtime.extract((**artifact).archive, observer, resolver));
+                builtins  = root.join(
+                    PathBuf::from("lib/clang/22/lib/windows/clang_rt.builtins-x86_64.lib"_str)
+                        .as_path());
+            }
+            rstd_try(windows_sdk::stage(sdk, staging.path(), resolver, builtins.as_path(), sink));
+            rstd_try(windows_sdk::validate(sdk));
         }
-        rstd_try(windows_sdk::stage(
-            sdk,
-            staging.path(),
-            resolver,
-            builtins.as_path(),
-            tools::acquisition::AcquisitionEventSink { .context = rstd::addressof(observer),
-                                                       .notify  = observe_sdk_acquisition }));
-        rstd_try(windows_sdk::validate(sdk));
-        rstd_try(staging.publish(
-            sdk.root, prefix, windows_sdk::descriptor().as_str(), "Windows SDK"_str));
+        // Existing SDKs gain the complete component with one rename under the version lock.
+        auto web = staging.path().join(PathBuf::from("webview2"_str).as_path());
+        rstd_try(windows_sdk::stage_webview2(sdk, web, staging.path(), resolver, sink));
+        rstd_try(staging.publish(web,
+                                 sdk.file("webview2"_str),
+                                 windows_sdk::webview2_descriptor().as_str(),
+                                 "WebView2 SDK"_str));
+        if (! installed)
+            rstd_try(staging.publish(
+                sdk.root, prefix, windows_sdk::descriptor().as_str(), "Windows SDK"_str));
         emit_sdk_event(request.observer,
                        SdkEventKind::Install,
                        version,

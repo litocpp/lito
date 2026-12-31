@@ -47,6 +47,24 @@ constexpr Payload payloads[] = {
       "ad6ce90ff94010699d29548b3c2b1e52c89eb81143e2199155d9a5c38001b52b"_str,
       52949537 },
 };
+constexpr auto    webview2_version = "1.0.4443.33"_str;
+constexpr Payload webview2[]       = {
+    { "webview2-package"_str,
+      "https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/1.0.4443.33/microsoft.web.webview2.1.0.4443.33.nupkg"_str,
+      "a570cb0767db31c525040c4f889aa32cedbd71ff92d5fc2e0e98b85f9530d44b"_str,
+      9863386 },
+};
+constexpr struct {
+    ref<str> source;
+    ref<str> destination;
+} webview2_files[] = {
+    { "build/native/include/WebView2.h"_str, "include/WebView2.h"_str },
+    { "build/native/include/WebView2EnvironmentOptions.h"_str,
+      "include/WebView2EnvironmentOptions.h"_str },
+    { "build/native/x64/WebView2LoaderStatic.lib"_str, "lib/x86_64/WebView2LoaderStatic.lib"_str },
+    { "LICENSE.txt"_str, "LICENSE.txt"_str },
+    { "NOTICE.txt"_str, "NOTICE.txt"_str },
+};
 constexpr auto builtins_sha =
     "22fb8699144ab076d5e331b3deb804e591c43905ec7e0fa5c62ba28f8679d68b"_str;
 constexpr auto builtins_path = "runtime/lib/windows/clang_rt.builtins-x86_64.lib"_str;
@@ -197,6 +215,51 @@ auto organize(const WindowsSdk& sdk, const PathBuf& staging) -> SdkResult<empty>
     }
     return Ok(empty {});
 }
+
+auto fetch(const auto&                              sources,
+           const PathBuf&                           staging,
+           tools::ToolResolver&                     resolver,
+           tools::acquisition::AcquisitionEventSink sink) -> SdkResult<empty> {
+    namespace acq   = tools::acquisition;
+    auto requests   = Vec<acq::VerifiedArchiveRequest>::make();
+    auto extraction = tools::command_tool_requirement(tools::HostToolCapability::ArchiveExtraction,
+                                                      "sdk windows install"_str);
+    auto download   = tools::command_tool_requirement(tools::HostToolCapability::HttpDownload,
+                                                      "sdk windows install"_str);
+    for (auto payload : sources) {
+        auto url = lito::parse::FetchUrl::parse(payload.url);
+        auto sha = lito::parse::parse_sha256(payload.sha, lito::parse::Sha256TextMode::Canonical);
+        if (url.is_err() || sha.is_err())
+            return Err(
+                SdkError::Message(rstd::format("invalid Windows SDK source '{}'", payload.name)));
+        requests.push(
+            acq::VerifiedArchiveRequest { .label  = rstd::format("Windows SDK {}", payload.name),
+                                          .url    = rstd::move(url).unwrap(),
+                                          .sha256 = rstd::move(sha).unwrap(),
+                                          .expected_size          = Some(u64(payload.size)),
+                                          .download_requirement   = download.clone(),
+                                          .extraction_requirement = extraction.clone() });
+    }
+    auto files = acq::acquire_verified_files(
+        rstd::move(requests), usize(4), resolver, resolver.environment(), false, sink);
+    if (files.is_err()) return Err(SdkError::Acquisition(rstd::move(files).unwrap_err()));
+    auto extractor = acq::select_archive_extractor(resolver, extraction, true);
+    if (extractor.is_err()) return Err(SdkError::Acquisition(rstd::move(extractor).unwrap_err()));
+    auto index = usize {};
+    for (auto payload : sources) {
+        auto output    = staging.join(PathBuf::from(payload.name).as_path());
+        auto extracted = acq::extract_verified_archive(rstd::move((*files)[index]),
+                                                       output.as_path(),
+                                                       None(),
+                                                       *extractor,
+                                                       resolver.environment(),
+                                                       sink);
+        if (extracted.is_err())
+            return Err(SdkError::Acquisition(rstd::move(extracted).unwrap_err()));
+        ++index;
+    }
+    return Ok(empty {});
+}
 } // namespace
 
 auto descriptor() -> String {
@@ -233,50 +296,59 @@ auto validate(const WindowsSdk& sdk) -> SdkResult<empty> {
     return verify_builtins(sdk.file(builtins_path).as_path());
 }
 
+auto webview2_descriptor() -> String {
+    auto root = rstd::json::Map::make();
+    root.insert("kind"_Str, rstd::into<Json>("lito-webview2-msvc-x64-v1"_str));
+    root.insert("version"_Str, rstd::into<Json>(webview2_version));
+    root.insert("sha256"_Str, rstd::into<Json>(webview2[0].sha));
+    return rstd::json::to_string(Json::Object(rstd::move(root)));
+}
+
+auto validate_webview2(const PathBuf& root) -> SdkResult<empty> {
+    for (auto entry : webview2_files) {
+        auto path = root.join(PathBuf::from(entry.destination).as_path());
+        auto info = rstd_try(io(rstd::fs::symlink_metadata(path.as_path()),
+                                "inspect WebView2 SDK file"_str,
+                                path.as_path()));
+        if (! info.is_file() || info.len() == u64 {})
+            return Err(
+                SdkError::Message(rstd::format("invalid WebView2 SDK file '{}'", path.as_path())));
+    }
+    return Ok(empty {});
+}
+
+auto stage_webview2(const WindowsSdk&                        sdk,
+                    const PathBuf&                           root,
+                    const PathBuf&                           staging,
+                    tools::ToolResolver&                     resolver,
+                    tools::acquisition::AcquisitionEventSink sink) -> SdkResult<empty> {
+    rstd_try(fetch(webview2, staging, resolver, sink));
+    auto package = staging.join(PathBuf::from(webview2[0].name).as_path());
+    for (auto entry : webview2_files) {
+        auto source = package.join(PathBuf::from(entry.source).as_path());
+        auto target = root.join(PathBuf::from(entry.destination).as_path());
+        auto parent = target.as_path().parent().unwrap();
+        rstd_try(io(rstd::fs::create_dir_all(parent), "create WebView2 SDK directory"_str, parent));
+        rstd_try(io(rstd::fs::rename(source.as_path(), target.as_path()),
+                    "stage WebView2 SDK file"_str,
+                    source.as_path()));
+        auto filename = target.as_path().file_name().unwrap().to_string_lossy();
+        if (entry.destination.ends_with(".lib"_str) || entry.destination.ends_with(".h"_str))
+            rstd_try(alias(parent, filename.as_str(), lowercase(filename.as_str()).as_str()));
+    }
+    rstd_try(validate_webview2(root));
+    // WRL's nested implements.h uses a spelling missed by the original top-level SDK scan.
+    auto winrt = sdk.file("sdk/include/winrt"_str);
+    return alias(winrt.as_path(), "winstring.h"_str, "WinString.h"_str);
+}
+
 auto stage(const WindowsSdk&                        sdk,
            const PathBuf&                           staging,
            lito::tools::ToolResolver&               resolver,
            ref<Path>                                builtins,
            tools::acquisition::AcquisitionEventSink sink) -> SdkResult<empty> {
-    namespace acq   = tools::acquisition;
-    auto requests   = Vec<acq::VerifiedArchiveRequest>::make();
-    auto extraction = tools::command_tool_requirement(tools::HostToolCapability::ArchiveExtraction,
-                                                      "sdk windows install"_str);
-    auto download   = tools::command_tool_requirement(tools::HostToolCapability::HttpDownload,
-                                                      "sdk windows install"_str);
     rstd_try(verify_builtins(builtins));
-    for (auto payload : payloads) {
-        auto url = lito::parse::FetchUrl::parse(payload.url);
-        auto sha = lito::parse::parse_sha256(payload.sha, lito::parse::Sha256TextMode::Canonical);
-        if (url.is_err() || sha.is_err())
-            return Err(
-                SdkError::Message(rstd::format("invalid Windows SDK source '{}'", payload.name)));
-        requests.push(
-            acq::VerifiedArchiveRequest { .label  = rstd::format("Windows SDK {}", payload.name),
-                                          .url    = rstd::move(url).unwrap(),
-                                          .sha256 = rstd::move(sha).unwrap(),
-                                          .expected_size          = Some(u64(payload.size)),
-                                          .download_requirement   = download.clone(),
-                                          .extraction_requirement = extraction.clone() });
-    }
-    auto files = acq::acquire_verified_files(
-        rstd::move(requests), usize(4), resolver, resolver.environment(), false, sink);
-    if (files.is_err()) return Err(SdkError::Acquisition(rstd::move(files).unwrap_err()));
-    auto extractor = acq::select_archive_extractor(resolver, extraction, true);
-    if (extractor.is_err()) return Err(SdkError::Acquisition(rstd::move(extractor).unwrap_err()));
-    auto index = usize {};
-    for (auto payload : payloads) {
-        auto output    = staging.join(PathBuf::from(payload.name).as_path());
-        auto extracted = acq::extract_verified_archive(rstd::move((*files)[index]),
-                                                       output.as_path(),
-                                                       None(),
-                                                       *extractor,
-                                                       resolver.environment(),
-                                                       sink);
-        if (extracted.is_err())
-            return Err(SdkError::Acquisition(rstd::move(extracted).unwrap_err()));
-        ++index;
-    }
+    rstd_try(fetch(payloads, staging, resolver, sink));
     rstd_try(organize(sdk, staging));
     auto dest   = sdk.file(builtins_path);
     auto parent = dest.as_path().parent().unwrap();
