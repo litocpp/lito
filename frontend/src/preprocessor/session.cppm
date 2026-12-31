@@ -1391,7 +1391,7 @@ private:
     auto directive_message(const ScratchTokenVec& line, usize begin) -> String {
         auto result = String::make();
         for (auto index = begin; index < line.len(); ++index) {
-            if (! result.is_empty()) result.push_ascii(' ');
+            if (! result.is_empty() && line[index].leading_space) result.push_ascii(' ');
             result.push_str(line[index].text.display().as_str());
         }
         return result;

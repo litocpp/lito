@@ -338,6 +338,7 @@ auto lex_into(const SourceFile& source, Sink& sink) -> Result<empty> {
     auto cursor        = PositionedCursor(rstd::parse::Input<u8>(bytes));
     auto line_start    = true;
     auto pending_space = false;
+    bool directive_marker {}, diagnostic {};
 
     while (cursor.position() < bytes.len()) {
         auto value = bytes[cursor.position()];
@@ -357,13 +358,35 @@ auto lex_into(const SourceFile& source, Sink& sink) -> Result<empty> {
             sink.push_token(
                 source, TokenKind::Newline, location.offset, usize(1), location, line_start, false);
             (void)cursor.advance(usize(1));
-            line_start    = true;
-            pending_space = false;
+            line_start = true;
+            diagnostic = directive_marker = false;
+            pending_space                 = false;
             continue;
         }
         if (value == u8(' ') || value == u8('\t') || value == u8('\f') || value == u8('\v')) {
             (void)cursor.advance_single_line_unchecked(usize(1));
             pending_space = true;
+            continue;
+        }
+        if (diagnostic) {
+            // Clang reads the diagnostic as unexpanded text. Apostrophes do not open literals.
+            auto start = SourceLocation { .source = source.id,
+                                          .offset = cursor.position(),
+                                          .line   = cursor.source_position().line,
+                                          .column = cursor.source_position().column };
+            auto end   = start.offset;
+            while (end < bytes.len() && bytes[end] != u8('\r') && bytes[end] != u8('\n') &&
+                   escaped_newline_length(bytes, end) == usize {})
+                ++end;
+            (void)cursor.advance_single_line_unchecked(end - start.offset);
+            sink.push_token(source,
+                            TokenKind::DiagnosticText,
+                            start.offset,
+                            end - start.offset,
+                            start,
+                            false,
+                            pending_space);
+            pending_space = false;
             continue;
         }
         if (value == u8('/') && cursor.position() + usize(1) < bytes.len() &&
@@ -509,8 +532,18 @@ auto lex_into(const SourceFile& source, Sink& sink) -> Result<empty> {
                         location,
                         line_start,
                         pending_space);
-        line_start    = false;
-        pending_space = false;
+        if (directive_marker && ! line_start && kind == TokenKind::Identifier) {
+            auto spelling = slice<u8>::from_raw_parts(bytes.as_ptr() + token_start.to_primitive(),
+                                                      scanned->length);
+            if (auto keyword = rstd::str_::from_utf8(spelling)) {
+                auto directive = classify_directive_keyword(*keyword);
+                diagnostic =
+                    directive == DirectiveKind::Error || directive == DirectiveKind::Warning;
+            }
+        }
+        directive_marker = line_start && value == u8('#') && scanned->length == usize(1);
+        line_start       = false;
+        pending_space    = false;
     }
     return Ok(empty {});
 }

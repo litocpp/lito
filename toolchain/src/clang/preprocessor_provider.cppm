@@ -50,6 +50,18 @@ public:
             .including_path        = request.including_path.clone(),
             .previous_search_index = request.previous_search_index,
         };
+        // Clang interprets backslashes in Windows header names even on a POSIX host.
+        auto name       = request.name.as_str();
+        auto normalized = String::make();
+        if (environment_.semantic_context.windows_target && name.contains("\\"_str)) {
+            while (auto part = name.split_once("\\"_str)) {
+                normalized.push_str(part->get<0>());
+                normalized.push_ascii('/');
+                name = part->get<1>();
+            }
+            normalized.push_str(name);
+            name = normalized.as_str();
+        }
         auto next   = request.kind == preprocessor::IncludeKind::NextQuoted ||
                       request.kind == preprocessor::IncludeKind::NextAngled;
         auto quoted = request.kind == preprocessor::IncludeKind::Quoted ||
@@ -62,7 +74,7 @@ public:
             if (parent.is_some()) {
                 auto resolved =
                     candidate(*parent,
-                              request.name.as_str(),
+                              name,
                               usize {},
                               ! request.contexts.is_empty() && request.contexts[usize {}].system,
                               false,
@@ -80,12 +92,8 @@ public:
         for (auto index = start; index <= environment_.include_search.len(); ++index) {
             const auto& entry = environment_.include_search[index - usize(1)];
             if (from_angle_start && entry.quote_only) continue;
-            auto resolved = candidate(entry.directory.as_path(),
-                                      request.name.as_str(),
-                                      index,
-                                      entry.system,
-                                      entry.framework,
-                                      dependency);
+            auto resolved = candidate(
+                entry.directory.as_path(), name, index, entry.system, entry.framework, dependency);
             if (resolved.is_err()) return resolved;
             if (resolved->is_some()) {
                 dependencies_.push(rstd::move(dependency));
@@ -93,8 +101,7 @@ public:
             }
         }
         if (request.contexts.is_empty()) {
-            auto resolved = subframework(
-                request.including_path.as_path(), request.name.as_str(), false, dependency);
+            auto resolved = subframework(request.including_path.as_path(), name, false, dependency);
             if (resolved.is_err()) return resolved;
             if (resolved->is_some()) {
                 dependencies_.push(rstd::move(dependency));
@@ -102,8 +109,8 @@ public:
             }
         } else {
             for (const auto& context : request.contexts) {
-                auto resolved = subframework(
-                    context.path.as_path(), request.name.as_str(), context.system, dependency);
+                auto resolved =
+                    subframework(context.path.as_path(), name, context.system, dependency);
                 if (resolved.is_err()) return resolved;
                 if (resolved->is_some()) {
                     dependencies_.push(rstd::move(dependency));

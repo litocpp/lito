@@ -2332,6 +2332,7 @@ auto ClangToolchain::make_builtin_context(const cpp::CompileContext&      contex
                 toolchain::BuiltinSemanticContext {
                     .language_standard = String::make(lito::manifest::c_standard_name(c.standard)),
                     .file_paths = toolchain::MacroFilePaths::make(c.common, compile_target_.info),
+                    .windows_target = compile_target_.info.family == TargetFamily::Windows,
                 },
             .key             = rstd::move(key),
             .language        = toolchain::PreprocessorLanguage::C,
@@ -2393,6 +2394,7 @@ auto ClangToolchain::make_builtin_context(const cpp::CompileContext&      contex
                 .exceptions        = cpp_options.language.exceptions,
                 .file_paths =
                     toolchain::MacroFilePaths::make(cpp_options.common, compile_target_.info),
+                .windows_target = compile_target_.info.family == TargetFamily::Windows,
             },
         .key             = rstd::move(key),
         .language        = language,

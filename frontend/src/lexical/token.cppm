@@ -27,6 +27,7 @@ enum class TokenKind : uint8_t
     HeaderName,
     Punctuation,
     Newline,
+    DiagnosticText,
 };
 
 class TokenTextIdentity {

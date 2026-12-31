@@ -112,6 +112,7 @@ struct BuiltinSemanticContext {
     bool           rtti { false };
     bool           exceptions { false };
     MacroFilePaths file_paths;
+    bool           windows_target {};
 };
 
 enum class PreprocessorLanguage
