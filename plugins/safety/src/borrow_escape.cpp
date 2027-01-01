@@ -504,17 +504,30 @@ auto declared_borrow_transfers(const clang::FunctionDecl& function) -> EscapeFac
     }
     if (element_access(function).operation == ElementOperation::Read)
         return { EscapeFact { {}, { { -1, element_path }, true } } };
-    auto facts = EscapeFacts {};
     if (lock_guard_access(function)) return { EscapeFact { {}, { { -1, {} }, false } } };
-    const auto read = [&](const clang::FunctionDecl& source) {
+    const auto*        pattern = function.getTemplateInstantiationPattern();
+    std::optional<int> pack;
+    if (pattern && pattern->getNumParams()) {
+        auto last = pattern->getNumParams() - 1;
+        if (pattern->getParamDecl(last)->isParameterPack()) pack = static_cast<int>(last);
+    }
+    auto       facts = EscapeFacts {};
+    const auto read  = [&](const clang::FunctionDecl& source) {
         for (const auto* annotation : source.specific_attrs<clang::AnnotateAttr>()) {
-            if (auto fact = borrow_transfer(function, *annotation)) facts.insert(std::move(*fact));
+            auto fact = borrow_transfer(function, *annotation);
+            if (! fact) continue;
+            facts.insert(*fact);
+            if (! pack || fact->origin.input.root != *pack) continue;
+            // One declared trailing pack represents every expanded argument.
+            for (auto slot = *pack + 1; slot < static_cast<int>(function.getNumParams()); ++slot) {
+                fact->origin.input.root = slot;
+                facts.insert(*fact);
+            }
         }
     };
     for (const auto* declaration : function.redecls()) read(*declaration);
-    if (const auto* pattern = function.getTemplateInstantiationPattern();
-        facts.empty() && pattern != nullptr && pattern != &function &&
-        pattern->getNumParams() == function.getNumParams())
+    if (facts.empty() && pattern != nullptr && pattern != &function &&
+        (pattern->getNumParams() == function.getNumParams() || pack.has_value()))
         for (const auto* declaration : pattern->redecls()) read(*declaration);
     if (! facts.empty() &&
         ! may_carry_borrow(function.getASTContext(), function.getReturnType(), 8))
@@ -738,6 +751,19 @@ auto BorrowEscapes::read(const Place& place) const -> Value {
     return result;
 }
 
+// A mixin's implicit object conversion can hide the annotated derived carrier.
+static auto carried_type(const clang::Expr* expression, int slot) -> clang::QualType {
+    const auto type = expression->getType();
+    if (slot != -1 || type->isPointerType()) return type;
+    const auto* cast = llvm::dyn_cast<clang::ImplicitCastExpr>(expression->IgnoreParens());
+    if (! cast || (cast->getCastKind() != clang::CK_DerivedToBase &&
+                   cast->getCastKind() != clang::CK_UncheckedDerivedToBase))
+        return type;
+    const auto derived = cast->IgnoreParenImpCasts()->getType();
+    return is_borrowed(derived) || type_annotation(derived, "safety::borrow_carrier") ? derived
+                                                                                      : type;
+}
+
 auto BorrowEscapes::make_call(const Context& context, const Call& call) const -> EscapeCall {
     auto result = EscapeCall { .symbol = effect_symbol(*call.function) };
     for (int slot = -1; slot < static_cast<int>(call.function->getNumParams()); ++slot) {
@@ -765,7 +791,7 @@ auto BorrowEscapes::make_call(const Context& context, const Call& call) const ->
                 }
             }
         }
-        const auto type = expression->getType();
+        const auto type = carried_type(expression, slot);
         if (! may_carry_borrow(context.function.getASTContext(), type, 8)) continue;
         auto value = recipe_for(context.function, collect(context, expression, type));
         if (! value.direct.empty() || ! value.calls.empty() || value.unknown)
@@ -786,7 +812,7 @@ auto BorrowEscapes::instantiate(const Context&    context,
             for (const auto& base : context.pointers.pointer(context.function, expression).places)
                 value.append_range(read(base));
         } else {
-            value = collect(context, expression, expression->getType());
+            value = collect(context, expression, carried_type(expression, slot));
         }
         value = select(std::move(value), fact.origin.input.path);
         prefix(value, fact.path);

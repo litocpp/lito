@@ -151,11 +151,8 @@ auto parse_prerelease(ref<str> value) -> RegistryValueResult<Vec<String>> {
         return Err(
             RegistryValueError::Message("semantic version prerelease must not be empty"_Str));
     }
-    auto result    = Vec<String>::make();
-    auto remaining = value;
-    while (true) {
-        auto separated  = remaining.split_once("."_str);
-        auto identifier = separated.is_some() ? separated->template get<0>() : remaining;
+    auto result = Vec<String>::make();
+    for (auto identifier : value.split("."_str)) {
         if (identifier.is_empty()) {
             return Err(RegistryValueError::Message(
                 "semantic version prerelease identifiers must not be empty"_Str));
@@ -175,8 +172,6 @@ auto parse_prerelease(ref<str> value) -> RegistryValueResult<Vec<String>> {
                 "numeric prerelease identifiers must not contain leading zeroes"_Str));
         }
         result.push(String::make(identifier));
-        if (separated.is_none()) break;
-        remaining = separated->template get<1>();
     }
     return Ok(rstd::move(result));
 }
@@ -215,15 +210,7 @@ auto parse_partial_version(ref<str> value, bool allow_prerelease)
             "this version requirement form does not accept prerelease versions"_Str));
     }
 
-    auto pieces    = Vec<ref<str>>::make();
-    auto remaining = core;
-    while (true) {
-        auto part  = remaining.split_once("."_str);
-        auto piece = part.is_some() ? part->template get<0>() : remaining;
-        pieces.push(rstd::move(piece));
-        if (part.is_none()) break;
-        remaining = part->template get<1>();
-    }
+    auto pieces = core.split("."_str).take(usize(4)).collect<Vec<ref<str>>>();
     if (pieces.is_empty() || pieces.len() > usize(3)) {
         return Err(RegistryValueError::Message(
             "semantic version must contain one to three numeric components here"_Str));
@@ -480,14 +467,12 @@ auto lito::registry::VersionRequirement::parse(ref<str> value)
     }
     auto comparators       = Vec<VersionComparator>::make();
     auto canonical_text    = String::make();
-    auto remaining         = value;
     bool admits_prerelease = false;
     u64  prerelease_major {};
     u64  prerelease_minor {};
     u64  prerelease_patch {};
-    while (true) {
-        auto separated = remaining.split_once(","_str);
-        auto clause = (separated.is_some() ? separated->template get<0>() : remaining).trim_ascii();
+    for (auto part : value.split(","_str)) {
+        auto clause = part.trim_ascii();
         if (! canonical_text.is_empty()) canonical_text.push_str(", "_str);
         canonical_text.push_str(clause);
         auto appended = append_requirement_clause(comparators, clause);
@@ -505,8 +490,6 @@ auto lito::registry::VersionRequirement::parse(ref<str> value)
             prerelease_minor  = explicit_prerelease->minor();
             prerelease_patch  = explicit_prerelease->patch();
         }
-        if (separated.is_none()) break;
-        remaining = separated->template get<1>();
     }
     return Ok(VersionRequirement(rstd::move(canonical_text),
                                  rstd::move(comparators),

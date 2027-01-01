@@ -404,6 +404,11 @@ an existing borrow and `"safety::borrow_storage", i, from, to` borrows storage d
 Use -1 for the receiver, empty strings for whole values and dot-separated names for
 projections such as `"Some.value"`.
 
+When a source index names a trailing parameter pack, the transfer includes each
+expanded argument. A lazy zip iterator, for example, can carry views from any input.
+For inherited methods the checker follows the annotated derived carrier through
+the implicit base conversion.
+
 ## Investigate a diagnostic
 
 1. Read the reported operation and any related location. For a move or write, look for a

@@ -113,6 +113,8 @@ export using clang::CK_ArrayToPointerDecay;
 export using clang::CK_BaseToDerived;
 export using clang::CK_BitCast;
 export using clang::CK_ConstructorConversion;
+export using clang::CK_DerivedToBase;
+export using clang::CK_UncheckedDerivedToBase;
 export using clang::CK_IntegralCast;
 export using clang::CK_IntegralToBoolean;
 export using clang::CK_IntegralToPointer;

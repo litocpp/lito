@@ -2446,11 +2446,7 @@ auto parse() -> CliOutcome {
     auto schema = rstd::move(schema_result).unwrap();
     auto argv   = Vec<OsString>::make();
     argv.push(OsString::from("lito"_str));
-    auto arguments = rstd::env::args_os();
-    (void)arguments.next();
-    for (auto argument = arguments.next(); argument.is_some(); argument = arguments.next()) {
-        argv.push(rstd::move(argument).unwrap());
-    }
+    rstd::env::args_os().skip(usize(1)).collect_into(argv);
     auto parsed = schema.parser.parse_from(rstd::move(argv));
     if (parsed.is_err()) {
         auto error  = rstd::move(parsed).unwrap_err();

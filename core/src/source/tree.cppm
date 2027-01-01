@@ -176,15 +176,12 @@ auto lito::source::SourcePath::parse(ref<str> value) -> SourceTreeResult<SourceP
     if (value.contains("\0"_str)) {
         return invalid_source_path(value, "path must not contain NUL"_str);
     }
-    auto remaining = value;
-    auto depth     = usize {};
-    while (true) {
+    auto depth = usize {};
+    for (auto component : value.split("/"_str)) {
         ++depth;
         if (depth > usize(64)) {
             return invalid_source_path(value, "path must not exceed 64 components"_str);
         }
-        auto separated = remaining.split_once("/"_str);
-        auto component = separated.is_some() ? separated->template get<0>() : remaining;
         if (component.len() > usize(255)) {
             return invalid_source_path(value, "path component must not exceed 255 UTF-8 bytes"_str);
         }
@@ -203,8 +200,6 @@ auto lito::source::SourcePath::parse(ref<str> value) -> SourceTreeResult<SourceP
         if (reserved_windows_component(component)) {
             return invalid_source_path(value, "path contains a Windows reserved component"_str);
         }
-        if (separated.is_none()) break;
-        remaining = separated->template get<1>();
     }
     auto path = rstd::path::PathBuf::from(value);
     if (! path.as_path().is_safe_relative()) {
