@@ -241,6 +241,7 @@ export using clang::UnaryExprOrTypeTraitExpr;
 export using clang::UnaryOperator;
 export using clang::ValueDecl;
 export using clang::VarDecl;
+export using clang::VectorType;
 export using clang::operator==;
 } // namespace clang
 

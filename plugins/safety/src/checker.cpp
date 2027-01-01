@@ -8,6 +8,7 @@ import :checker;
 import :effects;
 import :lifetimes;
 import :loans;
+import :object_lifetime;
 import :scoped_noalias;
 
 namespace safety_plugin
@@ -126,7 +127,7 @@ class Checker : public clang::RecursiveASTVisitor<Checker> {
         const auto* canonical = function.getCanonicalDecl();
         if (const auto found = contracts_.find(canonical); found != contracts_.end())
             return found->second;
-        auto unsafe = own_unsafe_contract(function);
+        auto unsafe = own_unsafe_contract(function) || requires_unsafe_memory_call(function);
         if (const auto* method = llvm::dyn_cast<clang::CXXMethodDecl>(&function))
             for (const auto* overridden : method->overridden_methods())
                 unsafe |= contract(*overridden);
@@ -690,8 +691,16 @@ class Checker : public clang::RecursiveASTVisitor<Checker> {
                     evaluation,
                     Operation::Delete,
                     "safety: delete requires an unsafe block");
-        if (const auto* cast = llvm::dyn_cast<clang::ExplicitCastExpr>(node);
-            cast != nullptr && unsafe_cast(*cast))
+        if (const auto* bits = llvm::dyn_cast<clang::BuiltinBitCastExpr>(node)) {
+            if (! bits->isTypeDependent() && ! bits->getSubExpr()->isTypeDependent() &&
+                ! safe_bit_cast(
+                    compiler_.getASTContext(), bits->getSubExpr()->getType(), bits->getType()))
+                require(*bits,
+                        evaluation,
+                        Operation::Cast,
+                        "safety: unchecked bit cast requires an unsafe block");
+        } else if (const auto* cast = llvm::dyn_cast<clang::ExplicitCastExpr>(node);
+                   cast != nullptr && unsafe_cast(*cast))
             require(*cast,
                     evaluation,
                     Operation::Cast,

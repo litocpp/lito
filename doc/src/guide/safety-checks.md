@@ -115,6 +115,23 @@ Keep each block small. An enclosing unsafe block does not cover the body of a ne
 or a local class method. The checker also requires explicit blocks for pointer arithmetic
 and raw indirect calls. An unsafe block adds no runtime checks.
 
+## Copy and reinterpret bytes
+
+Calls to the C and C++ `memcpy`, `memmove` and `memset` functions and their Clang
+builtins require an unsafe block. Check the byte count and the lifetime of both
+ranges. Use `memmove` when the ranges can overlap.
+
+The checker accepts `std::bit_cast` and `__builtin_bit_cast` between equal-sized
+integers without padding (except `bool`), 32-bit `float`, 64-bit `double` and
+unpadded vectors of those types. Other representations require an unsafe block.
+With rstd, prefer the constrained `rstd::bit_cast` for types that declare their
+representation guarantees.
+
+Lifetime checks still run inside an unsafe block. For tracked local storage, a
+complete byte fill can initialize an existing scalar that accepts all bit patterns.
+A partial fill does not suffice. Filling bytes after destruction does not recreate
+the object.
+
 ## Index fixed-size arrays
 
 The checker accepts a built-in array subscript when it can prove the index is in bounds.

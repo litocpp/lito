@@ -45,14 +45,23 @@ auto lifetime_call(const clang::FunctionDecl* function) -> LifetimeCall {
         if (name == "assume_init" || name == "assume_init_drop") return LifetimeCall::SlotConsume;
         return LifetimeCall::None;
     }
-    if (function->getBuiltinID() != 0 &&
-        (name == "__builtin_memcpy" || name == "__builtin_memmove" || name == "memcpy" ||
-         name == "memmove"))
-        return LifetimeCall::CopyBytes;
-    if (name == "memcpy" && function->getQualifiedNameAsString() == "rstd::mem::memcpy") {
-        const auto* module = function->getOwningModuleForLinkage();
-        if (module != nullptr && module->getPrimaryModuleInterfaceName() == "rstd.core")
+    if (function->getBuiltinID() != 0 || function->isInStdNamespace()) {
+        if (name == "__builtin_memcpy" || name == "__builtin_memmove" || name == "memcpy" ||
+            name == "memmove" || name == "__builtin_memcpy_inline")
             return LifetimeCall::CopyBytes;
+        if (name == "__builtin_memset" || name == "__builtin_memset_inline" || name == "memset")
+            return LifetimeCall::FillBytes;
+    }
+    if (name == "memcpy" || name == "memset" || name == "transmute" || name == "fill") {
+        const auto* module = function->getOwningModuleForLinkage();
+        if (module && (module->getPrimaryModuleInterfaceName() == "rstd.core" ||
+                       module->getPrimaryModuleInterfaceName() == "rstd.basic")) {
+            const auto qualified = function->getQualifiedNameAsString();
+            if (qualified == "rstd::mem::memcpy") return LifetimeCall::CopyBytes;
+            if (qualified == "rstd::mem::memset") return LifetimeCall::FillBytes;
+            if (qualified == "rstd::mem::transmute") return LifetimeCall::BitCast;
+            if (qualified == "rstd::mem::fill") return LifetimeCall::FillValue;
+        }
     }
     if (! function->isInStdNamespace()) {
         const auto* names =
@@ -67,8 +76,39 @@ auto lifetime_call(const clang::FunctionDecl* function) -> LifetimeCall {
     if (name == "launder") return LifetimeCall::Launder;
     if (name == "start_lifetime_as") return LifetimeCall::Start;
     if (name == "bit_cast") return LifetimeCall::BitCast;
-    if (name == "memcpy" || name == "memmove") return LifetimeCall::CopyBytes;
     return LifetimeCall::None;
+}
+
+static auto unrestricted_bits(const clang::ASTContext& context, clang::QualType type) -> bool {
+    if (type.isNull() || type->isDependentType()) return false;
+    if (const auto* vector = type->getAs<clang::VectorType>()) {
+        const auto element = vector->getElementType();
+        if (context.getTypeSize(type) != context.getTypeSize(element) * vector->getNumElements())
+            return false;
+        type = element;
+    }
+    return (type->isIntegerType() && ! type->isBooleanType() &&
+            context.hasUniqueObjectRepresentations(type)) ||
+           (type->isSpecificBuiltinType(clang::BuiltinType::Float) &&
+            context.getTypeSize(type) == 32) ||
+           (type->isSpecificBuiltinType(clang::BuiltinType::Double) &&
+            context.getTypeSize(type) == 64);
+}
+
+auto safe_bit_cast(const clang::ASTContext& context, clang::QualType from, clang::QualType to)
+    -> bool {
+    return unrestricted_bits(context, from) && unrestricted_bits(context, to);
+}
+
+auto requires_unsafe_memory_call(const clang::FunctionDecl& function) -> bool {
+    if (! function.getIdentifier()) return false;
+    if (function.getBuiltinID() == 0 && ! function.isInStdNamespace()) return false;
+    const auto operation = lifetime_call(&function);
+    if (operation == LifetimeCall::CopyBytes || operation == LifetimeCall::FillBytes) return true;
+    if (operation != LifetimeCall::BitCast || function.getNumParams() != 1) return false;
+    return ! safe_bit_cast(function.getASTContext(),
+                           function.getParamDecl(0)->getType().getNonReferenceType(),
+                           function.getReturnType());
 }
 
 auto constant_size(const clang::FunctionDecl& function, const clang::Expr* expression)
@@ -465,7 +505,8 @@ auto extract_object_flow(const clang::FunctionDecl& function, const clang::CFG& 
                        call.receiver != nullptr,
                        true);
         if (operation != LifetimeCall::None) {
-            if (operation == LifetimeCall::Start || operation == LifetimeCall::CopyBytes)
+            if (operation == LifetimeCall::Start || operation == LifetimeCall::CopyBytes ||
+                operation == LifetimeCall::FillBytes || operation == LifetimeCall::FillValue)
                 flow.unknown |=
                     ! call.arguments.empty() && mentions_input(function, call.arguments.front());
             return std::nullopt;
@@ -1390,16 +1431,76 @@ auto ObjectLifetime::transfer(const clang::FunctionDecl& function,
         if (! call.arguments.empty()) check(call.arguments.front(), true);
         return;
     }
-    if (operation == LifetimeCall::CopyBytes) {
+    // Filling an existing object does not replace it or invalidate its borrows.
+    const auto initialize = [&](const Target& target, clang::QualType type) {
+        for (auto& object : objects_)
+            if (same_position(object.address, target.address) &&
+                object.status == Status::Uninitialized &&
+                matches_type(context, object.type, type)) {
+                object.status     = Status::Live;
+                object.transition = location;
+            }
+    };
+    if (operation == LifetimeCall::FillValue) {
+        if (call.arguments.empty()) return;
+        const auto* value        = call.arguments.front()->IgnoreParenImpCasts();
+        const auto  destinations = lvalue(function, value);
+        for (const auto& target : destinations) {
+            const auto type = value->getType();
+            if (usable(function,
+                       target,
+                       type,
+                       false,
+                       SafetyProblem::ObjectLifetime,
+                       location,
+                       diagnose) &&
+                destinations.size() == 1)
+                initialize(target, type);
+        }
+        return;
+    }
+    if (operation == LifetimeCall::CopyBytes || operation == LifetimeCall::FillBytes) {
         if (call.arguments.size() != 3) return;
-        const auto  size   = constant_size(function, call.arguments[2]);
-        const auto* source = call.arguments[1]->IgnoreParenImpCasts();
-        const auto  type   = source->getType()->getPointeeType();
-        if (! size || type.isNull() || ! type->isScalarType() ||
+        const auto size = constant_size(function, call.arguments[2]);
+        if (! size || *size == 0) return;
+        const auto destinations = address_of(function, call.arguments.front());
+        const auto fits_bytes   = [&](const Target& target, bool writing) {
+            const auto& address = target.address;
+            if (address.offset < 0 || address.offset > address.size ||
+                std::cmp_greater(*size, address.size - address.offset) ||
+                (writing && ! address.declared_type.isNull() &&
+                 address.declared_type.isConstQualified())) {
+                diagnose(SafetyProblem::ObjectStorage, location, address.place.root->getLocation());
+                return false;
+            }
+            for (const auto& object : state_at(address, context.UnsignedCharTy))
+                if (object.status == Status::StorageEnded) {
+                    diagnose(SafetyProblem::ObjectLifetime, location, object.transition);
+                    return false;
+                }
+            return true;
+        };
+        for (const auto& target : destinations)
+            if (! fits_bytes(target, true)) return;
+        if (operation == LifetimeCall::FillBytes) {
+            if (destinations.size() != 1) return;
+            const auto& target = destinations.front();
+            const auto  states = state_at(target.address, context.UnsignedCharTy);
+            for (const auto& object : states)
+                if (object.status == Status::Uninitialized &&
+                    unrestricted_bits(context, object.type) &&
+                    std::cmp_equal(*size, static_size(context, object.type)))
+                    initialize(target, object.type);
+            return;
+        }
+        const auto* source  = call.arguments[1]->IgnoreParenImpCasts();
+        const auto  type    = source->getType()->getPointeeType();
+        const auto  sources = address_of(function, source);
+        for (const auto& target : sources)
+            if (! fits_bytes(target, false)) return;
+        if (sources.empty() || type.isNull() || ! type->isScalarType() ||
             ! std::cmp_equal(*size, static_size(context, type)))
             return;
-        const auto sources = address_of(function, source);
-        if (sources.empty()) return;
         if (! std::ranges::all_of(sources, [&](const auto& target) {
                 return usable(function,
                               target,
@@ -1410,7 +1511,7 @@ auto ObjectLifetime::transfer(const clang::FunctionDecl& function,
                               diagnose);
             }))
             return;
-        for (const auto& target : address_of(function, call.arguments.front()))
+        for (const auto& target : destinations)
             if (target.address.implicit_objects && fits(target, type, location))
                 change(function, target, type, Status::Live, location, invalidate);
         return;
