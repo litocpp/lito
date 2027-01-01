@@ -107,7 +107,6 @@ auto function_effects(const clang::FunctionDecl& function) -> FunctionEffects {
         effects.borrows_receiver |= inherited.borrows_receiver;
         effects.consumes_receiver |= inherited.consumes_receiver;
         effects.preserves_receiver |= inherited.preserves_receiver;
-        effects.consumes_receiver |= inherited.consumes_receiver;
         for (unsigned i = 0; i < function.getNumParams(); ++i) {
             if (inherited.stable_parameters[i]) effects.stable_parameters[i] = true;
             if (inherited.invalidates_parameters[i]) effects.invalidates_parameters[i] = true;
@@ -693,6 +692,10 @@ struct Invocation {
     Call               call;
 };
 
+struct Reinitialization {
+    Place target;
+};
+
 struct LifetimeEnd {
     const clang::VarDecl* variable;
     clang::SourceLocation location;
@@ -711,6 +714,7 @@ struct Invalidation {
 using Event = std::variant<Access,
                            Bind,
                            Invocation,
+                           Reinitialization,
                            Destruction,
                            LifetimeEnd,
                            Invalidation,
@@ -1126,23 +1130,12 @@ auto borrow_binding(const clang::Expr* expression) -> const clang::VarDecl* {
     return local_variable(expression);
 }
 
-auto has_loan_calls(const clang::Stmt* statement, const EffectIndex& index) -> bool {
-    if (statement == nullptr || llvm::isa<clang::LambdaExpr>(statement)) return false;
-    if (const auto* callee = call_from(*statement).function;
-        callee != nullptr &&
-        (loan_permission(*callee) != LoanPermission::Legacy || has_lifetime_contract(*callee) ||
-         has_borrow_writes(*callee, index) ||
-         llvm::any_of(borrow_transfers(*callee, index), [](const auto& transfer) {
-             return ! transfer.path.empty() || ! transfer.origin.input.path.empty();
-         })))
-        return true;
-    if (const auto* member = llvm::dyn_cast<clang::MemberExpr>(statement))
-        if (const auto* field = llvm::dyn_cast<clang::FieldDecl>(member->getMemberDecl());
-            field && ! field_lifetime(*field).empty())
-            return true;
-    return llvm::any_of(statement->children(), [&](const auto* child) {
-        return has_loan_calls(child, index);
-    });
+auto has_loan_effect(const clang::FunctionDecl& callee, const EffectIndex& index) -> bool {
+    return loan_permission(callee) != LoanPermission::Legacy || has_lifetime_contract(callee) ||
+           has_borrow_writes(callee, index) ||
+           llvm::any_of(borrow_transfers(callee, index), [](const auto& transfer) {
+               return ! transfer.path.empty() || ! transfer.origin.input.path.empty();
+           });
 }
 
 auto has_task_calls(const clang::Stmt* statement) -> bool {
@@ -1526,17 +1519,29 @@ class FunctionAnalysis {
         return entry->second;
     }
 
-    auto has_native_borrow_calls(const clang::Stmt* statement) -> bool {
-        if (statement == nullptr || llvm::isa<clang::LambdaExpr>(statement)) return false;
-        if (const auto* call = llvm::dyn_cast<clang::CallExpr>(statement))
-            if (const auto* callee = call->getDirectCallee();
-                callee != nullptr && native_borrow(callee->getReturnType())) {
-                const auto* returned = effects(*callee).returned_borrow;
-                if (returned != nullptr && ! returned->places.empty()) return true;
+    auto scan_call_effects(const clang::Stmt* statement, bool& uses_owner) -> void {
+        if (statement == nullptr || llvm::isa<clang::LambdaExpr>(statement)) return;
+        const auto needs_native_borrows =
+            ! check_native_borrows_ && ! effect_index_.returned_borrows.empty();
+        if (uses_owner && check_loans_ && ! needs_native_borrows) return;
+
+        if (const auto* callee = call_from(*statement).function) {
+            if (! check_loans_) check_loans_ = has_loan_effect(*callee, effect_index_);
+            if (! uses_owner) {
+                const auto& summary = effects(*callee);
+                uses_owner = summary.consumes_receiver || summary.consumes_parameters.any();
             }
-        return llvm::any_of(statement->children(), [&](const auto* child) {
-            return has_native_borrow_calls(child);
-        });
+            if (needs_native_borrows && llvm::isa<clang::CallExpr>(statement) &&
+                native_borrow(callee->getReturnType())) {
+                const auto* returned  = effects(*callee).returned_borrow;
+                check_native_borrows_ = returned != nullptr && ! returned->places.empty();
+            }
+        }
+        if (! check_loans_)
+            if (const auto* member = llvm::dyn_cast<clang::MemberExpr>(statement))
+                if (const auto* field = llvm::dyn_cast<clang::FieldDecl>(member->getMemberDecl()))
+                    check_loans_ = ! field_lifetime(*field).empty();
+        for (const auto* child : statement->children()) scan_call_effects(child, uses_owner);
     }
 
     auto field_borrows(const FunctionState&  state,
@@ -2446,9 +2451,9 @@ class FunctionAnalysis {
         }
     }
 
-    auto moving_place(const clang::Expr& expression) const -> Place {
+    auto moving_place(const clang::Expr& expression, bool explicit_consumption) const -> Place {
         auto place = resolve_place(function_, &expression, PlaceKind::Owner);
-        if (! place) return {};
+        if (! place || explicit_consumption) return place;
         const bool has_contract =
             consumed_on_return_.contains(place.root) || preserved_.contains(place.root);
         if (place.path.empty() && has_contract) return place;
@@ -2486,27 +2491,53 @@ class FunctionAnalysis {
     auto move_from(FunctionState&     state,
                    const clang::Expr* source,
                    const clang::Stmt& statement,
-                   bool               possible,
-                   const Place&       destination = {}) -> void {
+                   bool               explicit_consumption,
+                   const Place&       destination = {},
+                   bool               possible    = false) -> void {
         source = owner_operand(source);
         if (source == nullptr) return;
         if (const auto* conditional = llvm::dyn_cast<clang::ConditionalOperator>(source);
             conditional != nullptr && conditional->isGLValue()) {
             const auto* first_operand  = owner_operand(conditional->getTrueExpr());
             const auto* second_operand = owner_operand(conditional->getFalseExpr());
-            const auto  first          = first_operand ? moving_place(*first_operand) : Place {};
-            if (first && second_operand && first == moving_place(*second_operand)) {
+            const auto  first =
+                first_operand ? moving_place(*first_operand, explicit_consumption) : Place {};
+            if (first && second_operand &&
+                first == moving_place(*second_operand, explicit_consumption)) {
                 if (first != destination || overlap(first, destination) != Overlap::Definite)
                     move_owner(state, first, statement, possible);
             } else {
-                move_from(state, conditional->getTrueExpr(), statement, true, destination);
-                move_from(state, conditional->getFalseExpr(), statement, true, destination);
+                move_from(state,
+                          conditional->getTrueExpr(),
+                          statement,
+                          explicit_consumption,
+                          destination,
+                          true);
+                move_from(state,
+                          conditional->getFalseExpr(),
+                          statement,
+                          explicit_consumption,
+                          destination,
+                          true);
             }
             return;
         }
-        const auto origin = moving_place(*source);
+        const auto origin = moving_place(*source, explicit_consumption);
         if (origin != destination || overlap(origin, destination) != Overlap::Definite)
             move_owner(state, origin, statement, possible);
+    }
+
+    static auto restore_owner(OwnerState& owners, const Place& target) -> void {
+        if (target)
+            std::erase_if(owners, [&](const MovedOwner& moved) {
+                return covers(target, moved.owner);
+            });
+    }
+
+    static auto consumes_assignment_target(const clang::CXXMethodDecl& method,
+                                           const FunctionEffects&      summary) -> bool {
+        return method.isExplicitObjectMemberFunction() ? summary.consumes_parameters[0]
+                                                       : summary.consumes_receiver;
     }
 
     auto apply_ownership(FunctionState& state, const clang::Stmt& statement, const Call& call)
@@ -2522,10 +2553,11 @@ class FunctionAnalysis {
             }
             return;
         }
+        const auto& summary = effects(*call.function);
         if (const auto* ctor = llvm::dyn_cast<clang::CXXConstructorDecl>(call.function);
             ctor != nullptr && ctor->isMoveConstructor() && ! call.arguments.empty() &&
             is_owner(ctor->getFunctionObjectParameterType())) {
-            move_from(state, call.arguments.front(), statement, false);
+            move_from(state, call.arguments.front(), statement, summary.consumes_parameters[0]);
             return;
         }
 
@@ -2534,26 +2566,27 @@ class FunctionAnalysis {
             (method->isMoveAssignmentOperator() || method->isCopyAssignmentOperator())) {
             const auto [lhs, rhs] = assignment_operands(call);
             const auto target     = resolve_place(function_, lhs, PlaceKind::Owner);
-            if (method->isMoveAssignmentOperator() &&
-                is_owner(method->getFunctionObjectParameterType()))
-                move_from(state, rhs, statement, false, target);
-            if (target)
-                std::erase_if(state.owners, [&](const MovedOwner& moved) {
-                    return covers(target, moved.owner);
-                });
+            const bool consumes =
+                summary.consumes_parameters[method->isExplicitObjectMemberFunction() ? 1 : 0];
+            if (consumes || (method->isMoveAssignmentOperator() &&
+                             is_owner(method->getFunctionObjectParameterType())))
+                move_from(state, rhs, statement, consumes, target);
+            if (consumes_assignment_target(*method, summary))
+                move_from(state, lhs, statement, true);
+            else
+                restore_owner(state.owners, target);
             return;
         }
 
-        const auto& summary = effects(*call.function);
         if (consuming_receiver(call, summary) ||
             (call.receiver != nullptr && task_call_kind(call) == TaskCallKind::IntoFuture)) {
-            move_from(state, call.receiver, statement, false);
+            move_from(state, call.receiver, statement, summary.consumes_receiver);
         }
         for (unsigned i = 0;
              i < std::min<std::size_t>(call.arguments.size(), call.function->getNumParams());
              ++i) {
             if (consuming_argument(call, summary, i))
-                move_from(state, call.arguments[i], statement, false);
+                move_from(state, call.arguments[i], statement, summary.consumes_parameters[i]);
         }
     }
 
@@ -2570,12 +2603,13 @@ class FunctionAnalysis {
         }
     }
 
-    static auto write_only_assignment(const clang::Stmt& statement, const clang::Expr& target)
-        -> bool {
+    auto write_only_assignment(const clang::Stmt& statement, const clang::Expr& target) -> bool {
         if (llvm::isa<clang::BinaryOperator>(statement)) return true;
-        if (is_borrowed(target.getType()) && ! is_owner(target.getType())) return true;
         const auto* method =
             llvm::dyn_cast_or_null<clang::CXXMethodDecl>(call_from(statement).function);
+        if (method != nullptr && consumes_assignment_target(*method, effects(*method)))
+            return false;
+        if (is_borrowed(target.getType()) && ! is_owner(target.getType())) return true;
         return method != nullptr &&
                (method->isCopyAssignmentOperator() || method->isMoveAssignmentOperator());
     }
@@ -2760,6 +2794,9 @@ class FunctionAnalysis {
                             add_binding(variable, variable->getInit());
                 } else if (auto [target, value] = summarized_assignment(*statement);
                            target != nullptr) {
+                    if (uses_owner && llvm::isa<clang::BinaryOperator>(statement))
+                        events.emplace_back(Reinitialization {
+                            resolve_place(function_, target, PlaceKind::Owner) });
                     const auto* variable = local_variable(target);
                     const auto* method   = llvm::dyn_cast_or_null<clang::CXXMethodDecl>(
                         call_from(*statement).function);
@@ -2886,6 +2923,8 @@ class FunctionAnalysis {
                 std::erase_if(state.owners, [&](const MovedOwner& moved) {
                     return moved.owner.root == variable;
                 });
+        } else if (const auto* reset = std::get_if<Reinitialization>(&event)) {
+            restore_owner(state.owners, reset->target);
         } else if (const auto* invocation = std::get_if<Invocation>(&event)) {
             const auto& statement = *invocation->statement;
             if (const auto* call = llvm::dyn_cast<clang::CallExpr>(&statement);
@@ -3114,12 +3153,9 @@ public:
         check_escapes_ =
             extracting ? escape_recipe_ != nullptr
                        : declared_lifetimes || has_escape_operations(function_, &effect_index_);
-        returns_loan_         = loan_permission(function_);
-        check_loans_          = ! destructors_.empty() || returns_loan_ != LoanPermission::Legacy ||
-                                has_loan_calls(function_.getBody(), effect_index_);
-        check_native_borrows_ = ! effect_index_.returned_borrows.empty() &&
-                                has_native_borrow_calls(function_.getBody());
-        const auto& summary   = effects(function_);
+        returns_loan_       = loan_permission(function_);
+        check_loans_        = ! destructors_.empty() || returns_loan_ != LoanPermission::Legacy;
+        const auto& summary = effects(function_);
         if (summary.stable_receiver) stable_.insert(&function_);
         if (summary.consumes_receiver) consumed_on_return_.insert(&function_);
         if (summary.preserves_receiver) preserved_.insert(&function_);
@@ -3130,6 +3166,7 @@ public:
             if (summary.preserves_parameters[i]) preserved_.insert(function_.getParamDecl(i));
         }
         uses_owner |= ! consumed_on_return_.empty() || ! preserved_.empty();
+        scan_call_effects(function_.getBody(), uses_owner);
         if (! uses_owner && ! creates_borrow && stable_.empty() && ! check_objects_ &&
             ! check_types_ && ! check_loans_ && ! check_handles_ && ! check_tasks_ &&
             ! check_native_borrows_ && ! check_escapes_ &&
