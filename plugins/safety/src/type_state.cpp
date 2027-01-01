@@ -4,6 +4,7 @@ import std;
 import lito.plugin;
 import :borrow;
 import :object_lifetime;
+import :operations;
 import :place;
 import :type_state;
 
@@ -36,11 +37,6 @@ auto record(clang::QualType type) -> const clang::CXXRecordDecl* {
 auto is_variant(const clang::CXXRecordDecl* decl) -> bool {
     return decl != nullptr && decl->getIdentifier() != nullptr && decl->getName() == "variant" &&
            decl->isInStdNamespace();
-}
-
-auto is_vec(const clang::CXXRecordDecl* decl) -> bool {
-    return decl != nullptr && decl->getIdentifier() != nullptr && decl->getName() == "Vec" &&
-           decl->getQualifiedNameAsString() == "alloc::vec::Vec";
 }
 
 auto argument_record(const clang::Expr& expression) -> const clang::CXXRecordDecl* {
@@ -96,13 +92,6 @@ auto variant_accessor(const Call& call) -> bool {
            (call.function->getName() == "get" || call.function->getName() == "get_if" ||
             call.function->getName() == "holds_alternative") &&
            is_variant(argument_record(*call.arguments.front()));
-}
-
-auto vector_borrow(llvm::StringRef name) -> bool {
-    return name == "as_slice" || name == "as_mut_slice" || name == "deref" || name == "deref_mut" ||
-           name == "as_ptr" || name == "as_mut_ptr" || name == "data" || name == "first" ||
-           name == "last" || name == "first_mut" || name == "last_mut" || name == "at" ||
-           name == "operator[]";
 }
 
 auto union_field(const Projection& projection) -> bool {
@@ -169,13 +158,14 @@ auto object_operation(const clang::Stmt& statement) -> bool {
         for (const auto* declaration : declarations->decls())
             if (const auto* variable = llvm::dyn_cast<clang::VarDecl>(declaration)) {
                 const auto* type = record(variable->getType());
-                if (type != nullptr && (type->isUnion() || is_variant(type) || is_vec(type)))
+                if (type != nullptr && (type->isUnion() || is_variant(type) || is_sequence(type)))
                     return true;
             }
     const auto call = call_from(statement);
     if (variant_accessor(call)) return true;
     const auto* method = llvm::dyn_cast_or_null<clang::CXXMethodDecl>(call.function);
-    return method != nullptr && (is_variant(method->getParent()) || is_vec(method->getParent()));
+    return method != nullptr &&
+           (is_variant(method->getParent()) || is_sequence(method->getParent()));
 }
 
 auto has_object_operations(const clang::Stmt* statement) -> bool {
@@ -228,8 +218,7 @@ auto payload_origin(const clang::FunctionDecl& function, const clang::Expr& expr
                     place.path.push_back({ .index = alternative(method->getParent(), *method) });
                 return place;
             }
-            if (place && is_vec(method->getParent()) && vector_borrow(method->getNameAsString()))
-                return place;
+            if (place && operation_for(method).sequence == SequenceCall::Borrow) return place;
         }
     }
     auto place = resolve_place(function, value, PlaceKind::Storage);
@@ -359,23 +348,18 @@ auto TypeState::initialize(const clang::FunctionDecl& function,
         }
         return;
     }
-    if (is_vec(declared)) {
+    if (is_sequence(declared)) {
         if (constructor != nullptr && constructor->isDefaultConstructor()) {
             capacities_.push_back({ std::move(place), 0, 0 });
             return;
         }
-        const auto  call   = expression == nullptr ? Call {} : call_from(*expression);
-        const auto* method = llvm::dyn_cast_or_null<clang::CXXMethodDecl>(call.function);
-        if (method == nullptr || ! method->isStatic() || ! is_vec(method->getParent()) ||
-            method->getIdentifier() == nullptr)
-            return;
-        const auto name = method->getName();
-        if (name == "make" || name == "make_in") {
+        const auto call  = expression == nullptr ? Call {} : call_from(*expression);
+        const auto model = operation_for(call.function);
+        if (model.sequence == SequenceCall::Empty) {
             capacities_.push_back({ std::move(place), 0, 0 });
-        } else if ((name == "with_capacity" || name == "with_capacity_in" ||
-                    name == "with_capacity_aligned_in") &&
-                   ! call.arguments.empty()) {
-            auto capacity = constant_size(function, call.arguments.front());
+        } else if (model.sequence == SequenceCall::WithCapacity &&
+                   model.argument < call.arguments.size()) {
+            auto capacity = constant_size(function, call.arguments[model.argument]);
             if (capacity) capacities_.push_back({ std::move(place), *capacity, 0 });
         }
         return;
@@ -543,56 +527,57 @@ auto TypeState::variant_call(const clang::FunctionDecl& function,
     return true;
 }
 
-auto TypeState::vector_call(const clang::FunctionDecl& function,
-                            const clang::Stmt&         statement,
-                            const Call&                call,
-                            InvalidatePlace            invalidate,
-                            CheckPlaceWrite            write) -> bool {
+auto TypeState::sequence_call(const clang::FunctionDecl& function,
+                              const clang::Stmt&         statement,
+                              const Call&                call,
+                              InvalidatePlace            invalidate,
+                              CheckPlaceWrite            write) -> bool {
     const auto* method = llvm::dyn_cast_or_null<clang::CXXMethodDecl>(call.function);
-    if (method == nullptr || call.receiver == nullptr || ! is_vec(method->getParent()))
+    if (method == nullptr || call.receiver == nullptr || ! is_sequence(method->getParent()))
         return false;
-    const auto name     = method->getNameAsString();
+    const auto model    = operation_for(method);
+    const auto op       = model.sequence;
     const auto place    = resolve_place(function, call.receiver, PlaceKind::Storage);
     const auto location = statement.getBeginLoc();
-    if (vector_borrow(name)) {
+    if (op == SequenceCall::Borrow) {
         if (! method->isConst() && place) write(place, location);
         return true;
     }
 
     if (! place || place.indirect) return false;
     auto       current = std::ranges::find(capacities_, place, &Capacity::vector);
-    const bool push    = name == "push" || name == "push_back" || name == "emplace_back";
-    const bool reserve = name == "reserve" || name == "reserve_exact";
-    if (push || reserve) {
-        const auto additional = push ? std::optional<std::uint64_t> { 1 }
-                                : call.arguments.empty()
-                                    ? std::nullopt
-                                    : constant_size(function, call.arguments.front());
-        if (current == capacities_.end() || ! current->length || ! additional ||
-            std::numeric_limits<std::uint64_t>::max() - *current->length < *additional) {
-            if (reserve && additional == 0) return true;
+    const auto count   = [&]() -> std::optional<std::uint64_t> {
+        if (model.argument >= call.arguments.size()) return {};
+        return constant_size(function, call.arguments[model.argument]);
+    };
+    const bool push  = op == SequenceCall::Push;
+    const bool total = op == SequenceCall::ReserveTotal;
+    if (push || total || op == SequenceCall::ReserveAdditional) {
+        const auto amount = push ? std::optional<std::uint64_t> { 1 } : count();
+        if (current == capacities_.end() || ! amount ||
+            (! total && (! current->length ||
+                         std::numeric_limits<std::uint64_t>::max() - *current->length < *amount))) {
+            if (amount == 0) return true;
             invalidate(place, location);
             forget(place);
             return true;
         }
-        const auto required = *current->length + *additional;
+        const auto required = total ? *amount : *current->length + *amount;
         if (required > current->guaranteed) invalidate(place, location);
         current->guaranteed = std::max(current->guaranteed, required);
         if (push) current->length = required;
         return true;
     }
 
-    if (name == "clear") {
+    if (op == SequenceCall::Clear) {
         if (current != capacities_.end()) current->length = 0;
         invalidate(place, location);
         return true;
     }
-    if (name == "truncate" || name == "pop" || name == "pop_back") {
+    if (op == SequenceCall::Truncate || op == SequenceCall::Pop) {
         if (current != capacities_.end() && current->length) {
-            if (name == "truncate") {
-                const auto length = call.arguments.empty()
-                                        ? std::nullopt
-                                        : constant_size(function, call.arguments.front());
+            if (op == SequenceCall::Truncate) {
+                const auto length = count();
                 if (length && *length >= *current->length) return true;
                 current->length = length;
             } else {
@@ -697,7 +682,7 @@ auto TypeState::transfer(const clang::FunctionDecl& function,
         return false;
     }
     if (variant_call(function, statement, call, invalidate, write, diagnose) ||
-        vector_call(function, statement, call, invalidate, write))
+        sequence_call(function, statement, call, invalidate, write))
         return true;
     const auto* destructor = llvm::dyn_cast<clang::CXXDestructorDecl>(call.function);
     if (destructor != nullptr && call.receiver != nullptr) {
@@ -808,7 +793,7 @@ auto TypeState::exceptional_transfer(const clang::FunctionDecl& function,
         } else {
             forget(place);
         }
-    } else if (method != nullptr && is_vec(method->getParent()) && call.receiver != nullptr) {
+    } else if (method != nullptr && is_sequence(method->getParent()) && call.receiver != nullptr) {
         auto place = resolve_place(function, call.receiver, PlaceKind::Storage);
         forget(place);
     } else {

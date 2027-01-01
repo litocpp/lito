@@ -9,6 +9,7 @@ import :effects;
 import :lifetimes;
 import :loans;
 import :object_lifetime;
+import :operations;
 import :scoped_noalias;
 
 namespace safety_plugin
@@ -135,8 +136,17 @@ class Checker : public clang::RecursiveASTVisitor<Checker> {
         return unsafe;
     }
 
+    auto validate_annotations(const clang::Decl& node) -> void {
+        for (const auto* attr : node.specific_attrs<clang::AnnotateAttr>())
+            if (const auto error = annotation_error(node, *attr); ! error.empty())
+                report(attr->getLocation(),
+                       Operation::Annotation,
+                       std::format("safety: {} '{}'", error.str(), annotation_name(*attr).str()));
+    }
+
     auto validate_function(clang::FunctionDecl& function) -> void {
-        if (! own_unsafe_contract(function)) return;
+        for (const auto* parameter : function.parameters()) validate_annotations(*parameter);
+        if (! own_unsafe_contract(function) && ! requires_unsafe_memory_call(function)) return;
         if (llvm::isa<clang::CXXDestructorDecl>(function))
             report(function.getLocation(),
                    Operation::Destructor,
@@ -763,6 +773,7 @@ public:
         if (node == nullptr || node->isInvalidDecl() || node->isFromASTFile() ||
             (node->getLocation().isValid() && ! local(node->getLocation())))
             return true;
+        validate_annotations(*node);
         if (has_unsafe_annotation(*node) && ! llvm::isa<clang::FunctionDecl>(node))
             report(node->getLocation(),
                    Operation::Annotation,
@@ -811,6 +822,7 @@ public:
                 failure("safety: could not merge function effect summaries");
             return;
         }
+        OperationTable operations;
         checker_.TraverseAST(context);
         if (options_.mode == Mode::DeferFlow) {
             checker_.publish_scope_proofs();

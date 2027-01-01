@@ -6,150 +6,10 @@ import :borrow;
 import :effects;
 import :object_lifetime;
 import :place;
+import :operations;
 
 namespace safety_plugin
 {
-namespace
-{
-
-auto slot_type(const clang::CXXRecordDecl* record) -> clang::QualType {
-    const auto* specialized =
-        llvm::dyn_cast_or_null<clang::ClassTemplateSpecializationDecl>(record);
-    if (specialized == nullptr ||
-        specialized->getSpecializedTemplate()->getQualifiedNameAsString() !=
-            "rstd::mem::maybe_uninit::MaybeUninit")
-        return {};
-    const auto& argument = specialized->getTemplateArgs().get(0);
-    return argument.getKind() == clang::TemplateArgument::Type ? argument.getAsType()
-                                                               : clang::QualType {};
-}
-
-auto slot_type(clang::QualType type) -> clang::QualType {
-    if (type.isNull()) return {};
-    if (type->isPointerType() || type->isReferenceType()) type = type->getPointeeType();
-    return slot_type(type->getAsCXXRecordDecl());
-}
-
-} // namespace
-
-auto lifetime_call(const clang::FunctionDecl* function) -> LifetimeCall {
-    if (function == nullptr || function->getIdentifier() == nullptr) return LifetimeCall::None;
-    const auto name = function->getName();
-    if (const auto* method = llvm::dyn_cast<clang::CXXMethodDecl>(function)) {
-        if (slot_type(method->getParent()).isNull()) return LifetimeCall::None;
-        if (name == "make") return LifetimeCall::SlotMake;
-        if (name == "as_ptr" || name == "as_mut_ptr") return LifetimeCall::SlotAddress;
-        if (name == "write") return LifetimeCall::SlotWrite;
-        if (name == "assume_init_ref" || name == "assume_init_mut") return LifetimeCall::SlotBorrow;
-        if (name == "assume_init_read") return LifetimeCall::SlotRead;
-        if (name == "assume_init" || name == "assume_init_drop") return LifetimeCall::SlotConsume;
-        return LifetimeCall::None;
-    }
-    if (function->getBuiltinID() != 0 || function->isInStdNamespace()) {
-        if (name == "__builtin_memcpy" || name == "__builtin_memmove" || name == "memcpy" ||
-            name == "memmove" || name == "__builtin_memcpy_inline")
-            return LifetimeCall::CopyBytes;
-        if (name == "__builtin_memset" || name == "__builtin_memset_inline" || name == "memset")
-            return LifetimeCall::FillBytes;
-    }
-    if (name == "memcpy" || name == "memset" || name == "transmute" || name == "fill") {
-        const auto* module = function->getOwningModuleForLinkage();
-        if (module && (module->getPrimaryModuleInterfaceName() == "rstd.core" ||
-                       module->getPrimaryModuleInterfaceName() == "rstd.basic")) {
-            const auto qualified = function->getQualifiedNameAsString();
-            if (qualified == "rstd::mem::memcpy") return LifetimeCall::CopyBytes;
-            if (qualified == "rstd::mem::memset") return LifetimeCall::FillBytes;
-            if (qualified == "rstd::mem::transmute") return LifetimeCall::BitCast;
-            if (qualified == "rstd::mem::fill") return LifetimeCall::FillValue;
-        }
-    }
-    if (! function->isInStdNamespace()) {
-        const auto* names =
-            llvm::dyn_cast<clang::NamespaceDecl>(function->getNonTransparentDeclContext());
-        if (names == nullptr || names->getName() != "rstd" ||
-            ! names->getNonTransparentDeclContext()->isTranslationUnit())
-            return LifetimeCall::None;
-    }
-    if (name == "addressof") return LifetimeCall::Address;
-    if (name == "construct_at") return LifetimeCall::Construct;
-    if (name == "destroy_at") return LifetimeCall::Destroy;
-    if (name == "launder") return LifetimeCall::Launder;
-    if (name == "start_lifetime_as") return LifetimeCall::Start;
-    if (name == "bit_cast") return LifetimeCall::BitCast;
-    return LifetimeCall::None;
-}
-
-static auto unrestricted_bits(const clang::ASTContext& context, clang::QualType type) -> bool {
-    if (type.isNull() || type->isDependentType()) return false;
-    if (const auto* vector = type->getAs<clang::VectorType>()) {
-        const auto element = vector->getElementType();
-        if (context.getTypeSize(type) != context.getTypeSize(element) * vector->getNumElements())
-            return false;
-        type = element;
-    }
-    return (type->isIntegerType() && ! type->isBooleanType() &&
-            context.hasUniqueObjectRepresentations(type)) ||
-           (type->isSpecificBuiltinType(clang::BuiltinType::Float) &&
-            context.getTypeSize(type) == 32) ||
-           (type->isSpecificBuiltinType(clang::BuiltinType::Double) &&
-            context.getTypeSize(type) == 64);
-}
-
-auto safe_bit_cast(const clang::ASTContext& context, clang::QualType from, clang::QualType to)
-    -> bool {
-    return unrestricted_bits(context, from) && unrestricted_bits(context, to);
-}
-
-auto requires_unsafe_memory_call(const clang::FunctionDecl& function) -> bool {
-    if (! function.getIdentifier()) return false;
-    if (function.getBuiltinID() == 0 && ! function.isInStdNamespace()) return false;
-    const auto operation = lifetime_call(&function);
-    if (operation == LifetimeCall::CopyBytes || operation == LifetimeCall::FillBytes) return true;
-    if (operation != LifetimeCall::BitCast || function.getNumParams() != 1) return false;
-    return ! safe_bit_cast(function.getASTContext(),
-                           function.getParamDecl(0)->getType().getNonReferenceType(),
-                           function.getReturnType());
-}
-
-auto constant_size(const clang::FunctionDecl& function, const clang::Expr* expression)
-    -> std::optional<std::uint64_t> {
-    if (expression == nullptr) return std::nullopt;
-    const auto& context = function.getASTContext();
-    auto        value   = expression->getIntegerConstantExpr(context);
-    if (! value) {
-        expression          = expression->IgnoreUnlessSpelledInSource();
-        const auto* wrapper = llvm::dyn_cast_or_null<clang::ClassTemplateSpecializationDecl>(
-            expression->getType()->getAsCXXRecordDecl());
-        if (wrapper == nullptr ||
-            wrapper->getSpecializedTemplate()->getQualifiedNameAsString() != "Integer")
-            return std::nullopt;
-        const auto* module = wrapper->getOwningModuleForLinkage();
-        if (module == nullptr || module->getPrimaryModuleInterfaceName() != "rstd.core")
-            return std::nullopt;
-        const auto& args = wrapper->getTemplateArgs();
-        if (args.size() != 2 || args[0].getKind() != clang::TemplateArgument::Type ||
-            args[1].getKind() != clang::TemplateArgument::Type ||
-            ! context.hasSameType(args[0].getAsType(), context.getSizeType()))
-            return std::nullopt;
-        const auto* tag = args[1].getAsType()->getAsCXXRecordDecl();
-        if (tag == nullptr || tag->getQualifiedNameAsString() != "usize_tag" ||
-            tag->getOwningModuleForLinkage() != module)
-            return std::nullopt;
-        if (const auto* cast = llvm::dyn_cast<clang::CXXFunctionalCastExpr>(expression);
-            cast != nullptr && cast->getCastKind() == clang::CK_ConstructorConversion)
-            expression = cast->getSubExpr();
-        const auto* construct = llvm::dyn_cast<clang::CXXConstructExpr>(expression);
-        if (construct == nullptr || construct->getNumArgs() != 1 ||
-            ! construct->getArg(0)->getType()->isIntegerType())
-            return std::nullopt;
-        value = construct->getArg(0)->getIntegerConstantExpr(context);
-        if (! value || value->getActiveBits() > context.getTypeSize(context.getSizeType()))
-            return std::nullopt;
-    }
-    if (value->isNegative() || value->getActiveBits() > 64) return std::nullopt;
-    return value->getZExtValue();
-}
-
 namespace
 {
 
@@ -777,7 +637,10 @@ auto ObjectLifetime::address_of(const clang::FunctionDecl& function,
     if (const auto* allocation = llvm::dyn_cast<clang::CXXNewExpr>(expression))
         return address_of(function, placement(*allocation));
     if (const auto call = call_from(*expression); call.function != nullptr) {
-        auto operation = lifetime_call(call.function);
+        const auto model     = operation_for(call.function);
+        auto       operation = model.lifetime;
+        if (model.returns_destination && model.bytes.destination < call.arguments.size())
+            return address_of(function, call.arguments[model.bytes.destination]);
         if (operation == LifetimeCall::SlotAddress || is_slot_borrow(operation)) {
             auto result = lvalue(function, call.receiver);
             for (auto& target : result) {
@@ -1377,7 +1240,8 @@ auto ObjectLifetime::transfer(const clang::FunctionDecl& function,
     }
 
     const auto call      = call_from(*statement);
-    const auto operation = lifetime_call(call.function);
+    const auto model     = operation_for(call.function);
+    const auto operation = model.lifetime;
     if (operation == LifetimeCall::None) {
         if (const auto* destructor =
                 llvm::dyn_cast_or_null<clang::CXXDestructorDecl>(call.function)) {
@@ -1460,10 +1324,19 @@ auto ObjectLifetime::transfer(const clang::FunctionDecl& function,
         return;
     }
     if (operation == LifetimeCall::CopyBytes || operation == LifetimeCall::FillBytes) {
-        if (call.arguments.size() != 3) return;
-        const auto size = constant_size(function, call.arguments[2]);
+        const auto& bytes = model.bytes;
+        if (bytes.count >= call.arguments.size() || bytes.destination >= call.arguments.size())
+            return;
+        const auto size = constant_size(function, call.arguments[bytes.count]);
         if (! size || *size == 0) return;
-        const auto destinations = address_of(function, call.arguments.front());
+        if (bytes.capacity < call.arguments.size()) {
+            const auto limit = constant_size(function, call.arguments[bytes.capacity]);
+            if (limit && *size > *limit) {
+                diagnose(SafetyProblem::ObjectStorage, location, {});
+                return;
+            }
+        }
+        const auto destinations = address_of(function, call.arguments[bytes.destination]);
         const auto fits_bytes   = [&](const Target& target, bool writing) {
             const auto& address = target.address;
             if (address.offset < 0 || address.offset > address.size ||
@@ -1493,7 +1366,8 @@ auto ObjectLifetime::transfer(const clang::FunctionDecl& function,
                     initialize(target, object.type);
             return;
         }
-        const auto* source  = call.arguments[1]->IgnoreParenImpCasts();
+        if (bytes.source >= call.arguments.size()) return;
+        const auto* source  = call.arguments[bytes.source]->IgnoreParenImpCasts();
         const auto  type    = source->getType()->getPointeeType();
         const auto  sources = address_of(function, source);
         for (const auto& target : sources)

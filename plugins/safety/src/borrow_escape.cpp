@@ -189,6 +189,7 @@ auto declared_path(const clang::Expr& expression) -> std::optional<EscapePath> {
     if (literal == nullptr || ! literal->isOrdinary()) return std::nullopt;
     auto path      = EscapePath {};
     auto remaining = literal->getString();
+    if (remaining.ends_with(".")) return std::nullopt;
     while (! remaining.empty()) {
         const auto [part, rest] = remaining.split('.');
         if (part.empty() || path.size() == max_path || ! llvm::all_of(part, [](char ch) {
@@ -455,6 +456,27 @@ auto lock_guard_access(const clang::FunctionDecl& function) -> bool {
            type_annotation(method->getThisType()->getPointeeType(), "safety::lock_guard");
 }
 
+auto borrow_transfer(const clang::FunctionDecl& function, const clang::AnnotateAttr& annotation)
+    -> std::optional<EscapeFact> {
+    const bool carried = annotation.getAnnotation() == "safety::borrow_transfer";
+    if ((! carried && annotation.getAnnotation() != "safety::borrow_storage") ||
+        annotation.args_size() != 3)
+        return std::nullopt;
+    const auto args = annotation.args_begin();
+    if ((*args)->isValueDependent()) return std::nullopt;
+    const auto slot = (*args)->getIntegerConstantExpr(function.getASTContext());
+    if (! slot || ! slot->isSignedIntN(32)) return std::nullopt;
+    const auto  root     = static_cast<int>(slot->getSExtValue());
+    const auto* method   = llvm::dyn_cast<clang::CXXMethodDecl>(&function);
+    const bool  receiver = method && method->isImplicitObjectMemberFunction();
+    if (root < (receiver ? -1 : 0) || root >= static_cast<int>(function.getNumParams()))
+        return std::nullopt;
+    auto from = declared_path(**(args + 1));
+    auto to   = declared_path(**(args + 2));
+    if (! from || ! to) return std::nullopt;
+    return EscapeFact { std::move(*to), { { root, std::move(*from) }, carried } };
+}
+
 auto declared_borrow_transfers(const clang::FunctionDecl& function) -> EscapeFacts {
     if (has_lifetime_contract(function))
         return lifetime_transfers(function, lifetime_bindings(function));
@@ -469,26 +491,11 @@ auto declared_borrow_transfers(const clang::FunctionDecl& function) -> EscapeFac
     }
     if (element_access(function).operation == ElementOperation::Read)
         return { EscapeFact { {}, { { -1, element_path }, true } } };
-    auto        facts    = EscapeFacts {};
-    const auto* method   = llvm::dyn_cast<clang::CXXMethodDecl>(&function);
-    const auto  receiver = method != nullptr && method->isImplicitObjectMemberFunction();
+    auto facts = EscapeFacts {};
     if (lock_guard_access(function)) return { EscapeFact { {}, { { -1, {} }, false } } };
     const auto read = [&](const clang::FunctionDecl& source) {
         for (const auto* annotation : source.specific_attrs<clang::AnnotateAttr>()) {
-            const auto carried = annotation->getAnnotation() == "safety::borrow_transfer";
-            if ((! carried && annotation->getAnnotation() != "safety::borrow_storage") ||
-                annotation->args_size() != 3)
-                continue;
-            const auto args = annotation->args_begin();
-            const auto slot = (*args)->getIntegerConstantExpr(function.getASTContext());
-            if (! slot || ! slot->isSignedIntN(32)) continue;
-            const auto root = static_cast<int>(slot->getSExtValue());
-            if (root < (receiver ? -1 : 0) || root >= static_cast<int>(function.getNumParams()))
-                continue;
-            auto from = declared_path(**(args + 1));
-            auto to   = declared_path(**(args + 2));
-            if (from && to)
-                facts.insert({ std::move(*to), { { root, std::move(*from) }, carried } });
+            if (auto fact = borrow_transfer(function, *annotation)) facts.insert(std::move(*fact));
         }
     };
     for (const auto* declaration : function.redecls()) read(*declaration);

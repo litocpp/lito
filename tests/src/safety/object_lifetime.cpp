@@ -321,6 +321,11 @@ int guarded(int* p) {
     if (p) return *p; // expect: safety: dereference requires an unsafe block
     return 0;
 }
+)cpp"_str));
+    ASSERT_TRUE(diagnoses());
+    ASSERT_TRUE(write_project("probe.cpp"_str, R"cpp(#include <new>
+#include <string.h>
+import rstd.core;
 
 unsigned missing_source() {
     alignas(int) rstd::byte storage[sizeof(int)];
@@ -369,6 +374,195 @@ void fill_dead() {
         rstd::destroy_at(&n);
         rstd::mem::fill(n, rstd::u8(0)); // expect: safety: access outside the lifetime of an object
     }
+}
+)cpp"_str));
+    ASSERT_TRUE(diagnoses());
+}
+
+TEST_F(SafetyBuild, ChecksNativeMemoryEntriesWithoutBuiltinRecognition) {
+    const ProjectFile files[] = {
+        { "lito.toml"_str, R"toml([package]
+name = "native-memory"
+version = "0.1.0"
+standard = "c++23"
+[lib]
+name = "native-memory"
+module = "native.memory"
+sources = ["lib.cppm", "probe.cpp"]
+[usage]
+options = ["-fno-builtin"]
+[profile.ci]
+inherits = "debug"
+safety = true
+)toml"_str },
+        { "lib.cppm"_str, "export module native.memory;\n"_str },
+        { "probe.cpp"_str, R"cpp(#include <cstring>
+#include <memory>
+#include <new>
+namespace user {
+void memcpy(void*, const void*, decltype(sizeof(0)));
+}
+void memcpy(int&, int, int);
+
+void valid(int& x, int& y) {
+    user::memcpy(&x, &y, sizeof(x));
+    memcpy(x, 1, 2);
+    [[unsafe]] {
+        std::memmove(&x, &y, sizeof(x));
+        __builtin___memcpy_chk(&x, &y, sizeof(x), sizeof(x));
+        __builtin_memset_inline(&x, 0, sizeof(x));
+    }
+}
+)cpp"_str },
+    };
+    ASSERT_TRUE(project(files));
+    ASSERT_TRUE(passes());
+    ASSERT_TRUE(append_probe(R"cpp(
+extern "C" void* __memcpy_chk(void*, const void*, decltype(sizeof(0)), decltype(sizeof(0)));
+void native(int& x, int& y) {
+    __memcpy_chk(&x, &y, 1, 4); // expect: safety: unsafe function call requires an unsafe block
+    using std::memcpy;
+    memcpy(&x, &y, sizeof(x)); // expect: safety: unsafe function call requires an unsafe block
+    (void)&std::memcpy; // expect: safety: taking an unsafe function address requires an unsafe block
+    std::memmove(&x, &y, sizeof(x)); // expect: safety: unsafe function call requires an unsafe block
+    ::memset(&x, 0, sizeof(x)); // expect: safety: unsafe function call requires an unsafe block
+    __builtin_memcpy_inline(&x, &y, sizeof(x)); // expect: safety: unsafe function call requires an unsafe block
+    __builtin___memcpy_chk(&x, &y, 1, 4); // expect: safety: unsafe function call requires an unsafe block
+    __builtin___memmove_chk(&x, &y, 1, 4); // expect: safety: unsafe function call requires an unsafe block
+    __builtin___memset_chk(&x, 0, 1, 4); // expect: safety: unsafe function call requires an unsafe block
+    __builtin_bzero(&x, sizeof(x)); // expect: safety: unsafe function call requires an unsafe block
+    __builtin_bcopy(&x, &y, sizeof(x)); // expect: safety: unsafe function call requires an unsafe block
+    __builtin_mempcpy(&x, &y, sizeof(x)); // expect: safety: unsafe function call requires an unsafe block
+}
+)cpp"_str));
+    ASSERT_TRUE(diagnoses());
+    ASSERT_TRUE(write_project("probe.cpp"_str, R"cpp(#include <memory>
+#include <new>
+
+void ranges() {
+    char src[1]{};
+    int x = 1;
+    [[unsafe]] {
+        __builtin___memmove_chk(&x, src, sizeof(x), sizeof(x)); // expect: safety: storage does not fit the object
+        __builtin___memset_chk(&x, 0, sizeof(x), 1); // expect: safety: storage does not fit the object
+        __builtin_bzero(&x, sizeof(x) + 1); // expect: safety: storage does not fit the object
+        std::destroy_at(&x);
+        (void)__builtin_launder(&x); // expect: safety: launder requires a live object of the requested type
+    }
+}
+)cpp"_str));
+    ASSERT_TRUE(diagnoses());
+}
+
+TEST_F(SafetyBuild, ChecksLibraryOperationsAcrossModulesWithoutRstd) {
+    const ProjectFile files[] = {
+        { "lito.toml"_str, R"toml([package]
+name = "library-operations"
+version = "0.1.0"
+standard = "c++23"
+[lib]
+name = "library-operations"
+module = "library.operations"
+sources = ["lib.cppm", "probe.cpp"]
+[profile.ci]
+inherits = "debug"
+safety = true
+)toml"_str },
+        { "lib.cppm"_str, R"cpp(export module library.operations;
+export namespace library {
+struct [[clang::annotate("safety::count")]] Count {
+    unsigned value;
+    constexpr Count(unsigned n) : value(n > 256 ? 256 : n) {}
+};
+[[clang::annotate("safety::copy_bytes", 1, 0, 2)]]
+void duplicate(const void* in, void* out, Count size);
+[[clang::annotate("safety::fill_bytes", 1, 0)]]
+void reset(unsigned size, void* out);
+[[clang::annotate("safety::destroy")]] void end(int* value);
+
+template<class Tag, class T>
+struct [[clang::annotate("safety::slot", 1)]] Storage {
+    alignas(T) unsigned char bytes[sizeof(T)];
+    [[clang::annotate("safety::slot_write")]] T& put(T value);
+    [[clang::annotate("safety::slot_read")]] T copy() const;
+    [[clang::annotate("safety::slot_consume")]] void finish();
+};
+struct [[clang::annotate("safety::sequence")]] Buffer {
+    [[clang::annotate("safety::sequence_capacity", 1)]] static Buffer create(int tag, Count count);
+    [[clang::annotate("safety::sequence_borrow")]] const int& view() const [[clang::lifetimebound]];
+    [[clang::annotate("safety::sequence_push")]] void append(int);
+    [[clang::annotate("safety::reserve_total", 0)]] void ensure(Count);
+    [[clang::annotate("safety::reserve_additional", 0)]] void extend(Count);
+};
+}
+)cpp"_str },
+        { "probe.cpp"_str, R"cpp(import library.operations;
+
+int valid() {
+    int x = 1, y = 2;
+    [[unsafe]] { library::duplicate(&x, &y, sizeof(x)); }
+    char bytes[256]{}, out[256]{};
+    [[unsafe]] { library::duplicate(bytes, out, 300); }
+    library::Storage<void, int> store;
+    store.put(x);
+    return store.copy() + store.copy();
+}
+
+int stable() {
+    auto b = library::Buffer::create(0, 2);
+    b.append(1);
+    const auto& view = b.view();
+    b.ensure(2);
+    b.append(2);
+    return view;
+}
+)cpp"_str },
+    };
+    ASSERT_TRUE(project(files));
+    ASSERT_TRUE(passes());
+    ASSERT_TRUE(append_probe(R"cpp(
+void unchecked(int& x, int& y) {
+    library::duplicate(&x, &y, 1); // expect: safety: unsafe function call requires an unsafe block
+    (void)&library::reset; // expect: safety: taking an unsafe function address requires an unsafe block
+}
+
+[[clang::annotate("safety::copy_bytes", 1, 0, 8)]] void bad(void*, void*); // expect: safety: invalid parameter index for 'safety::copy_bytes'
+[[clang::annotate("safety::fill_bytes", 0, 1)]] void bad(const int*, unsigned); // expect: safety: expected a writable destination pointer for 'safety::fill_bytes'
+[[clang::annotate("safety::copy_bytes", 0, 0, 1)]] void repeated(int*, unsigned); // expect: safety: duplicate parameter index for 'safety::copy_bytes'
+[[clang::annotate("safety::construct")]] // expect: safety: conflicting operation annotations including 'safety::construct'
+[[clang::annotate("safety::launder")]] // expect: safety: conflicting operation annotations including 'safety::launder'
+int* ambiguous(int*);
+struct [[clang::annotate("safety::owneer")]] Typo {}; // expect: safety: unknown annotation 'safety::owneer'
+struct [[clang::annotate("safety::borrow_carrier", 4)]] BadCarrier {}; // expect: safety: invalid template payload index for 'safety::borrow_carrier'
+[[clang::annotate("safety::borrow_transfer", 1, "", "")]] int& ref(int&); // expect: safety: invalid borrow source or path for 'safety::borrow_transfer'
+)cpp"_str));
+    ASSERT_TRUE(diagnoses());
+    ASSERT_TRUE(write_project("probe.cpp"_str, R"cpp(import library.operations;
+
+int outside() {
+    char src[1]{};
+    int x = 0;
+    [[unsafe]] {
+        library::duplicate(src, &x, sizeof(x)); // expect: safety: storage does not fit the object
+        library::reset(sizeof(x) + 1, &x); // expect: safety: storage does not fit the object
+        library::end(&x);
+    }
+    return x; // expect: safety: access outside the lifetime of an object
+}
+
+int consumed() {
+    library::Storage<void, int> store;
+    store.put(1);
+    store.finish();
+    return store.copy(); // expect: safety: access outside the lifetime of an object
+}
+
+int growth() {
+    auto b = library::Buffer::create(0, 2);
+    b.append(1);
+    const auto& view = b.view();
+    b.extend(2);
+    return view; // expect: safety: use of a potentially invalidated borrow
 }
 )cpp"_str));
     ASSERT_TRUE(diagnoses());

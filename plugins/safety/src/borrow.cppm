@@ -49,6 +49,7 @@ enum class SafetyProblem
 using SafetyDiagnostic =
     llvm::function_ref<void(SafetyProblem, clang::SourceLocation, clang::SourceLocation)>;
 
+auto record_annotation(const clang::CXXRecordDecl*, llvm::StringRef) -> const clang::AnnotateAttr*;
 auto type_annotation(clang::QualType, llvm::StringRef) -> const clang::AnnotateAttr*;
 auto is_borrowed(clang::QualType type) -> bool;
 auto has_lifetimebound_source(const clang::FunctionDecl&) -> bool;

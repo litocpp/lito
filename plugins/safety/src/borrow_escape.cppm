@@ -42,6 +42,8 @@ auto borrow_payloads(clang::QualType) -> std::optional<std::vector<clang::QualTy
 auto may_carry_borrow(const clang::ASTContext&, clang::QualType, unsigned depth = 8) -> bool;
 auto has_escape_operations(const clang::FunctionDecl&, const EffectIndex* = nullptr) -> bool;
 auto borrow_path_prefix(const EscapePath& prefix, const EscapePath& path) -> bool;
+auto borrow_transfer(const clang::FunctionDecl&, const clang::AnnotateAttr&)
+    -> std::optional<EscapeFact>;
 auto declared_borrow_transfers(const clang::FunctionDecl&) -> EscapeFacts;
 auto borrow_transfers(const clang::FunctionDecl&, const EffectIndex&) -> EscapeFacts;
 

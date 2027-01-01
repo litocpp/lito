@@ -17,6 +17,7 @@ module;
 #include <clang/AST/TypeLoc.h>
 #include <clang/Analysis/Analyses/LifetimeSafety/LifetimeAnnotations.h>
 #include <clang/Analysis/CFG.h>
+#include <clang/Basic/Builtins.h>
 #include <clang/Basic/DiagnosticFrontend.h>
 #include <clang/Basic/FileManager.h>
 #include <clang/Basic/Module.h>
@@ -244,6 +245,20 @@ export using clang::VarDecl;
 export using clang::VectorType;
 export using clang::operator==;
 } // namespace clang
+
+namespace clang::Builtin
+{
+export using clang::Builtin::BI__builtin_addressof;
+export using clang::Builtin::BI__builtin_launder;
+export using clang::Builtin::BI__builtin_memcpy_inline;
+export using clang::Builtin::BI__builtin_memset_inline;
+export using clang::Builtin::BIbcopy;
+export using clang::Builtin::BIbzero;
+export using clang::Builtin::BImemcpy;
+export using clang::Builtin::BImemmove;
+export using clang::Builtin::BImempcpy;
+export using clang::Builtin::BImemset;
+} // namespace clang::Builtin
 
 namespace clang::diag
 {

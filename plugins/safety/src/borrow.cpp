@@ -27,7 +27,11 @@ auto annotated(const clang::Decl& declaration, llvm::StringRef name) -> bool {
 
 auto type_annotation(clang::QualType type, llvm::StringRef name) -> const clang::AnnotateAttr* {
     if (type.isNull() || type->isDependentType()) return nullptr;
-    const auto* record = type->getAsCXXRecordDecl();
+    return record_annotation(type->getAsCXXRecordDecl(), name);
+}
+
+auto record_annotation(const clang::CXXRecordDecl* record, llvm::StringRef name)
+    -> const clang::AnnotateAttr* {
     if (record == nullptr) return nullptr;
     const auto find = [name](const clang::CXXRecordDecl& definition) -> const clang::AnnotateAttr* {
         for (const auto* declaration : definition.redecls())

@@ -119,7 +119,10 @@ and raw indirect calls. An unsafe block adds no runtime checks.
 
 Calls to the C and C++ `memcpy`, `memmove` and `memset` functions and their Clang
 builtins require an unsafe block. Check the byte count and the lifetime of both
-ranges. Use `memmove` when the ranges can overlap.
+ranges. Use `memmove` when the ranges can overlap. This rule also covers the supported
+inline and fortified variants, `mempcpy`, `bcopy` and `bzero`. Disabling compiler builtin
+recognition leaves the C library checks in effect. Taking an unsafe function's address
+requires an unsafe block too.
 
 The checker accepts `std::bit_cast` and `__builtin_bit_cast` between equal-sized
 integers without padding (except `bool`), 32-bit `float`, 64-bit `double` and
@@ -253,6 +256,89 @@ module interface.
 Preserving ownership and preserving borrows are separate promises. For example, a container
 can keep its identity while reallocating the buffer behind a view. When Lito cannot determine
 the effects of a call, it treats writable inputs as possible sources of invalidation.
+
+## Describe a library operation
+
+Libraries can describe their own types with `[[clang::annotate(...)]]` on the exported
+declarations. No rstd dependency is required. A Clang build without the plugin can preserve
+these attributes in a module. Enable safety when building the library to check the
+declarations and the implementation, and when building clients to check each use.
+
+```cpp
+struct [[clang::annotate("safety::count")]] Count {
+    unsigned value;
+};
+
+[[clang::annotate("safety::copy_bytes", 1, 0, 2)]]
+void duplicate(const void* source, void* destination, Count bytes);
+
+void example(int& dst, const int& src) {
+    [[unsafe]] { duplicate(&src, &dst, Count{sizeof(int)}); }
+}
+```
+
+Indices start at zero and count explicit parameters. The example maps the destination
+to parameter 1, the source to parameter 0 and the byte count to parameter 2. Both copying
+and filling raw bytes require an unsafe block even when the declaration omits
+`[[unsafe]]`. Other operations describe effects. Use `[[unsafe]]` or the declaration
+attribute `[[clang::annotate("unsafe")]]` for additional caller obligations.
+
+The checker trusts the library to implement the declared behavior. It checks annotation
+names, parameter mappings and supported signatures. It cannot prove that a function
+honors its promise to initialize an object or preserve storage. Keep the annotations on
+the first declaration, including the class template for a type role.
+
+### Memory and storage
+
+Each row gives the arguments to `clang::annotate`. Function roles apply to free or static
+functions unless a row describes an instance method.
+
+| Arguments | Meaning |
+| --- | --- |
+| `"safety::count"` | A class with a single integer field. The checker uses the actual field value when constant evaluation succeeds. |
+| `"safety::copy_bytes", dst, src, n` | Read and write n bytes through the mapped pointers. |
+| `"safety::fill_bytes", dst, n` | Write n bytes to the destination. A full fill can initialize a tracked scalar that accepts all bit patterns. |
+| `"safety::fill_value"` | Initialize the existing object passed by writable reference as the first argument. |
+| `"safety::read_bits"` | Read the representation of the single argument. The wrapper must enforce any representation constraints. |
+| `"safety::address"` | Return the address of the first reference argument. |
+| `"safety::construct"`, `"safety::destroy"` | Begin or end the lifetime at the first pointer argument. |
+| `"safety::launder"`, `"safety::start_lifetime"` | Require a live object or begin the returned pointee's lifetime at the first address. |
+
+A storage class template can mark the payload's type argument with
+`[[clang::annotate("safety::slot", 0)]]`. It must store one payload at offset zero with
+the same size and sufficient alignment. Default construction leaves the slot empty.
+
+| Arguments | Meaning |
+| --- | --- |
+| `"safety::slot_make"` | A static factory returns an initialized slot. |
+| `"safety::slot_address"` | Return a pointer to the storage, including before initialization. |
+| `"safety::slot_write"` | Construct the payload and return a reference to it. |
+| `"safety::slot_borrow"`, `"safety::slot_read"` | Require a live payload and return a reference or a copy, respectively. |
+| `"safety::slot_consume"` | Require a live payload and end its lifetime. |
+
+### Contiguous sequences
+
+Mark the class with `[[clang::annotate("safety::sequence")]]`. A default-constructed
+sequence starts empty. A known capacity is a lower bound in elements. An operation that
+may reallocate invalidates borrows of the buffer.
+
+| Arguments | Meaning |
+| --- | --- |
+| `"safety::sequence_empty"`, `"safety::sequence_capacity", n` | Static factories return an empty sequence, optionally with capacity for at least parameter n elements. |
+| `"safety::sequence_borrow"` | Return a view or reference into the buffer. Also describe its source with `[[clang::lifetimebound]]`. |
+| `"safety::sequence_push"` | Append one element. |
+| `"safety::reserve_additional", n` | Reserve space for the current length plus the requested element count. |
+| `"safety::reserve_total", n` | Reserve at least the requested total capacity. |
+| `"safety::sequence_clear"`, `"safety::sequence_pop"`, `"safety::sequence_truncate", n` | Remove all elements, remove the last element, or shorten to the indicated length. |
+
+Track borrows stored in elements separately with `"safety::borrow_carrier"` and the
+template argument indices of the payloads. With no indices the payloads are opaque.
+`"safety::borrow_append", i` starts tracking inputs at parameter i,
+`"safety::borrow_element"` reads an element and `"safety::borrow_clear"` clears stored
+dependencies. For returned values, `"safety::borrow_transfer", i, from, to` propagates
+an existing borrow and `"safety::borrow_storage", i, from, to` borrows storage directly.
+Use -1 for the receiver, empty strings for whole values and dot-separated names for
+projections such as `"Some.value"`.
 
 ## Investigate a diagnostic
 

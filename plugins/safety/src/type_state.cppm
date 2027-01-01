@@ -58,11 +58,11 @@ class TypeState {
                       InvalidatePlace,
                       CheckPlaceWrite,
                       SafetyDiagnostic) -> bool;
-    auto vector_call(const clang::FunctionDecl&,
-                     const clang::Stmt&,
-                     const Call&,
-                     InvalidatePlace,
-                     CheckPlaceWrite) -> bool;
+    auto sequence_call(const clang::FunctionDecl&,
+                       const clang::Stmt&,
+                       const Call&,
+                       InvalidatePlace,
+                       CheckPlaceWrite) -> bool;
 
 public:
     auto merge(const TypeState&) -> bool;

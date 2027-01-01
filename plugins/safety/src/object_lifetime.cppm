@@ -5,34 +5,11 @@ import lito.plugin;
 import :borrow;
 import :effects;
 import :place;
+import :operations;
 
 namespace safety_plugin
 {
 
-enum class LifetimeCall
-{
-    None,
-    Address,
-    Construct,
-    Destroy,
-    Launder,
-    Start,
-    BitCast,
-    CopyBytes,
-    FillBytes,
-    FillValue,
-    SlotMake,
-    SlotAddress,
-    SlotWrite,
-    SlotRead,
-    SlotBorrow,
-    SlotConsume,
-};
-
-auto lifetime_call(const clang::FunctionDecl*) -> LifetimeCall;
-auto requires_unsafe_memory_call(const clang::FunctionDecl&) -> bool;
-auto safe_bit_cast(const clang::ASTContext&, clang::QualType, clang::QualType) -> bool;
-auto constant_size(const clang::FunctionDecl&, const clang::Expr*) -> std::optional<std::uint64_t>;
 auto has_object_lifetime_operations(const clang::FunctionDecl&, const EffectIndex&) -> bool;
 auto object_borrow_origin(const clang::FunctionDecl&, const clang::Expr&) -> std::optional<Place>;
 auto extract_object_flow(const clang::FunctionDecl&, const clang::CFG&) -> ObjectFlow;

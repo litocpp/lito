@@ -5,6 +5,7 @@ import lito.plugin;
 import :borrow;
 import :coroutine_frame;
 import :object_lifetime;
+import :operations;
 import :place;
 
 namespace safety_plugin
