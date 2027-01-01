@@ -86,6 +86,7 @@ export using clang::BO_Rem;
 export using clang::BO_Sub;
 export using clang::BO_SubAssign;
 export using clang::BinaryOperator;
+export using clang::BindingDecl;
 export using clang::BuiltinBitCastExpr;
 export using clang::BuiltinType;
 export using clang::CC_C;

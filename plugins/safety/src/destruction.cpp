@@ -90,8 +90,8 @@ auto collect_reads(clang::QualType type, unsigned depth) -> Reads {
     if (! record || ! (record = record->getDefinition()) || record->hasTrivialDestructor())
         return {};
     if (! depth || type_annotation(type, "safety::lock_guard")) return { EscapePath {} };
-    if (auto payloads = borrow_payloads(type); payloads && ! payloads->empty()) {
-        for (auto payload : *payloads)
+    if (auto payloads = borrow_payloads(type); payloads && ! payloads->opaque) {
+        for (auto payload : payloads->types)
             if (! collect_reads(payload, depth - 1).empty()) return { EscapePath {} };
         return {};
     }

@@ -20,22 +20,35 @@ auto borrow_path_prefix(const EscapePath& prefix, const EscapePath& path) -> boo
            });
 }
 
-auto borrow_payloads(clang::QualType type) -> std::optional<std::vector<clang::QualType>> {
+auto valid_borrow_payload(const clang::TemplateArgument& argument) -> bool {
+    if (argument.getKind() == clang::TemplateArgument::Type) return true;
+    return argument.getKind() == clang::TemplateArgument::Pack &&
+           llvm::all_of(argument.pack_elements(), [](const auto& element) {
+               return element.getKind() == clang::TemplateArgument::Type;
+           });
+}
+
+auto borrow_payloads(clang::QualType type) -> std::optional<BorrowPayloads> {
     const auto* annotation = type_annotation(type, "safety::borrow_carrier");
     if (! annotation) return std::nullopt;
-    using Payloads = std::vector<clang::QualType>;
-    if (! annotation->args_size()) return Payloads {};
+    if (! annotation->args_size()) return BorrowPayloads { .opaque = true };
     const auto* specialization =
         llvm::dyn_cast_or_null<clang::ClassTemplateSpecializationDecl>(type->getAsCXXRecordDecl());
-    if (! specialization) return Payloads {};
-    const auto& arguments = specialization->getTemplateArgs();
-    Payloads    payloads;
+    if (! specialization) return BorrowPayloads { .opaque = true };
+    const auto&    arguments = specialization->getTemplateArgs();
+    BorrowPayloads payloads;
     for (const auto* argument : annotation->args()) {
         const auto index = argument->getIntegerConstantExpr(specialization->getASTContext());
-        if (! index || index->isNegative() || index->uge(arguments.size())) return Payloads {};
+        if (! index || index->isNegative() || index->uge(arguments.size()))
+            return BorrowPayloads { .opaque = true };
         const auto& payload = arguments.get(index->getZExtValue());
-        if (payload.getKind() != clang::TemplateArgument::Type) return Payloads {};
-        payloads.push_back(payload.getAsType());
+        if (! valid_borrow_payload(payload)) return BorrowPayloads { .opaque = true };
+        if (payload.getKind() == clang::TemplateArgument::Pack) {
+            for (const auto& element : payload.pack_elements())
+                payloads.types.push_back(element.getAsType());
+        } else {
+            payloads.types.push_back(payload.getAsType());
+        }
     }
     return payloads;
 }
@@ -46,7 +59,7 @@ auto may_carry_borrow(const clang::ASTContext& context, clang::QualType type, un
     if (type->isPointerType() || type->isReferenceType() || is_borrowed(type)) return true;
     if (depth == 0) return true;
     if (const auto payloads = borrow_payloads(type)) {
-        return payloads->empty() || llvm::any_of(*payloads, [&](auto payload) {
+        return payloads->opaque || llvm::any_of(payloads->types, [&](auto payload) {
                    return may_carry_borrow(context, payload, depth - 1);
                });
     }

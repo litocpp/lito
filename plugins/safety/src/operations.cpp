@@ -502,11 +502,15 @@ auto annotation_error(const clang::Decl& decl, const clang::AnnotateAttr& attr) 
         const auto* pattern = record->getDescribedClassTemplate();
         for (unsigned i = 0; i < attr.args_size(); ++i) {
             const auto index = index_argument(decl, attr, i);
-            if (! index || (spec ? *index >= spec->getTemplateArgs().size() ||
-                                       spec->getTemplateArgs()[*index].getKind() !=
-                                           clang::TemplateArgument::Type
+            if (! index || (spec ? *index >= spec->getTemplateArgs().size()
                                  : ! pattern || *index >= pattern->getTemplateParameters()->size()))
                 return "invalid template payload index for";
+            if (spec) {
+                const auto& argument = spec->getTemplateArgs()[*index];
+                if (name == "safety::slot" ? argument.getKind() != clang::TemplateArgument::Type
+                                           : ! valid_borrow_payload(argument))
+                    return "invalid template payload index for";
+            }
         }
         if (name == "safety::slot" && spec && spec->isCompleteDefinition() &&
             ! spec->isDependentContext()) {

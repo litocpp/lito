@@ -118,6 +118,15 @@ Refs forward_external(const int& source) {
     return values;
 }
 
+int split_copies() {
+    alloc::vec::Vec<int> values;
+    values.push(3);
+    auto [first, rest] = values->split_at(usize(1));
+    auto [copy, empty] = rstd::tuple<int, bool>(first[usize(0)], rest.is_empty());
+    values.clear();
+    return empty ? copy : 0;
+}
+
 int scalar_elements() {
     auto values = alloc::vec::Vec<int>::make();
     values.push(5);
@@ -130,6 +139,14 @@ int scalar_elements() {
     ASSERT_TRUE(project(files));
     ASSERT_TRUE(passes());
     ASSERT_TRUE(append_probe(R"cpp(
+int split_expires_after_clear() {
+    alloc::vec::Vec<int> values;
+    values.push(1);
+    auto [first, rest] = values->split_at(usize(0));
+    values.clear();
+    return rest[usize(0)]; // expect: safety: use of a potentially invalidated borrow
+}
+
 int slot_expires_on_growth() {
     int source = 1;
     auto values = Refs::with_capacity(usize(1));

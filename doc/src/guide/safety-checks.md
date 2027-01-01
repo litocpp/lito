@@ -332,7 +332,8 @@ may reallocate invalidates borrows of the buffer.
 | `"safety::sequence_clear"`, `"safety::sequence_pop"`, `"safety::sequence_truncate", n` | Remove all elements, remove the last element, or shorten to the indicated length. |
 
 Track borrows stored in elements separately with `"safety::borrow_carrier"` and the
-template argument indices of the payloads. With no indices the payloads are opaque.
+template argument indices of the payloads. An index naming a type parameter pack
+covers each type in the pack. With no indices the payloads are opaque.
 `"safety::borrow_append", i` starts tracking inputs at parameter i,
 `"safety::borrow_element"` reads an element and `"safety::borrow_clear"` clears stored
 dependencies. For returned values, `"safety::borrow_transfer", i, from, to` propagates

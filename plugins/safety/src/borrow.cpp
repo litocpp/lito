@@ -127,17 +127,15 @@ auto has_lifetimebound_source(const clang::FunctionDecl& function) -> bool {
     return effects.borrows_receiver || effects.borrows_parameters.any();
 }
 
-auto local_reference(const clang::Expr* expression) -> const clang::DeclRefExpr* {
+auto local_variable(const clang::Expr* expression) -> const clang::VarDecl* {
     if (expression == nullptr) return nullptr;
     const auto* reference = llvm::dyn_cast<clang::DeclRefExpr>(expression->IgnoreParenImpCasts());
+    if (! reference) return nullptr;
+    // Tuple-like decompositions bind each name to a hidden reference initialized by get<I>.
+    const auto* binding = llvm::dyn_cast<clang::BindingDecl>(reference->getDecl());
     const auto* variable =
-        reference == nullptr ? nullptr : llvm::dyn_cast<clang::VarDecl>(reference->getDecl());
-    return variable != nullptr && variable->hasLocalStorage() ? reference : nullptr;
-}
-
-auto local_variable(const clang::Expr* expression) -> const clang::VarDecl* {
-    const auto* reference = local_reference(expression);
-    return reference == nullptr ? nullptr : llvm::cast<clang::VarDecl>(reference->getDecl());
+        binding ? binding->getHoldingVar() : llvm::dyn_cast<clang::VarDecl>(reference->getDecl());
+    return variable && variable->hasLocalStorage() ? variable : nullptr;
 }
 
 auto overlap(const Place& first, const Place& second) -> Overlap {
@@ -1137,8 +1135,10 @@ auto borrow_binding(const clang::Expr* expression) -> const clang::VarDecl* {
 auto has_loan_effect(const clang::FunctionDecl& callee, const EffectIndex& index) -> bool {
     return loan_permission(callee) != LoanPermission::Legacy || has_lifetime_contract(callee) ||
            has_borrow_writes(callee, index) ||
-           llvm::any_of(borrow_transfers(callee, index), [](const auto& transfer) {
-               return ! transfer.path.empty() || ! transfer.origin.input.path.empty();
+           llvm::any_of(borrow_transfers(callee, index), [&](const auto& transfer) {
+               return ! transfer.path.empty() || ! transfer.origin.input.path.empty() ||
+                      (type_annotation(callee.getReturnType(), "safety::borrow_carrier") &&
+                       may_carry_borrow(callee.getASTContext(), callee.getReturnType()));
            });
 }
 
