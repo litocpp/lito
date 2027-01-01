@@ -57,6 +57,7 @@ struct Snapshot {
     Vec<String> compile_fragments;
     Vec<String> link_fragments;
     String      identity;
+    String      provider_identity;
 
     auto clone() const -> Snapshot {
         return Snapshot {
@@ -65,6 +66,7 @@ struct Snapshot {
             .compile_fragments = as<Clone>(compile_fragments).clone(),
             .link_fragments    = as<Clone>(link_fragments).clone(),
             .identity          = identity.clone(),
+            .provider_identity = provider_identity.clone(),
         };
     }
 };
@@ -294,6 +296,8 @@ auto query(const Provider&                   provider,
         .compile_fragments = rstd::move(compile),
         .link_fragments    = rstd::move(link),
         .identity          = rstd::move(identity),
+        .provider_identity = snapshot_identity(
+            provider_id.as_str(), request, module_version.as_str().trim_ascii(), {}, {}),
     });
 }
 

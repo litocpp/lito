@@ -480,6 +480,14 @@ auto parse_source_options(Option<wire::SourceOptions> value)
                     path.with_map_key(name), "duplicate source path"_str)));
         }
         auto options = entries.get_mut(name).unwrap_unchecked();
+        for (usize index {}; index < options->len(); ++index) {
+            const auto& option = (*options)[index];
+            if (option.pkg_config && ! package_name_is_valid(option.value.as_str())) {
+                return Err(ManifestSchemaError::Data(rstd::serde::Error::invalid_value(
+                    path.with_map_key(name).with_index(index).with_field("pkg-config"_str),
+                    "invalid external dependency alias"_str)));
+            }
+        }
         result.push(SourceOptionsManifest { rstd::move(source), rstd::move(*options) });
     }
     return Ok(rstd::move(result));

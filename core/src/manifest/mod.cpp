@@ -594,6 +594,22 @@ auto assemble_manifest_document(PathBuf                               root,
     auto external_dependencies   = rstd::move(external).unwrap();
     auto parsed_external_sources = rstd::move(external_sources).unwrap();
     auto parsed_source_groups    = rstd::move(source_groups).unwrap();
+    for (const auto& file : *source_options) {
+        for (const auto& option : file.options) {
+            if (! option.pkg_config) continue;
+            const auto provides_compile = [&](auto dependency) {
+                return dependency->alias == option.value.as_str() &&
+                       dependency->consumption.usage.uses_compile();
+            };
+            if (! external_dependencies.pkg_config.iter().any(provides_compile) &&
+                ! external_dependencies.workspace_pkg_config.iter().any(provides_compile)) {
+                return Err(ManifestSchemaError::Domain(rstd::format(
+                    "source-options.'{}' requires pkg-config dependency '{}' with compile usage",
+                    file.path.as_path(),
+                    option.value.as_str())));
+            }
+        }
+    }
     if (! has_library) {
         const auto reject_public = [](bool     is_public,
                                       ref<str> owner) -> ManifestSchemaResult<empty> {

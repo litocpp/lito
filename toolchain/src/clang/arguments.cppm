@@ -112,6 +112,8 @@ auto add_common_codegen_options(cpp::CppArgumentSchema& schema) -> void {
     using Kind                   = cpp::CppCompilerArgumentKind;
     using Form                   = cpp::CompilerArgumentValueForm;
     constexpr ref<str> codegen[] = {
+        "-fstrict-aliasing"_str,
+        "-fno-strict-aliasing"_str,
         "-ffunction-sections"_str,
         "-fno-function-sections"_str,
         "-fdata-sections"_str,
@@ -158,6 +160,12 @@ auto add_common_codegen_options(cpp::CppArgumentSchema& schema) -> void {
     control_flow.allowed_values.push("full"_Str);
     schema.add(Kind::DriverPreprocessor, rstd::move(control_flow));
 
+    add_toggles(schema,
+                Kind::DriverLanguage,
+                "strict-overflow"_str,
+                {},
+                "-fstrict-overflow"_str,
+                "-fno-strict-overflow"_str);
     add_toggles(
         schema, Kind::DriverLanguage, "builtin"_str, {}, "-fbuiltin"_str, "-fno-builtin"_str);
     add(schema, Kind::DriverLanguage, "no-builtin-function"_str, "-fno-builtin-"_str, Form::Joined);

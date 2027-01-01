@@ -10,6 +10,8 @@ import lito.core;
 import :build.configuration;
 import lito.system;
 import :compiler.option;
+import :compiler.binding;
+import :c.compiler;
 import :compiler.identity;
 import :package.metadata;
 import :package.spec;
@@ -506,38 +508,120 @@ auto package_compile_metadata(const lito::package::ResolvedPackage& package,
     return result;
 }
 
+auto append_option_text(String& text, const Vec<String>& tokens) -> void {
+    for (const auto& token : tokens) {
+        text.push_str(" "_str);
+        text.push_str(token.as_str());
+    }
+}
+
+template<typename Layer>
+auto split_pkg_config_options(Layer& arguments, ref<str> origin) -> Layer {
+    using Scope  = PkgConfigOptionScope;
+    auto local   = Layer {};
+    auto ignored = String::make();
+    arguments.occurrences.retain([&](const auto& occurrence) {
+        auto scope = pkg_config_option_scope(occurrence.argument);
+        if (scope == Scope::Usage) return true;
+        if (scope == Scope::Unsupported)
+            append_option_text(ignored, occurrence.raw_tokens);
+        else
+            local.occurrences.push(occurrence.clone());
+        return false;
+    });
+    if (! ignored.is_empty())
+        rstd::io::eprintln("lito: warning: {}: ignoring unsupported or target-wide Cflags:{}",
+                           origin,
+                           ignored.as_str());
+    return local;
+}
+
 auto resolve_source_options(const CppArgumentParser&               parser,
-                            const lito::manifest::PackageManifest& package)
+                            const lito::manifest::PackageManifest& package,
+                            Vec<ResolvedExternalDependency>&       external)
     -> lito::package::PackageResult<SourceOptions> {
-    auto result = SourceOptions {};
+    // File options belong to this package, even when the dependency itself is public.
+    auto available = rstd::collections::BTreeMap<String, LanguageArgumentLayer>::make();
+    for (auto& dependency : external) {
+        if (dependency.provider != "pkg-config"_str) continue;
+        for (auto& target : dependency.targets) {
+            if (target.file_arguments.is_some())
+                available.insert(dependency.alias.clone(), target.file_arguments.take().unwrap());
+        }
+    }
+    auto referenced = rstd::collections::BTreeMap<String, empty>::make();
+    auto result     = SourceOptions {};
     for (const auto& entry : package.source_options) {
-        auto language  = lito::manifest::c_manifest_source(entry.path.as_path())
-                             ? lito::manifest::PackageLanguage::C
-                             : lito::manifest::PackageLanguage::Cpp;
-        auto field     = rstd::format("source-options.'{}'", entry.path.as_path());
-        auto arguments = rstd_try(
-            parse_options(parser, entry.options, usage_source(package, field.as_str()), language));
-        rstd_try(validate_package_metadata_arguments(package, arguments));
-        const auto validate = [](const auto& layer) -> lito::package::PackageResult<empty> {
-            for (const auto& occurrence : layer.occurrences) {
-                if (! occurrence.argument.is_Common()) continue;
-                const auto& common = occurrence.argument.as_Common().argument;
-                if (common.is_Threading() || common.is_Target() || common.is_Sysroot() ||
-                    common.is_MicrosoftRuntime()) {
-                    return Err(lito::package::PackageError::Message(
-                        rstd::format("option from {} requires target-wide configuration",
-                                     occurrence.source.as_str())));
+        auto language = lito::manifest::c_manifest_source(entry.path.as_path())
+                            ? lito::manifest::PackageLanguage::C
+                            : lito::manifest::PackageLanguage::Cpp;
+        auto field    = rstd::format("source-options.'{}'", entry.path.as_path());
+        auto resolved =
+            ResolvedSourceOptions { .path = package.source_root.join(entry.path.as_path()) };
+        auto manual = Vec<String>::make();
+        auto flush  = [&]() -> lito::package::PackageResult<empty> {
+            if (manual.is_empty()) return Ok(empty {});
+            auto arguments = rstd_try(
+                parse_options(parser, manual, usage_source(package, field.as_str()), language));
+            rstd_try(validate_package_metadata_arguments(package, arguments));
+            const auto validate = [](const auto& layer) -> lito::package::PackageResult<empty> {
+                for (const auto& occurrence : layer.occurrences) {
+                    if (! occurrence.argument.is_Common()) continue;
+                    const auto& common = occurrence.argument.as_Common().argument;
+                    if (common.is_Threading() || common.is_Target() || common.is_Sysroot() ||
+                        common.is_MicrosoftRuntime()) {
+                        return Err(lito::package::PackageError::Message(
+                            rstd::format("option from {} requires target-wide configuration",
+                                         occurrence.source.as_str())));
+                    }
                 }
+                return Ok(empty {});
+            };
+            if (arguments.is_C()) {
+                rstd_try(validate(arguments.as_C().layer));
+            } else {
+                rstd_try(validate(arguments.as_Cpp().layer));
             }
+
+            resolved.groups.push(SourceArgumentGroup { .arguments = rstd::move(arguments) });
+            manual.clear();
             return Ok(empty {});
         };
-        if (arguments.is_C()) {
-            rstd_try(validate(arguments.as_C().layer));
-        } else {
-            rstd_try(validate(arguments.as_Cpp().layer));
+        for (const auto& option : entry.options) {
+            if (! option.pkg_config) {
+                manual.push(option.value.clone());
+                continue;
+            }
+            rstd_try(flush());
+            auto source = available.get(option.value.as_str());
+            if (source.is_none()) continue;
+            referenced.insert(option.value.clone(), empty {});
+            auto arguments = (*source)->is_Cpp() && language == lito::manifest::PackageLanguage::C
+                                 ? LanguageArgumentLayer::C(
+                                       project_cpp_arguments_to_c((*source)->as_Cpp().layer))
+                                 : (*source)->clone();
+            resolved.groups.push(SourceArgumentGroup { .arguments       = rstd::move(arguments),
+                                                       .from_pkg_config = true });
         }
-        result.entries.push(ResolvedSourceOptions { package.source_root.join(entry.path.as_path()),
-                                                    rstd::move(arguments) });
+        rstd_try(flush());
+        if (! resolved.groups.is_empty()) result.entries.push(rstd::move(resolved));
+    }
+    for (auto alias : available.keys()) {
+        if (referenced.contains_key(alias->as_str())) continue;
+        const auto& options = *available.get(alias->as_str()).unwrap();
+        auto        flags   = String::make();
+        const auto  append  = [&](const auto& layer) {
+            for (const auto& item : layer.occurrences) append_option_text(flags, item.raw_tokens);
+        };
+        if (options.is_C())
+            append(options.as_C().layer);
+        else
+            append(options.as_Cpp().layer);
+        rstd::io::eprintln("lito: warning: package '{}' pkg-config '{}': these Cflags require a "
+                           "[source-options] reference:{}",
+                           package.name.as_str(),
+                           alias->as_str(),
+                           flags.as_str());
     }
     return Ok(rstd::move(result));
 }
@@ -1072,8 +1156,20 @@ auto resolve_external_usage(Vec<ExternalDependencyUsage>    dependencies,
     for (auto& dependency : dependencies) {
         auto targets = Vec<ResolvedExternalTargetUsage>::with_capacity(dependency.targets.len());
         for (auto& target : dependency.targets) {
-            auto       arguments          = rstd_try(parse_options(
+            auto arguments      = rstd_try(parse_options(
                 parser, target.compile_options, target.compile_source.clone(), language));
+            auto file_arguments = Option<LanguageArgumentLayer> {};
+            if (dependency.provider == "pkg-config"_str) {
+                const auto origin = target.compile_source.as_str();
+                auto local = arguments.is_C()
+                                 ? LanguageArgumentLayer::C(
+                                       split_pkg_config_options(arguments.as_C().layer, origin))
+                                 : LanguageArgumentLayer::Cpp(
+                                       split_pkg_config_options(arguments.as_Cpp().layer, origin));
+                if (local.is_C() ? ! local.as_C().layer.occurrences.is_empty()
+                                 : ! local.as_Cpp().layer.occurrences.is_empty())
+                    file_arguments = Some(rstd::move(local));
+            }
             auto       header_roots       = Vec<ResolvedHeaderRoot>::make();
             const auto append_header_root = [&](const auto& include) {
                 auto kind =
@@ -1111,6 +1207,7 @@ auto resolve_external_usage(Vec<ExternalDependencyUsage>    dependencies,
                 .name              = rstd::move(target.name),
                 .consumption       = target.consumption,
                 .compile_arguments = rstd::move(arguments),
+                .file_arguments    = rstd::move(file_arguments),
                 .header_roots      = rstd::move(header_roots),
                 .identity          = rstd::move(target.identity),
             });
@@ -1276,7 +1373,8 @@ auto adapt_package_graph_metadata(lito::package::ResolvedPackageGraph        gra
         }
         auto interface_arguments = promoted_arguments(arguments);
         auto link             = rstd_try(resolve_usage_link(package.manifest, arguments, format));
-        auto source_options   = rstd_try(resolve_source_options(argument_parser, package.manifest));
+        auto source_options   = rstd_try(resolve_source_options(
+            argument_parser, package.manifest, external_by_package[package_index]));
         auto compile_metadata = package_compile_metadata(package, registry_prefixes);
         auto compile_tests =
             Vec<ResolvedCompileTestCase>::with_capacity(package.manifest.compile_tests.len());

@@ -145,7 +145,8 @@ auto resolve_pkg_config_dependencies(
                                    ? as<Clone>(snapshot.compile_fragments).clone()
                                    : Vec<String>::make(),
             .compile_source  = source.clone(),
-            .identity        = snapshot.identity.clone(),
+            // The consumer keys its compile action on the options it actually uses.
+            .identity = snapshot.provider_identity.clone(),
         });
         auto link_arguments    = lito::link::ArgumentSequence {};
         auto link_requirements = lito::link::Requirements {};

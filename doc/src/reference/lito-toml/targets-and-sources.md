@@ -903,8 +903,27 @@ Globs, parent components, generated sources and external source roots are unsupp
 
 Lito applies these options after the target's usage options, using the source's language.
 They are private to the file. Keep target-wide settings such as `-pthread` on the package.
-Options that affect preprocessing also apply during dependency scanning. Code generation
-options such as `-falign-loops=32` only change the object's compilation key.
+Explicit compiler options that affect preprocessing also apply during dependency scanning.
+Code generation options such as `-falign-loops=32` only change the object's compilation key.
+
+Use an inline table to request additional compiler options from a pkg-config dependency.
+The table names the package's local dependency alias, including a workspace dependency referenced
+by the package. The dependency must provide compile usage. A dependency disabled by its condition
+contributes no options. You can mix references and explicit options in one array.
+
+```toml
+[external-dependencies.pkg-config.audio]
+module = "libpipewire-0.3"
+
+[source-options]
+"src/audio.cpp" = [{ pkg-config = "audio" }, "-Wno-unused-parameter"]
+```
+
+Lito applies the additional options after dependency scanning. The package author must ensure
+that they do not change which headers or modules the source uses. For files that provide,
+implement or import a C++ module, Lito filters out options that would conflict with module
+compatibility and reports a warning. Use a separate translation unit without module dependencies
+for code that requires those options.
 
 ## `[source-groups.NAME]`
 

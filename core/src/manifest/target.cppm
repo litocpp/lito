@@ -50,10 +50,20 @@ enum class SourceGroupRoot
     Generated,
 };
 
+struct SourceOptionManifest : Clone::Members<SourceOptionManifest> {
+    String value;
+    bool   pkg_config {};
+
+    auto clone() const -> SourceOptionManifest {
+        return { .value = value.clone(), .pkg_config = pkg_config };
+    }
+};
+
 struct SourceOptionsManifest {
-    PathBuf     path;
-    Vec<String> options;
-    auto        clone() const -> SourceOptionsManifest {
+    PathBuf                   path;
+    Vec<SourceOptionManifest> options;
+
+    auto clone() const -> SourceOptionsManifest {
         return SourceOptionsManifest { path.clone(), options.clone() };
     }
 };

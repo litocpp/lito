@@ -110,7 +110,10 @@ Workspace external sources use the same concrete recipes but cannot themselves u
   both compile and link;
 - optional `pub`, defaulting to `false`.
 
-The compile facet consumes cflags and the link facet consumes libraries. `usage = "compile"` is
+The compile facet consumes the recognized include paths, macro directives and threading
+requirement from `Cflags`. [Source options](targets-and-sources.md#source-options) can select
+additional diagnostic, code generation and language flags per file. Lito never forwards unknown
+flags from `Cflags`. The link facet consumes libraries. `usage = "compile"` is
 therefore suitable for an ABI loaded dynamically while its headers remain build inputs;
 `usage = "link"` is genuinely link-only. Use `usage = ["compile", "link"]` to spell the complete
 interface explicitly. Scalar and singleton-array forms are equivalent, and array order has no

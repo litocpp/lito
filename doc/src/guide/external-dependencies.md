@@ -23,6 +23,27 @@ only, `usage = "link"` selects libraries only, and `usage = ["compile", "link"]`
 explicitly. `pub = true` propagates the selected facets through a library. The same scalar/array
 syntax applies to CMake selected targets.
 
+For pkg-config compile usage, Lito takes header search paths, macro definitions and
+undefinitions, and the POSIX threading requirement from `Cflags`. Keep target, ABI and profile
+settings in the project's own configuration. Lito warns about unsupported flags and leaves
+them out of the compiler invocation.
+
+Use [source-options](../reference/lito-toml/targets-and-sources.md#source-options) to request
+additional file-local options on the translation unit that includes the library's headers.
+
+```toml
+[external-dependencies.pkg-config.audio]
+module = "libpipewire-0.3"
+
+[source-options]
+"src/audio/ffi.cppm" = [{ pkg-config = "audio" }]
+```
+
+For example, if the provider supplies `-fno-strict-aliasing` and `-fno-strict-overflow`, the
+first option applies to the selected file. The second affects language semantics. It applies
+to a standalone C or C++ file. For a module unit or an importer, Lito skips it with a warning.
+File-local options stay private even when the dependency uses `pub = true`.
+
 ## CMake packages
 
 A CMake dependency names the package and the targets Lito consumes:

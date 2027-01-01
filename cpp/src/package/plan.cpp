@@ -10,6 +10,7 @@ import licrypto;
 import lito.core;
 import :bmi;
 import :build.plan;
+import :build.scan;
 import :compiler.binding;
 import :compiler.option;
 import :header;
@@ -129,12 +130,7 @@ auto append_language_arguments(LanguageArgumentLayer&       output,
 
 auto c_source_arguments(const LanguageArgumentLayer& input) -> lito::c::CArgumentLayer {
     if (input.is_C()) return input.as_C().layer.clone();
-    auto result = lito::c::CArgumentLayer {};
-    for (const auto& occurrence : input.as_Cpp().layer.occurrences) {
-        auto projected = project_cpp_compiler_argument_to_c(occurrence);
-        if (projected.is_some()) result.occurrences.push(rstd::move(projected).unwrap());
-    }
-    return result;
+    return project_cpp_arguments_to_c(input.as_Cpp().layer);
 }
 
 auto append_unique(lito::link::Requirements& output, const lito::link::Requirements& input)
@@ -554,32 +550,72 @@ auto source_compile_context(const CompileContext&                      base,
     return Ok(rstd::move(result));
 }
 
-auto source_compile_context(const CompileContext&                              base,
-                            const Option<lito::manifest::FixedSourceStandard>& standard,
-                            const SourceOptions&                               options,
-                            ref<rstd::path::Path>                              path,
-                            bool local) -> lito::package::PackageResult<Option<CompileContext>> {
-    const LanguageArgumentLayer* arguments = nullptr;
-    if (local) {
-        for (const auto& entry : options.entries) {
-            if (entry.path.as_path() == path) {
-                arguments = rstd::addressof(entry.arguments);
-                break;
-            }
+enum class SourceOptionMode
+{
+    Scan,
+    Standalone,
+    Module
+};
+
+auto source_option_mode(const LanguageScanResult& scan) -> SourceOptionMode {
+    if (scan.is_C()) return SourceOptionMode::Standalone;
+    const auto& facts = scan.as_Cpp().facts;
+    if (facts.provided.is_some() || facts.implementation_module.is_some() ||
+        ! facts.required_modules.is_empty())
+        return SourceOptionMode::Module;
+    return SourceOptionMode::Standalone;
+}
+
+template<typename Layer>
+auto append_source_group(Layer&                output,
+                         const Layer&          group,
+                         bool                  from_dependency,
+                         SourceOptionMode      mode,
+                         ref<rstd::path::Path> path) -> void {
+    if (from_dependency && mode == SourceOptionMode::Scan) return;
+    for (const auto& occurrence : group.occurrences) {
+        if (from_dependency && mode == SourceOptionMode::Module &&
+            pkg_config_option_scope(occurrence.argument) == PkgConfigOptionScope::Standalone) {
+            rstd::io::eprintln(
+                "lito: warning: '{}': skipped '{}' from {} to preserve BMI compatibility",
+                path,
+                occurrence.raw_tokens[usize {}].as_str(),
+                occurrence.source.as_str());
+            continue;
+        }
+        output.occurrences.push(occurrence.clone());
+    }
+}
+
+auto apply_source_groups(CompileContext&              context,
+                         const ResolvedSourceOptions& selected,
+                         SourceOptionMode             mode) -> lito::package::PackageResult<empty> {
+    auto path      = selected.path.as_path();
+    auto arguments = context.language.is_C() ? LanguageArgumentLayer::C(lito::c::CArgumentLayer {})
+                                             : LanguageArgumentLayer::Cpp(CppArgumentLayer {});
+    for (const auto& group : selected.groups) {
+        if (group.arguments.is_C() != context.language.is_C()) {
+            return Err(lito::package::PackageError::Message(
+                rstd::format("source-options language does not match '{}'", path)));
+        }
+        if (arguments.is_C()) {
+            append_source_group(arguments.as_C().layer,
+                                group.arguments.as_C().layer,
+                                group.from_pkg_config,
+                                mode,
+                                path);
+        } else {
+            append_source_group(arguments.as_Cpp().layer,
+                                group.arguments.as_Cpp().layer,
+                                group.from_pkg_config,
+                                mode,
+                                path);
         }
     }
-    if (arguments == nullptr && standard.is_none()) return Ok(None());
-    auto context =
-        standard.is_some() ? rstd_try(source_compile_context(base, *standard)) : base.clone();
-    if (arguments == nullptr) return Ok(Some(rstd::move(context)));
-    if (arguments->is_C() != context.language.is_C()) {
-        return Err(lito::package::PackageError::Message(
-            rstd::format("source-options language does not match '{}'", path)));
-    }
-    if (arguments->is_C()) {
+    if (arguments.is_C()) {
         auto& options = context.language.as_C().options;
         auto  applied =
-            lito::c::apply_c_option_layer(rstd::move(options), arguments->as_C().layer.clone());
+            lito::c::apply_c_option_layer(rstd::move(options), rstd::move(arguments.as_C().layer));
         if (applied.is_err())
             return Err(lito::package::PackageError::Configuration(
                 erase_error(rstd::move(applied).unwrap_err())));
@@ -587,7 +623,7 @@ auto source_compile_context(const CompileContext&                              b
     } else {
         auto& options   = context.language.as_Cpp().options;
         auto  layer     = CppOptionLayer {};
-        layer.arguments = as<Clone>(arguments->as_Cpp().layer).clone();
+        layer.arguments = rstd::move(arguments.as_Cpp().layer);
         auto applied    = apply_cpp_option_layer(rstd::move(options), rstd::move(layer));
         if (applied.is_err())
             return Err(lito::package::PackageError::Configuration(
@@ -595,6 +631,40 @@ auto source_compile_context(const CompileContext&                              b
         options = rstd::move(applied).unwrap();
     }
     refresh_compile_context_identity(context);
+    return Ok(empty {});
+}
+
+auto source_compile_context(const CompileContext&                              base,
+                            const Option<lito::manifest::FixedSourceStandard>& standard,
+                            const SourceOptions&                               options,
+                            ref<rstd::path::Path>                              path,
+                            bool                                               local,
+                            const LanguageScanResult*                          scan)
+    -> lito::package::PackageResult<Option<CompileContext>> {
+    const ResolvedSourceOptions* selected = nullptr;
+    if (local) {
+        for (const auto& entry : options.entries) {
+            if (entry.path.as_path() == path) {
+                selected = rstd::addressof(entry);
+                break;
+            }
+        }
+    }
+    if (selected == nullptr && standard.is_none()) return Ok(None());
+    auto context =
+        standard.is_some() ? rstd_try(source_compile_context(base, *standard)) : base.clone();
+    if (selected == nullptr) return Ok(Some(rstd::move(context)));
+    if (! scan || ! selected->groups.iter().any([](auto group) {
+            return group->from_pkg_config;
+        })) {
+        rstd_try(apply_source_groups(context, *selected, SourceOptionMode::Scan));
+    } else {
+        // Local provider flags are a compile-only contract. Preserve the scanner's projection.
+        auto projection = context.clone();
+        rstd_try(apply_source_groups(projection, *selected, SourceOptionMode::Scan));
+        rstd_try(apply_source_groups(context, *selected, source_option_mode(*scan)));
+        context.scan_id = rstd::move(projection.scan_id);
+    }
     return Ok(Some(rstd::move(context)));
 }
 

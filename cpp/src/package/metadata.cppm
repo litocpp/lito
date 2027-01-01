@@ -94,22 +94,28 @@ struct GeneratedArtifactContribution {
     String                action_identity;
 };
 
-struct ResolvedSourceOptions {
-    PathBuf               path;
+struct SourceArgumentGroup : Clone::Members<SourceArgumentGroup> {
     LanguageArgumentLayer arguments;
+    bool                  from_pkg_config {};
+
+    auto clone() const -> SourceArgumentGroup {
+        return { .arguments = arguments.clone(), .from_pkg_config = from_pkg_config };
+    }
+};
+
+struct ResolvedSourceOptions : Clone::Members<ResolvedSourceOptions> {
+    PathBuf                  path;
+    Vec<SourceArgumentGroup> groups;
+
+    auto clone() const -> ResolvedSourceOptions {
+        return { .path = path.clone(), .groups = groups.clone() };
+    }
 };
 
 struct SourceOptions {
     Vec<ResolvedSourceOptions> entries;
 
-    auto clone() const -> SourceOptions {
-        auto result = SourceOptions {};
-        for (const auto& entry : entries) {
-            result.entries.push(
-                ResolvedSourceOptions { entry.path.clone(), entry.arguments.clone() });
-        }
-        return result;
-    }
+    auto clone() const -> SourceOptions { return { entries.clone() }; }
 };
 
 struct ResolvedTarget {

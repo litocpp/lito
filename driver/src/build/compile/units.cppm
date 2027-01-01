@@ -106,11 +106,13 @@ auto append_build_units(PreparedBuildUnits&       result,
                     Box<cpp::CompileContext>::make(rstd::move(selected_context).unwrap()));
                 context = result.owned_contexts[result.owned_contexts.len() - usize(1)].get();
             }
-            auto adjusted = cpp::source_compile_context(*context,
-                                                        source.standard,
-                                                        target_spec.source_options,
-                                                        source.path.as_path(),
-                                                        ! source.external && ! source.generated);
+            auto adjusted =
+                cpp::source_compile_context(*context,
+                                            source.standard,
+                                            target_spec.source_options,
+                                            source.path.as_path(),
+                                            ! source.external && ! source.generated,
+                                            rstd::addressof(source.scan_artifact->language));
             if (adjusted.is_err())
                 return Err(rstd::into<BuildError>(rstd::move(adjusted).unwrap_err()));
             if (adjusted->is_some()) {

@@ -8,6 +8,7 @@ import licrypto;
 import lito.core;
 import :bmi;
 import :build.plan;
+import :build.scan;
 import :compiler.binding;
 import :compiler.option;
 import :header;
@@ -33,7 +34,9 @@ auto source_compile_context(const CompileContext&                              b
                             const Option<lito::manifest::FixedSourceStandard>& standard,
                             const SourceOptions&                               options,
                             ref<rstd::path::Path>                              path,
-                            bool local) -> lito::package::PackageResult<Option<CompileContext>>;
+                            bool                                               local,
+                            const LanguageScanResult*                          scan = nullptr)
+    -> lito::package::PackageResult<Option<CompileContext>>;
 
 auto preprocessor_projection(const CompileContext& context)
     -> licrypto::CryptoResult<PreprocessorProjection>;

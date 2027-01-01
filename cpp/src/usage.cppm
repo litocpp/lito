@@ -151,6 +151,7 @@ struct ResolvedExternalTargetUsage {
     String                                  name;
     lito::dependency::DependencyConsumption consumption;
     LanguageArgumentLayer                   compile_arguments;
+    Option<LanguageArgumentLayer>           file_arguments;
     Vec<ResolvedHeaderRoot>                 header_roots;
     String                                  identity;
 
@@ -159,6 +160,7 @@ struct ResolvedExternalTargetUsage {
             .name              = name.clone(),
             .consumption       = consumption,
             .compile_arguments = as<Clone>(compile_arguments).clone(),
+            .file_arguments    = as<Clone>(file_arguments).clone(),
             .header_roots      = as<Clone>(header_roots).clone(),
             .identity          = identity.clone(),
         };

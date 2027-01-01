@@ -15,6 +15,8 @@ using namespace rstd::literals;
 export namespace lito::manifest::wire
 {
 
+using SourceOptions = rstd::collections::BTreeMap<String, Vec<SourceOptionManifest>>;
+
 enum class TargetKind
 {
     Library,
@@ -77,6 +79,20 @@ using BenchmarkTarget = Target<TargetKind::Benchmark>;
 
 export namespace rstd
 {
+
+template<>
+struct Impl<serde::Deserialize, lito::manifest::SourceOptionManifest> {
+    template<typename D>
+    static auto deserialize(D& d)
+        -> Result<lito::manifest::SourceOptionManifest, typename D::error_type> {
+        using lito::manifest::SourceOptionManifest;
+        if (d.kind() == serde::ValueKind::String)
+            return Ok(SourceOptionManifest { .value = rstd_try(d.deserialize_string()) });
+        auto alias = serde::RequiredField<String>("pkg-config"_str);
+        rstd_try(serde::deserialize_record(d, serde::UnknownFieldPolicy::Reject, alias));
+        return Ok(SourceOptionManifest { .value = rstd_try(alias.take(d)), .pkg_config = true });
+    }
+};
 
 template<>
 struct Impl<serde::Deserialize, lito::manifest::BinaryRole> {

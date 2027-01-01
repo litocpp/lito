@@ -2506,6 +2506,116 @@ sources = ["src/lib.cppm"]
     EXPECT_EQ(explicit_standard->standard->as_Cpp().minimum, lito::manifest::CppStandard::Cpp23);
 }
 
+TEST_F(Manifest, SourceOptionsAcceptPkgConfigReferences) {
+    auto project = manifest("source-options"_str, R"toml([package]
+name = "app"
+version = "0.1.0"
+[[bin]]
+name = "app"
+sources = ["main.cpp"]
+[external-dependencies.pkg-config.audio]
+module = "libpipewire-0.3"
+[source-options]
+"main.cpp" = ["-DLOCAL", { pkg-config = "audio" }, "-Wextra"]
+)toml"_str);
+    ASSERT_TRUE(project.is_ok());
+    auto loaded = lito::manifest::load_package_manifest(project->root.as_path());
+    ASSERT_TRUE(loaded.is_ok());
+    ASSERT_EQ(loaded->source_options.len(), usize(1));
+    auto entry = loaded->source_options[usize {}].clone();
+    ASSERT_EQ(entry.options.len(), usize(3));
+    EXPECT_FALSE(entry.options[usize {}].pkg_config);
+    EXPECT_EQ(entry.options[usize {}].value.as_str(), "-DLOCAL"_str);
+    EXPECT_TRUE(entry.options[usize(1)].pkg_config);
+    EXPECT_EQ(entry.options[usize(1)].value.as_str(), "audio"_str);
+    EXPECT_FALSE(entry.options[usize(2)].pkg_config);
+    EXPECT_EQ(entry.options[usize(2)].value.as_str(), "-Wextra"_str);
+}
+
+TEST_F(Manifest, SourceOptionsAllowConditionalWorkspacePkgConfigReferences) {
+    auto project = manifest("source-options-workspace"_str, R"toml([package]
+name = "app"
+version = "0.1.0"
+[[bin]]
+name = "app"
+sources = ["main.cpp"]
+[external-dependencies.pkg-config.audio]
+workspace = true
+usage = "compile"
+condition = 'target.os == "linux"'
+[source-options]
+"main.cpp" = [{ pkg-config = "audio" }]
+)toml"_str);
+    ASSERT_TRUE(project.is_ok());
+    auto loaded = lito::manifest::load_package_manifest(project->root.as_path());
+    ASSERT_TRUE(loaded.is_ok());
+    ASSERT_EQ(loaded->workspace_pkg_config_external_dependencies.len(), usize(1));
+    ASSERT_EQ(loaded->source_options.len(), usize(1));
+    EXPECT_TRUE(loaded->source_options[usize {}].options[usize {}].pkg_config);
+}
+
+TEST_F(Manifest, SourceOptionsRequirePkgConfigCompileUsage) {
+    constexpr ref<str> declarations[] = {
+        ""_str,
+        R"(audio = { module = "libpipewire-0.3", usage = "link" })"_str,
+        R"(audio = { workspace = true, usage = "link" })"_str,
+        R"(other = { module = "audio" })"_str,
+    };
+    usize index {};
+    for (auto entry : declarations) {
+        SCOPED_TRACE(entry);
+        auto contents = rstd::format(R"toml([package]
+name = "app"
+version = "0.1.0"
+[[bin]]
+name = "app"
+sources = ["main.cpp"]
+[external-dependencies.pkg-config]
+{}
+[source-options]
+"main.cpp" = [{{ pkg-config = "audio" }}]
+)toml",
+                                     entry);
+        auto name     = rstd::format("missing-compile-usage-{}", index++);
+        auto project  = manifest(name.as_str(), contents.as_str());
+        ASSERT_TRUE(project.is_ok());
+        auto loaded = lito::manifest::load_package_manifest(project->root.as_path());
+        ASSERT_TRUE(loaded.is_err());
+        EXPECT_TRUE(error_chain_text(loaded.unwrap_err()).as_str().contains("compile usage"_str));
+    }
+}
+
+TEST_F(Manifest, SourceOptionsRejectMalformedReferences) {
+    constexpr ref<str> invalid[] = {
+        R"({ pkg-config = "" })"_str,
+        R"({ pkg-config = "libpipewire-0.3" })"_str,
+        R"({ pkg-config = true })"_str,
+        R"({ pkg-config = "audio", extra = true })"_str,
+        R"({})"_str,
+        "7"_str,
+    };
+    usize index {};
+    for (auto entry : invalid) {
+        SCOPED_TRACE(entry);
+        auto contents = rstd::format(R"toml([package]
+name = "app"
+version = "0.1.0"
+[[bin]]
+name = "app"
+sources = ["main.cpp"]
+[source-options]
+"main.cpp" = ["-DLOCAL", {}]
+)toml",
+                                     entry);
+        auto name     = rstd::format("invalid-source-option-{}", index++);
+        auto project  = manifest(name.as_str(), contents.as_str());
+        ASSERT_TRUE(project.is_ok());
+        auto loaded = lito::manifest::load_package_manifest(project->root.as_path());
+        ASSERT_TRUE(loaded.is_err());
+        EXPECT_TRUE(error_chain_text(loaded.unwrap_err()).as_str().contains("source-options"_str));
+    }
+}
+
 TEST_F(Manifest, PackageStandardAndSourceGroupsAreTyped) {
     auto project = manifest("language-source-groups"_str, R"toml([package]
 name = "fixture-language-source-groups"

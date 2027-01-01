@@ -350,6 +350,93 @@ int other() { return 0; }
     EXPECT_EQ(rebuilt->compiled, usize(1));
 }
 
+TEST_F(BuildCommand, SourceOptionsSelectPkgConfigFlagsByScannedModuleUse) {
+    constexpr auto        project_name = "file-pkg"_str;
+    constexpr auto        pc           = R"pc(Name: test-ffi
+Description: Local compiler requirements
+Version: 1.0
+Cflags: -I${pcfiledir}/headers -DFROM_PC=1 -fno-strict-aliasing -funknown-lito-flag -fshort-enums -fno-strict-overflow
+)pc"_str;
+    constexpr ProjectFile files[]      = {
+        { "lito.toml"_str, R"toml([package]
+name = "file-pkg"
+version = "0.1.0"
+
+[lib]
+module = "file_pkg"
+source-groups = ["native"]
+
+[source-groups.native]
+standard = "c99"
+sources = ["native.c"]
+
+[[bin]]
+name = "file-pkg"
+sources = ["main.cpp", "plain.cpp", "other.cpp"]
+link-stdlib = false
+
+[external-dependencies.pkg-config.audio]
+module = "test-ffi"
+usage = "compile"
+
+[source-options]
+"native.c" = [{ pkg-config = "audio" }]
+"plain.cpp" = ["-DLOCAL", { pkg-config = "audio" }, "-Wno-unused-parameter"]
+"main.cpp" = [{ pkg-config = "audio" }]
+"src/lib.cppm" = [{ pkg-config = "audio" }]
+"src/lib.cpp" = [{ pkg-config = "audio" }]
+)toml"_str },
+        { "test-ffi.pc"_str, pc },
+        { "headers/ffi.h"_str, "#if FROM_PC != 1\n#error Missing configuration\n#endif\n"_str },
+        { "src/lib.cppm"_str, "export module file_pkg;\nexport int value();\n"_str },
+        { "src/lib.cpp"_str, "module file_pkg;\nint value() { return 0; }\n"_str },
+        { "native.c"_str, "#include <ffi.h>\nint native(void) { return 0; }\n"_str },
+        { "plain.cpp"_str, "#ifndef LOCAL\n#error missing manual option\n#endif\n"_str },
+        { "other.cpp"_str, "#include <ffi.h>\n#ifdef LOCAL\n#error leaked options\n#endif\n"_str },
+        { "main.cpp"_str,
+          "#if FROM_PC == 1\nimport file_pkg;\n#endif\nint main() { return value(); }\n"_str },
+    };
+    auto project = materialize(project_name, files);
+    ASSERT_TRUE(project.is_ok());
+    auto request =
+        project_build_request(project_name, project->root.as_path(), strings(project_name));
+    request.pkg_config.executable = PathBuf::from("pkg-config"_str);
+    request.pkg_config.library_paths.push(project->root.clone());
+    auto built = lito::build(request);
+    if (built.is_err())
+        rstd::test::fail_current(
+            error_chain_text(built.unwrap_err()).as_str(), __FILE__, __LINE__, false);
+    ASSERT_TRUE(built.is_ok());
+    auto commands = rstd::fs::read_to_string(built->compilation_database.as_path()).unwrap();
+    auto database = rstd::json::from_str(commands.as_str()).unwrap();
+    EXPECT_EQ(database.as_array().unwrap()->len(), usize(6));
+    for (const auto& entry : *database.as_array().unwrap()) {
+        auto source   = entry["file"_str].as_str().unwrap();
+        bool aliasing = false, overflow = false;
+        for (const auto& argument : *entry["arguments"_str].as_array().unwrap()) {
+            auto text = argument.as_str().unwrap();
+            EXPECT_NE(text, "-funknown-lito-flag"_str);
+            EXPECT_NE(text, "-fshort-enums"_str);
+            if (text == "-fno-strict-aliasing"_str) aliasing = true;
+            if (text == "-fno-strict-overflow"_str) overflow = true;
+        }
+        EXPECT_EQ(aliasing, ! source.ends_with("other.cpp"_str));
+        EXPECT_EQ(overflow, source.ends_with("plain.cpp"_str) || source.ends_with("native.c"_str));
+    }
+    auto warm = lito::build(request);
+    ASSERT_TRUE(warm.is_ok());
+    EXPECT_EQ(warm->compiled, usize {});
+    auto changed = rstd::format("{}-fstrict-overflow\n",
+                                pc.strip_suffix("-fno-strict-overflow\n"_str).unwrap());
+    ASSERT_TRUE(
+        rstd::fs::write(project->root.join(PathBuf::from("test-ffi.pc"_str).as_path()).as_path(),
+                        changed.as_str().as_bytes())
+            .is_ok());
+    auto rebuilt = lito::build(request);
+    ASSERT_TRUE(rebuilt.is_ok());
+    EXPECT_EQ(rebuilt->compiled, usize(2));
+}
+
 TEST_F(BuildCommand, SourceOptionsRejectEscapingPaths) {
     const ProjectFile files[] = {
         { "lito.toml"_str, R"toml([package]

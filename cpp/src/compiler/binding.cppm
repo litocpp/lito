@@ -18,6 +18,39 @@ using PathBuf = rstd::path::PathBuf;
 export namespace lito::cpp
 {
 
+enum class PkgConfigOptionScope
+{
+    Usage,
+    File,
+    Standalone,
+    Unsupported,
+};
+
+template<typename Argument>
+auto pkg_config_option_scope(const Argument& argument) -> PkgConfigOptionScope {
+    using Scope  = PkgConfigOptionScope;
+    using Effect = lito::compiler::CompilerDriverOptionEffect;
+    if (argument.is_Macro() || argument.is_IncludeDirectory()) return Scope::Usage;
+    if (argument.is_Diagnostic()) return Scope::File;
+    if (argument.is_Common()) {
+        const auto& common = argument.as_Common().argument;
+        if (common.is_Threading()) return Scope::Usage;
+        if (common.is_Warning()) return Scope::File;
+        if (common.is_DriverOption()) {
+            switch (common.as_DriverOption().option.effect) {
+            case Effect::Codegen: return Scope::File;
+            case Effect::Language: return Scope::Standalone;
+            default: return Scope::Unsupported;
+            }
+        }
+    }
+    if constexpr (requires { argument.is_Family(); }) {
+        if (argument.is_Family() && argument.as_Family().domain == CppOptionFamilyDomain::Codegen)
+            return Scope::File;
+    }
+    return Scope::Unsupported;
+}
+
 enum class CompilerArgumentHandling
 {
     Bind,
@@ -91,6 +124,15 @@ auto project_cpp_compiler_argument_to_c(const CppCompilerArgumentOccurrence& occ
         .range      = occurrence.range,
         .source     = occurrence.source.clone(),
     });
+}
+
+auto project_cpp_arguments_to_c(const CppArgumentLayer& input) -> lito::c::CArgumentLayer {
+    auto result = lito::c::CArgumentLayer {};
+    for (const auto& occurrence : input.occurrences) {
+        auto projected = project_cpp_compiler_argument_to_c(occurrence);
+        if (projected.is_some()) result.occurrences.push(rstd::move(projected).unwrap());
+    }
+    return result;
 }
 
 } // namespace lito::cpp
