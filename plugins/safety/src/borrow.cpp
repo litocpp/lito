@@ -1617,7 +1617,11 @@ class FunctionAnalysis {
             auto projected    = borrow;
             projected.view    = binding;
             projected.escaped = false;
-            projected.lifetime_only &= native;
+            // Rebinding a by-value view leaves its caller-provided storage alive.
+            if (projected.lifetime_only && ! native) {
+                const auto* owner       = llvm::dyn_cast_or_null<clang::VarDecl>(borrow.owner.root);
+                projected.lifetime_only = owner && borrows_from_caller(*owner);
+            }
             if (call.function != nullptr) extend_loan(projected, permission, *value, true);
             result.push_back(std::move(projected));
         };

@@ -116,6 +116,13 @@ int rebinding_vec_view() {
     return view[usize(0)].to_primitive();
 }
 
+usize advance_slice(slice<u8> input) {
+    auto original = input;
+    while (input.len() >= usize(32))
+        input = input.subslice(usize(32), input.len() - usize(32));
+    return original.len() - input.len();
+}
+
 struct State { alloc::vec::Vec<u8> bytes; int status; };
 void change_status(State& state) { state.status = 4; }
 
@@ -206,6 +213,24 @@ int growing_vec() {
     auto view = vector.as_slice();
     vector.reserve(usize(4096));
     return view[usize(0)].to_primitive(); // expect: safety: use of a potentially invalidated borrow
+}
+
+usize rebound_slice_after_growth(slice<u8> input) {
+    auto vector = alloc::vec::Vec<u8>::with_capacity(usize(2));
+    vector.push(u8(1));
+    vector.push(u8(2));
+    input = vector.as_slice();
+    input = input.subslice(usize(1), usize(1));
+    vector.reserve(usize(4096));
+    return input.len(); // expect: safety: use of a potentially invalidated borrow
+}
+
+void invalidate(slice<u8>& value [[clang::annotate("safety::invalidates")]]);
+
+usize invalidated_slice_copy(slice<u8> input) {
+    auto copy = input.subslice(usize(), input.len());
+    invalidate(input);
+    return copy.len(); // expect: safety: use of a potentially invalidated borrow
 }
 
 int shared_growth() {
