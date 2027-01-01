@@ -4,6 +4,7 @@ import std;
 import lito.plugin;
 import :annotations;
 import :borrow;
+import :bounds;
 import :checker;
 import :effects;
 import :lifetimes;
@@ -80,6 +81,7 @@ struct Evaluation {
     clang::SourceLocation use;
     bool*                 creates_borrow {};
     bool*                 uses_owner {};
+    IndexBounds*          bounds {};
 };
 
 class Checker : public clang::RecursiveASTVisitor<Checker> {
@@ -202,7 +204,10 @@ class Checker : public clang::RecursiveASTVisitor<Checker> {
             for (const auto* initializer : constructor->inits())
                 if (! initializer->isInClassMemberInitializer())
                     statement(initializer->getInit(), evaluation);
-        statement(function.getBody(), evaluation);
+        IndexBounds bounds(function);
+        auto        body = evaluation;
+        body.bounds      = &bounds;
+        statement(function.getBody(), body);
         checks_.push_back({ &function, creates_borrow, uses_owner });
     }
 
@@ -416,46 +421,6 @@ class Checker : public clang::RecursiveASTVisitor<Checker> {
         return ! type.isNull() && ! type->isDependentType() && type->isPointerType();
     }
 
-    // Constant evaluation of a call can differ from its runtime result.
-    static auto fixed_integer(const clang::Expr& expression) -> bool {
-        const auto* node = expression.IgnoreParenImpCasts();
-        if (const auto* binary = llvm::dyn_cast<clang::BinaryOperator>(node))
-            return fixed_integer(*binary->getLHS()) && fixed_integer(*binary->getRHS());
-        return llvm::isa<clang::IntegerLiteral,
-                         clang::DeclRefExpr,
-                         clang::SubstNonTypeTemplateParmExpr>(node);
-    }
-
-    auto bounded_subscript(const clang::ArraySubscriptExpr& subscript) const -> bool {
-        const auto* decay =
-            llvm::dyn_cast<clang::ImplicitCastExpr>(subscript.getBase()->IgnoreParens());
-        if (! decay || decay->getCastKind() != clang::CK_ArrayToPointerDecay) return false;
-        auto&       context = compiler_.getASTContext();
-        const auto* array   = context.getAsConstantArrayType(decay->getSubExpr()->getType());
-        if (! array) return false;
-        const auto extent = array->getZExtSize();
-        auto       bound  = [&](const clang::Expr& expression) -> std::optional<std::uint64_t> {
-            if (expression.isValueDependent() || ! fixed_integer(expression)) return std::nullopt;
-            const auto value = expression.getIntegerConstantExpr(context);
-            if (! value || value->isNegative() || value->getActiveBits() > 64) return std::nullopt;
-            return value->getZExtValue();
-        };
-        const auto* index = subscript.getIdx()->IgnoreParens();
-        if (auto value = bound(*index)) return *value < extent;
-
-        const auto* binary = llvm::dyn_cast<clang::BinaryOperator>(index);
-        if (! binary || ! binary->getType()->isUnsignedIntegerType()) return false;
-        if (binary->getOpcode() == clang::BO_Rem) {
-            auto divisor = bound(*binary->getRHS());
-            return divisor && *divisor != 0 && *divisor <= extent;
-        }
-        if (binary->getOpcode() == clang::BO_And) {
-            for (const auto* operand : { binary->getLHS(), binary->getRHS() })
-                if (auto mask = bound(*operand); mask && *mask < extent) return true;
-        }
-        return false;
-    }
-
     static auto implicit_range_operand(const clang::Expr& expression, Evaluation evaluation)
         -> bool {
         if (! evaluation.range_lowering) return false;
@@ -608,6 +573,10 @@ class Checker : public clang::RecursiveASTVisitor<Checker> {
                 statement(*chosen, evaluation);
             return;
         }
+        if (evaluation.bounds && evaluation.bounds->traverse(node, [&](clang::Stmt* child) {
+                statement(child, evaluation);
+            }))
+            return;
         if (auto* range = llvm::dyn_cast<clang::CXXForRangeStmt>(node)) {
             statement(range->getInit(), evaluation);
             statement(range->getRangeStmt(), evaluation);
@@ -688,7 +657,7 @@ class Checker : public clang::RecursiveASTVisitor<Checker> {
         if (const auto* subscript = llvm::dyn_cast<clang::ArraySubscriptExpr>(node);
             subscript != nullptr && ! evaluation.allowed && ! subscript->isTypeDependent() &&
             ! llvm::isa<clang::ArrayInitIndexExpr>(subscript->getIdx()->IgnoreParenImpCasts()) &&
-            ! bounded_subscript(*subscript))
+            ! bounded_subscript(compiler_.getASTContext(), *subscript, evaluation.bounds))
             require(*subscript,
                     evaluation,
                     Operation::Subscript,

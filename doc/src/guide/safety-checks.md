@@ -146,12 +146,36 @@ int lookup(const int (&entries)[8], unsigned key) {
 }
 ```
 
-The checker recognizes in-range integer constants such as literals and named constants.
-It also accepts unsigned remainders with a positive constant divisor at most the extent,
-and unsigned bitwise AND with a constant mask smaller than the extent. A signed remainder
-can be negative. Ordinary pointer parameters, including array parameters adjusted to
-pointers, have no array extent. These cases still require an unsafe block or a checked
-container. The checker continues to check both operands for unsafe operations and moves.
+The checker uses integer constants, type limits, masks, right shifts and remainders.
+For example, both `byte >> 4` and `byte & 15` fit a 16-element array when `byte` is an
+8-bit unsigned integer. A signed remainder may be negative, so check the lower bound
+before using it as an index.
+
+Conditions can narrow a range inside an `if` or `else` branch, a `for` or `while`
+body, the right operand of `&&` or `||`, and either arm of `?:`. When a branch
+ends with `return`, `break` or `continue`, the following statements in the same
+block can use the opposite condition.
+
+```cpp
+int lookup_pair(const int (&entries)[256], int i) {
+    if (i < 0 || i >= 128) return -1;
+    const int base = i * 2;
+    return entries[base] ^ entries[base + 1];
+}
+```
+
+Here `i` is in the range 0 through 127, so both indices fit. The checker also
+recognizes increasing loop counters such as `for (int i = 0; i < 8; ++i)`.
+It follows local integers and by-value parameters that are only read by value,
+apart from the loop increment. Writing to a variable elsewhere in the function,
+taking its address or binding it to a reference prevents this refinement.
+
+The analysis has a fixed budget and checks integer ranges up to 64 bits.
+It discards bounds that a conversion or arithmetic overflow could invalidate.
+If an index remains unproven, use a checked container or justify the access in an
+unsafe block. Pointer parameters, including array parameters adjusted to pointers,
+have no array extent. The checker continues to check both operands for unsafe
+operations and moves.
 
 ## Track ownership across moves
 
