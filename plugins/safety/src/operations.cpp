@@ -270,9 +270,14 @@ struct OperationRule {
     LifetimeCall    lifetime {};
     SequenceCall    sequence {};
     unsigned        indices {};
+    RangeCall       range {};
 };
 
 constexpr OperationRule rules[] = {
+    { "safety::borrow_range", {}, {}, 0, RangeCall::Subrange },
+    { "safety::borrow_split", {}, {}, 0, RangeCall::Split },
+    { "safety::borrow_part", {}, {}, 0, RangeCall::Part },
+    { "safety::disjoint", {}, {}, 2, RangeCall::Disjoint },
     { "safety::copy_bytes", LifetimeCall::CopyBytes, {}, 3 },
     { "safety::fill_bytes", LifetimeCall::FillBytes, {}, 2 },
     { "safety::fill_value", LifetimeCall::FillValue },
@@ -318,6 +323,21 @@ auto declared_operation(const clang::FunctionDecl& f,
         return FunctionOperation { .error = message };
     };
     if (attr.args_size() != rule.indices) return invalid("wrong number of parameter indices for");
+    if (rule.range == RangeCall::Part) {
+        const auto* method = llvm::dyn_cast<clang::CXXMethodDecl>(&f);
+        if (! method || ! method->isImplicitObjectMemberFunction() || f.getNumParams())
+            return invalid("expected an indexed accessor for");
+        if (f.isDependentContext()) return {};
+        const auto* arguments = f.getTemplateSpecializationArgs();
+        if (! arguments || ! arguments->size() ||
+            arguments->get(0).getKind() != clang::TemplateArgument::Integral)
+            return invalid("expected an indexed method template for");
+        const auto& index = arguments->get(0).getAsIntegral();
+        if (index.isNegative() || index.getActiveBits() > 32)
+            return invalid("invalid component index for");
+        return { .argument = static_cast<unsigned>(index.getZExtValue()),
+                 .range    = RangeCall::Part };
+    }
     unsigned args[3] {};
     for (unsigned i = 0; i < rule.indices; ++i) {
         const auto n = index_argument(f, attr, i);
@@ -341,6 +361,29 @@ auto declared_operation(const clang::FunctionDecl& f,
         return method && method->isStatic() &&
                (result->isDependentType() || result->getAsCXXRecordDecl() == owner);
     };
+    if (rule.range == RangeCall::Disjoint) {
+        for (unsigned i = 0; i != 2; ++i) {
+            auto type = param(args[i]).getNonReferenceType();
+            if (! type->isDependentType() && ! type->isRecordType())
+                return invalid("expected two view parameters for");
+        }
+        return { .argument = args[0], .range = rule.range, .second = args[1] };
+    }
+    if (rule.range == RangeCall::Subrange || rule.range == RangeCall::Split) {
+        const auto start = receiver ? 0u : 1u;
+        const auto count = rule.range == RangeCall::Split ? 1u : 2u;
+        if (f.getNumParams() != start + count ||
+            (! result->isDependentType() && ! result->isRecordType() &&
+             ! result->getContainedAutoType()))
+            return invalid("expected a source view and range arguments for");
+        if (! receiver && ! param(0)->isDependentType() &&
+            ! param(0).getNonReferenceType()->isRecordType())
+            return invalid("expected a source view for");
+        for (unsigned i = start; i != f.getNumParams(); ++i)
+            if (! count_type(param(i)))
+                return invalid("expected an integer or annotated count for");
+        return { .argument = start, .range = rule.range };
+    }
     if (rule.indices && ! count_type(param(args[rule.indices - 1])))
         return invalid("expected an integer or annotated count for");
     if (rule.sequence != SequenceCall::None) {
@@ -419,7 +462,7 @@ auto resolve(const clang::FunctionDecl& function) -> FunctionOperation {
     const auto                       read = [&](const clang::FunctionDecl& source) {
         for (const auto* decl : source.redecls())
             for (const auto* attr : decl->specific_attrs<clang::AnnotateAttr>()) {
-                const auto* rule = rule_for(attr->getAnnotation());
+                const auto* rule = rule_for(annotation_name(*attr));
                 if (! rule) continue;
                 auto parsed = declared_operation(function, *attr, *rule);
                 if (tagged && ! tagged->error.empty()) continue;

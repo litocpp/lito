@@ -4,6 +4,8 @@ import std;
 import lito.plugin;
 import :annotations;
 import :borrow;
+import :bounds;
+import :operations;
 import :borrow_escape;
 import :coroutine_frame;
 import :coroutine_task;
@@ -654,7 +656,25 @@ enum class FrameUse
     Escape
 };
 
+struct ViewRange {
+    enum class Part
+    {
+        Whole,
+        Pair,
+        Left,
+        Right
+    };
+    const clang::VarDecl* base {};
+    Part                  part {};
+    BorrowInterval        interval;
+
+    auto operator==(const ViewRange&) const -> bool = default;
+};
+
+using ViewRanges = std::unordered_map<const clang::VarDecl*, ViewRange>;
+
 struct FunctionState {
+    ViewRanges       ranges;
     BorrowState      borrows;
     OwnerState       owners;
     ObjectLifetime   objects;
@@ -1439,6 +1459,7 @@ auto conflict_location(clang::SourceManager& sources, const AliasConstraint& eff
 }
 
 class FunctionAnalysis {
+    const BorrowBounds*                                                 bounds_ {};
     const clang::FunctionDecl&                                          function_;
     const EffectIndex&                                                  effect_index_;
     const clang::Sema*                                                  sema_;
@@ -2015,7 +2036,87 @@ class FunctionAnalysis {
         merge_borrows(flow.borrows, project_borrow_values(std::move(values), {}, *prefix));
     }
 
+    // Reference bindings name storage. Its contents may change after the binding.
+    static auto range_operand(const clang::Expr* expression) -> const clang::Expr* {
+        for (unsigned depth = 0; expression && depth < 16; ++depth) {
+            const auto* value = owner_operand(borrow_value(expression, true));
+            const auto* var   = local_variable(value);
+            if (! var || ! var->getType()->isReferenceType() || ! var->hasInit()) return value;
+            const auto* init = owner_operand(borrow_value(var->getInit(), true));
+            if (! init || ! init->isGLValue()) return value;
+            expression = init;
+        }
+        return nullptr;
+    }
+
+    auto view_range(const ViewRanges&  ranges,
+                    const clang::Expr* expression,
+                    unsigned           depth = 0) const -> std::optional<ViewRange> {
+        if (! expression || depth >= 16) return {};
+        const auto* value = range_operand(expression);
+        if (! value) return {};
+        if (const auto* variable = local_variable(value)) {
+            const auto it = ranges.find(variable);
+            if (it != ranges.end()) return it->second;
+            return {};
+        }
+        const auto call = call_from(*value);
+        const auto op   = operation_for(call.function);
+        if (op.range != RangeCall::Subrange && op.range != RangeCall::Part) return {};
+        const auto* source = call.receiver ? call.receiver : argument_for(call, 0);
+        auto        parent = view_range(ranges, source, depth + 1);
+        if (! parent) return {};
+        using Part = ViewRange::Part;
+        if (op.range == RangeCall::Part) {
+            if (parent->part != Part::Pair || op.argument > 1) return {};
+            parent->part = op.argument == 0 ? Part::Left : Part::Right;
+        } else if (parent->part == Part::Pair || ! bounds_->project(parent->interval, value)) {
+            return {};
+        }
+        return parent;
+    }
+
+    void bind_range(ViewRanges& ranges, const Bind& binding) const {
+        const auto* var  = binding.variable;
+        auto        next = view_range(ranges, binding.expression);
+        ranges.erase(var);
+        if (! binding.expression || ! binding.value_path.empty() ||
+            (binding.assignment && ! binding.assignment->isDefaulted()))
+            return;
+        if (binding.expression == var->getInit()) {
+            // A new evaluation of a declaration in a loop has a new identity.
+            std::erase_if(ranges, [&](const auto& item) {
+                return item.second.base == var;
+            });
+            const auto op = operation_for(call_from(*borrow_value(binding.expression)).function);
+            if (op.range == RangeCall::Split)
+                next = ViewRange { .base = var, .part = ViewRange::Part::Pair };
+            else if (! next && is_borrowed(var->getType()))
+                next = ViewRange { .base = var };
+        }
+        // Stop adding facts when a generated function has too many live views.
+        if (next && ranges.size() < 64) ranges.emplace(var, *next);
+    }
+
+    auto disjoint(const ViewRanges&        ranges,
+                  const Invocation&        invocation,
+                  const FunctionOperation& op) const -> bool {
+        auto first  = view_range(ranges, argument_for(invocation.call, op.argument));
+        auto second = view_range(ranges, argument_for(invocation.call, op.second));
+        using Part  = ViewRange::Part;
+        if (! first || ! second || first->part == Part::Pair || second->part == Part::Pair)
+            return false;
+        if (first->interval.empty || second->interval.empty) return true;
+        if (first->base != second->base) return false;
+        if (first->part != second->part)
+            return first->part != Part::Whole && second->part != Part::Whole;
+        const auto* site = llvm::cast<clang::Expr>(invocation.statement);
+        return bounds_->precedes(first->interval, second->interval, site) ||
+               bounds_->precedes(second->interval, first->interval, site);
+    }
+
     auto bind(FunctionState& flow, const Bind& bind_event) -> void {
+        if (bounds_) bind_range(flow.ranges, bind_event);
         auto&       state        = flow.borrows;
         const auto& variable     = *bind_event.variable;
         const auto* expression   = bind_event.expression;
@@ -2269,7 +2370,14 @@ class FunctionAnalysis {
         const auto* expression = llvm::dyn_cast<clang::CallExpr>(invocation.statement);
         if (expression == nullptr) return;
         const auto& call = invocation.call;
-        const auto  permission =
+        if (bounds_ && reporting_) {
+            const auto op = operation_for(call.function);
+            if (op.range == RangeCall::Disjoint && ! disjoint(state.ranges, invocation, op))
+                diagnose(SafetyProblem::UnknownDisjointness,
+                         expression->getExprLoc(),
+                         call.function->getLocation());
+        }
+        const auto permission =
             call.function != nullptr ? loan_permission(*call.function) : LoanPermission::Legacy;
         const auto report = [&](SafetyProblem problem, auto location, auto related) {
             diagnose(problem, location, related);
@@ -2404,8 +2512,24 @@ class FunctionAnalysis {
                     const clang::Stmt& statement,
                     const Call&        call,
                     bool               modeled_target) -> void {
+        const bool changes_views = bounds_ && operation_for(call.function).range != RangeCall::Part;
+        auto       targets_for   = [&](const clang::Expr*   target,
+                                       clang::QualType      type   = {},
+                                       const RelativePlace* effect = nullptr) {
+            if (changes_views) {
+                if (auto* value = range_operand(target); value && value->isGLValue()) {
+                    const auto part = call_from(*value);
+                    if (operation_for(part.function).range == RangeCall::Part)
+                        state.ranges.erase(local_variable(range_operand(part.receiver)));
+                }
+            }
+            return target_places(state, target, type, effect);
+        };
         auto invalidates = [&](const PlaceSet& targets, bool consumes = false) {
             for (const auto& place : targets.places) {
+                if (changes_views)
+                    if (auto* var = llvm::dyn_cast_or_null<clang::VarDecl>(place.root))
+                        state.ranges.erase(var);
                 if (check_types_) state.types.forget(place);
                 invalidate(state.borrows, place, statement.getBeginLoc(), nullptr, ! consumes);
                 if (check_tasks_) expire_captures(state, place, statement.getBeginLoc(), true);
@@ -2416,12 +2540,12 @@ class FunctionAnalysis {
             if (signature == nullptr) return;
             if (const auto* member = llvm::dyn_cast<clang::CXXMemberCallExpr>(&statement);
                 member != nullptr && ! signature->getMethodQuals().hasConst())
-                invalidates(target_places(state, member->getImplicitObjectArgument()));
+                invalidates(targets_for(member->getImplicitObjectArgument()));
             for (unsigned i = 0;
                  i < std::min<std::size_t>(signature->getNumParams(), call.arguments.size());
                  ++i)
                 if (writable_pointee(signature->getParamType(i)))
-                    invalidates(target_places(state, call.arguments[i], signature->getParamType(i)),
+                    invalidates(targets_for(call.arguments[i], signature->getParamType(i)),
                                 writable_rvalue_reference(signature->getParamType(i)));
             return;
         }
@@ -2438,13 +2562,12 @@ class FunctionAnalysis {
                     writable_argument(call, summary, static_cast<unsigned>(effect.root)))
                     target = call.arguments[effect.root];
                 if (target != nullptr)
-                    invalidates(
-                        target_places(state, target, parameter_type(call, effect.root), &effect));
+                    invalidates(targets_for(target, parameter_type(call, effect.root), &effect));
             }
         }
         if (! modeled_target && writable_receiver(call, summary) &&
             (summary.inferred == nullptr || consuming_receiver(call, summary)))
-            invalidates(target_places(state, call.receiver), consuming_receiver(call, summary));
+            invalidates(targets_for(call.receiver), consuming_receiver(call, summary));
 
         for (auto i = first_argument;
              i < std::min<std::size_t>(call.arguments.size(), call.function->getNumParams());
@@ -2453,8 +2576,7 @@ class FunctionAnalysis {
                 (summary.inferred == nullptr || summary.invalidates_parameters[i] ||
                  consuming_argument(call, summary, i)))
                 invalidates(
-                    target_places(
-                        state, call.arguments[i], call.function->getParamDecl(i)->getType()),
+                    targets_for(call.arguments[i], call.function->getParamDecl(i)->getType()),
                     summary.invalidates_parameters[i] || consuming_argument(call, summary, i));
         }
     }
@@ -2906,6 +3028,7 @@ class FunctionAnalysis {
             }
         } else if (const auto* end = std::get_if<LifetimeEnd>(&event)) {
             const auto* variable = end->variable;
+            if (bounds_) state.ranges.erase(variable);
             if (alias_recipe_ != nullptr) state.alias_views.erase(variable);
             if (! variable->getType()->isReferenceType() &&
                 ! variable->getType()->isPointerType() && ! borrows_from_caller(*variable))
@@ -2984,6 +3107,9 @@ class FunctionAnalysis {
                 (native_borrow(type) || is_rstd_coroutine_task(type)))
                 bind_capture(state, *binding);
         } else if (const auto* use = std::get_if<Access>(&event)) {
+            if (bounds_ && use->writes)
+                if (const auto* var = llvm::dyn_cast_or_null<clang::VarDecl>(use->storage.root))
+                    state.ranges.erase(var);
             if (! reporting_) return;
             auto places = check_pointers_ && use->expression != nullptr
                               ? state.pointers.storage(function_, use->expression)
@@ -3144,7 +3270,11 @@ public:
           escape_recipe_(escape_recipe),
           diagnose_(diagnose) {}
 
-    auto run(bool creates_borrow, bool uses_owner, const clang::CFG* cfg = nullptr) -> void {
+    auto run(bool                creates_borrow,
+             bool                uses_owner,
+             const clang::CFG*   cfg    = nullptr,
+             const BorrowBounds* bounds = nullptr) -> void {
+        bounds_ = bounds;
         if (function_.getBody() == nullptr) return;
         const auto extracting = alias_recipe_ != nullptr || escape_recipe_ != nullptr;
         if (! extracting) destructors_ = destructor_reads(function_);
@@ -3161,8 +3291,8 @@ public:
         check_escapes_ =
             extracting ? escape_recipe_ != nullptr
                        : declared_lifetimes || has_escape_operations(function_, &effect_index_);
-        returns_loan_       = loan_permission(function_);
-        check_loans_        = ! destructors_.empty() || returns_loan_ != LoanPermission::Legacy;
+        returns_loan_ = loan_permission(function_);
+        check_loans_ = bounds_ || ! destructors_.empty() || returns_loan_ != LoanPermission::Legacy;
         const auto& summary = effects(function_);
         if (summary.stable_receiver) stable_.insert(&function_);
         if (summary.consumes_receiver) consumed_on_return_.insert(&function_);
@@ -3219,6 +3349,10 @@ public:
         std::vector<const clang::CFGBlock*>       worklist { &cfg->getEntry() };
         auto& entry = inputs[cfg->getEntry().getBlockID()].emplace();
         if (escape_recipe_ != nullptr || declared_lifetimes) entry.escapes.initialize(function_);
+        if (bounds_)
+            for (const auto* parameter : function_.parameters())
+                if (is_borrowed(parameter->getType().getNonReferenceType()))
+                    entry.ranges.emplace(parameter, ViewRange { .base = parameter });
         for (const auto* parameter : function_.parameters())
             if (borrows_from_caller(*parameter))
                 entry.borrows.push_back(
@@ -3264,8 +3398,13 @@ public:
                 const auto pointers_changed =
                     (check_pointers_ || check_escapes_) && input->pointers.merge(state.pointers);
                 const auto escapes_changed = check_escapes_ && input->escapes.merge(state.escapes);
-                if (borrows_changed || owners_changed || objects_changed || types_changed ||
-                    handles_changed || captures_changed || alias_views_changed ||
+                const auto ranges_changed =
+                    bounds_ && std::erase_if(input->ranges, [&](const auto& item) {
+                                   const auto it = state.ranges.find(item.first);
+                                   return it == state.ranges.end() || it->second != item.second;
+                               }) != 0;
+                if (ranges_changed || borrows_changed || owners_changed || objects_changed ||
+                    types_changed || handles_changed || captures_changed || alias_views_changed ||
                     pointers_changed || escapes_changed)
                     worklist.push_back(&successor);
             }
@@ -3521,8 +3660,10 @@ auto check_function_effects(const clang::FunctionDecl& function,
                             bool                       uses_owner,
                             const EffectIndex&         effects,
                             const clang::Sema&         sema,
+                            const BorrowBounds*        bounds,
                             SafetyDiagnostic           diagnose) -> void {
-    FunctionAnalysis(function, effects, &sema, diagnose).run(creates_borrow, uses_owner);
+    FunctionAnalysis(function, effects, &sema, diagnose)
+        .run(creates_borrow, uses_owner, nullptr, bounds);
 }
 
 } // namespace safety_plugin

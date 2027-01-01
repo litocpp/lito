@@ -53,6 +53,7 @@ enum class Operation : unsigned
     Launder,
     InactivePayload,
     BorrowConflict,
+    UnknownDisjointness,
     ParameterAlias,
     ExclusiveBorrowCopy,
     MovedBorrow,
@@ -95,9 +96,10 @@ class Checker : public clang::RecursiveASTVisitor<Checker> {
     std::unordered_set<const clang::CXXCtorInitializer*> initializers_;
     std::vector<const clang::CallExpr*>                  scope_markers_;
     struct FunctionCheck {
-        const clang::FunctionDecl* function;
-        bool                       creates_borrow;
-        bool                       uses_owner;
+        const clang::FunctionDecl*    function;
+        bool                          creates_borrow;
+        bool                          uses_owner;
+        std::unique_ptr<BorrowBounds> bounds;
     };
     std::vector<FunctionCheck> checks_;
 
@@ -198,17 +200,17 @@ class Checker : public clang::RecursiveASTVisitor<Checker> {
         }
         bool             creates_borrow = false;
         bool             uses_owner     = false;
+        IndexBounds      bounds(function);
         const Evaluation evaluation { .creates_borrow = &creates_borrow,
-                                      .uses_owner     = &uses_owner };
+                                      .uses_owner     = &uses_owner,
+                                      .bounds         = &bounds };
         if (auto* constructor = llvm::dyn_cast<clang::CXXConstructorDecl>(&function))
             for (const auto* initializer : constructor->inits())
                 if (! initializer->isInClassMemberInitializer())
                     statement(initializer->getInit(), evaluation);
-        IndexBounds bounds(function);
-        auto        body = evaluation;
-        body.bounds      = &bounds;
-        statement(function.getBody(), body);
-        checks_.push_back({ &function, creates_borrow, uses_owner });
+        statement(function.getBody(), evaluation);
+        checks_.push_back(
+            { &function, creates_borrow, uses_owner, std::move(bounds).take_borrow_bounds() });
     }
 
     auto check(const FunctionCheck& entry, const EffectIndex& index) -> void {
@@ -219,6 +221,7 @@ class Checker : public clang::RecursiveASTVisitor<Checker> {
             entry.uses_owner,
             index,
             compiler_.getSema(),
+            entry.bounds.get(),
             [&](SafetyProblem problem, auto location, auto related) {
                 auto&      diagnostics        = compiler_.getDiagnostics();
                 const auto report_with_origin = [&](Operation operation, llvm::StringRef message) {
@@ -262,6 +265,10 @@ class Checker : public clang::RecursiveASTVisitor<Checker> {
                 case SafetyProblem::InactivePayload:
                     report_with_origin(Operation::InactivePayload,
                                        "safety: access to a possibly inactive payload");
+                    break;
+                case SafetyProblem::UnknownDisjointness:
+                    report_with_origin(Operation::UnknownDisjointness,
+                                       "safety: borrowed ranges are not proven disjoint");
                     break;
                 case SafetyProblem::BorrowConflict:
                     report_with_origin(Operation::BorrowConflict,
@@ -473,6 +480,7 @@ class Checker : public clang::RecursiveASTVisitor<Checker> {
         if (call.isTypeDependent() || call.isValueDependent()) return;
         if (call.isUnevaluatedBuiltinCall(compiler_.getASTContext())) return;
         auto* callee = call.getDirectCallee();
+        if (evaluation.bounds && callee) evaluation.bounds->observe(call);
         if (callee != nullptr && is_scoped_noalias_marker(*callee) &&
             ! llvm::is_contained(scope_markers_, &call))
             scope_markers_.push_back(&call);

@@ -15,7 +15,8 @@ inline constexpr char function_tag[] = "__lito_safety_check.";
 
 inline auto is_function_tag(llvm::StringRef name) -> bool {
     if (! name.consume_front(function_tag)) return false;
-    return name == "unsafe" || name == shared_loan_annotation ||
+    return name == "safety::borrow_range" || name == "safety::borrow_split" ||
+           name == "safety::borrow_part" || name == "unsafe" || name == shared_loan_annotation ||
            name == exclusive_loan_annotation || name == lifetimes_annotation ||
            name == consumes_annotation || name == preserves_owner_annotation ||
            name == not_invalidating_annotation;

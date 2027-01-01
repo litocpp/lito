@@ -55,6 +55,15 @@ enum class SequenceCall
     Pop
 };
 
+enum class RangeCall
+{
+    None,
+    Subrange,
+    Split,
+    Part,
+    Disjoint
+};
+
 struct FunctionOperation {
     LifetimeCall    lifetime {};
     ByteOperands    bytes {};
@@ -63,6 +72,8 @@ struct FunctionOperation {
     SequenceCall    sequence {};
     unsigned        argument {};
     llvm::StringRef error {};
+    RangeCall       range {};
+    unsigned        second {};
     auto            operator==(const FunctionOperation&) const -> bool = default;
 };
 

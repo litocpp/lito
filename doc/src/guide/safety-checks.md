@@ -261,6 +261,45 @@ Use `[[safety::borrow(exclusive)]]` for a view that needs exclusive access to a 
 source. An exclusive borrow prevents overlapping reads and writes through other paths.
 Move the view to transfer its permission. Copying it is diagnosed.
 
+## Require disjoint views
+
+Mark a direct call that requires two non-overlapping views with
+`[[clang::annotate("safety::disjoint", i, j)]]`. The indices refer to two distinct
+explicit parameters, starting at zero. Describe how each view is derived on the
+declaration visible to the caller.
+
+```cpp
+struct [[safety::borrowed]] Span {
+    [[safety::borrow_range, clang::annotate("safety::borrow_transfer", -1, "", "")]]
+    Span sub(unsigned start, unsigned count) const;
+};
+
+[[clang::annotate("safety::disjoint", 0, 1)]]
+void process(Span, Span);
+
+void example(Span s, unsigned end, unsigned start) {
+    if (end > start) return;
+    process(s.sub(0, end), s.sub(start, 4));
+}
+```
+
+| Attribute | Promise made by the implementation |
+| --- | --- |
+| `[[safety::borrow_range]]` | The result covers the half-open interval starting at the given offset and extending for the given count within the source. Use the same element units throughout. |
+| `[[safety::borrow_split]]` | Splitting at a position returns a pair of disjoint views of the source. |
+| `[[safety::borrow_part]]` | A method such as `get<I>()` selects component 0 or 1 of that pair without changing it. |
+
+Use a receiver or the first explicit parameter as the source of a range or split.
+Keep the lifetime and borrow transfer annotations on these operations. Bind a split
+result once and take both parts from it. Two separate splits have distinct identities.
+
+The checker accepts adjacent intervals and empty views. It uses integer bounds and
+simple comparisons between unchanged by-value integer parameters. A count wrapper
+such as `usize` can also supply both the length of a prefix and the starting offset
+of the next view when the same parameter is only copied by value. An unknown
+relationship, including two unrelated view parameters, produces a diagnostic.
+These checks grant no additional access permissions or optimizer alias guarantees.
+
 ## Describe effects at API boundaries
 
 Put contracts on the first declaration visible to callers. Export that declaration from a

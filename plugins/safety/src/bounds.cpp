@@ -3,6 +3,8 @@ module safety;
 import std;
 import lito.plugin;
 import :bounds;
+import :operations;
+import :place;
 
 namespace safety_plugin
 {
@@ -91,6 +93,15 @@ auto exits(const clang::Stmt* statement) -> bool {
     return false;
 }
 
+auto copied_count(const clang::Stmt* node) -> const clang::Expr* {
+    const auto* ctor = llvm::dyn_cast<clang::CXXConstructExpr>(node);
+    if (! ctor || ctor->getNumArgs() != 1 || ! ctor->getConstructor()->isCopyConstructor() ||
+        ! ctor->getConstructor()->isTrivial())
+        return nullptr;
+    const auto* source = ctor->getArg(0)->IgnoreParenImpCasts();
+    return variable(source) && source->getType()->isRecordType() ? source : nullptr;
+}
+
 struct Locals {
     const clang::FunctionDecl&                function;
     std::unordered_set<const clang::VarDecl*> unstable_;
@@ -105,6 +116,15 @@ struct Locals {
     }
 
     auto scan(const clang::Stmt*) -> bool;
+    auto symbol(const clang::Expr& expression) const -> const clang::VarDecl* {
+        const auto* var = variable(expression.IgnoreParenImpCasts());
+        if (! var || ! llvm::isa<clang::ParmVarDecl>(var) || var->getDeclContext() != &function ||
+            var->getType().isVolatileQualified() || unstable_.contains(var) ||
+            ! function.getASTContext().hasSameUnqualifiedType(var->getType(), expression.getType()))
+            return nullptr;
+        return var;
+    }
+
     auto stable(const clang::VarDecl& var) const -> bool {
         return var.getDeclContext() == &function && var.hasLocalStorage() &&
                var.getType()->isIntegerType() && ! var.getType().isVolatileQualified() &&
@@ -123,9 +143,12 @@ auto Locals::scan(const clang::Stmt* node) -> bool {
     if (auto* cast = llvm::dyn_cast<clang::ImplicitCastExpr>(node);
         cast && cast->getCastKind() == clang::CK_LValueToRValue && variable(cast->getSubExpr()))
         return false;
+    if (copied_count(node)) return false;
     if (auto* ref = llvm::dyn_cast<clang::DeclRefExpr>(node)) {
         if (auto* var = llvm::dyn_cast<clang::VarDecl>(ref->getDecl());
-            var && var->hasLocalStorage() && var->getType()->isIntegerType())
+            var && var->hasLocalStorage() &&
+            (var->getType()->isIntegerType() ||
+             (llvm::isa<clang::ParmVarDecl>(var) && var->getType()->isRecordType())))
             unstable_.insert(var);
         return false;
     }
@@ -202,6 +225,36 @@ public:
     explicit Ranges(const clang::ASTContext& context): context_(context) {}
     explicit Ranges(const Locals& locals)
         : context_(locals.function.getASTContext()), locals_(&locals) {}
+
+    auto count(const clang::Expr& expression) -> CountBounds {
+        budget_ = max_nodes;
+        if (expression.getType()->isIntegerType()) {
+            auto value = infer(expression);
+            if (! value || value->low < 0 || value->low > value->high) return {};
+            return { static_cast<std::uint64_t>(value->low),
+                     static_cast<std::uint64_t>(value->high),
+                     locals_->symbol(expression) };
+        }
+
+        const auto* value = expression.IgnoreParenImpCasts();
+        if (auto* cast = llvm::dyn_cast<clang::CXXFunctionalCastExpr>(value))
+            value = cast->getSubExpr()->IgnoreParenImpCasts();
+        if (const auto* source = copied_count(value)) value = source;
+        if (const auto* var = variable(value)) {
+            if (! var->isConstexpr()) return { .symbol = locals_->symbol(*value) };
+        } else if (auto* ctor = llvm::dyn_cast<clang::CXXConstructExpr>(value)) {
+            if (ctor->getNumArgs() == 0) {
+                if (! ctor->getConstructor()->isDefaulted()) return {};
+            } else if (ctor->getNumArgs() != 1 || ! fixed_integer(*ctor->getArg(0), budget_))
+                return {};
+        } else if (auto* call = llvm::dyn_cast<clang::CallExpr>(value)) {
+            if (! call->getDirectCallee() || ! call->getDirectCallee()->isConsteval()) return {};
+        } else if (! llvm::isa<clang::ConstantExpr>(value)) {
+            return {};
+        }
+        if (auto size = constant_size(locals_->function, &expression)) return { *size, *size };
+        return {};
+    }
 
     auto fits(const clang::Expr& index, std::uint64_t extent) -> bool {
         budget_          = max_nodes;
@@ -448,7 +501,7 @@ auto IndexBounds::traverse(clang::Stmt* node, llvm::function_ref<void(clang::Stm
     return true;
 }
 
-auto IndexBounds::prove(const clang::Expr& index, std::uint64_t extent) -> bool {
+auto IndexBounds::prepare() -> bool {
     if (! analysis_) analysis_ = std::make_unique<Analysis>(function_);
     auto& [locals, ranges] = *analysis_;
     if (locals.jumps_) return false;
@@ -458,7 +511,87 @@ auto IndexBounds::prove(const clang::Expr& index, std::uint64_t extent) -> bool 
             if (! locals.case_entries_.contains(guard.region))
                 ranges->assume(*guard.condition, guard.truth, guard.counter);
     }
-    return ranges->fits(index, extent);
+    return true;
+}
+
+auto IndexBounds::prove(const clang::Expr& index, std::uint64_t extent) -> bool {
+    return prepare() && analysis_->ranges->fits(index, extent);
+}
+
+auto IndexBounds::observe(const clang::CallExpr& site) -> void {
+    const auto op = operation_for(site.getDirectCallee());
+    if (op.range != RangeCall::Subrange && op.range != RangeCall::Disjoint) return;
+    requires_disjoint_ |= op.range == RangeCall::Disjoint;
+    sites_.push_back({ &site, { guards_.begin(), guards_.end() } });
+}
+
+auto IndexBounds::take_borrow_bounds() && -> std::unique_ptr<BorrowBounds> {
+    if (! requires_disjoint_) return {};
+    auto facts = std::make_unique<BorrowBounds>();
+    for (const auto& site : sites_) {
+        guards_.assign(site.guards.begin(), site.guards.end());
+        if (analysis_) analysis_->ranges.reset();
+        collect(*site.site, *facts);
+    }
+    return facts;
+}
+
+auto IndexBounds::collect(const clang::CallExpr& site, BorrowBounds& facts) -> void {
+    const auto op = operation_for(site.getDirectCallee());
+    if (! prepare()) return;
+    const auto& locals = analysis_->locals;
+    if (op.range == RangeCall::Disjoint) {
+        for (const auto& guard : guards_) {
+            if (locals.case_entries_.contains(guard.region)) continue;
+            const auto* op = llvm::dyn_cast<clang::BinaryOperator>(guard.condition->IgnoreParens());
+            if (! op || ! op->isRelationalOp()) continue;
+            const auto* a = locals.symbol(*op->getLHS());
+            const auto* b = locals.symbol(*op->getRHS());
+            if (! a || ! b) continue;
+            if ((op->getOpcode() == clang::BO_GT || op->getOpcode() == clang::BO_GE) == guard.truth)
+                std::swap(a, b);
+            facts.ordered[&site].emplace_back(a, b);
+        }
+        return;
+    }
+    const auto call = call_from(site);
+    if (call.arguments.size() < op.argument + 2) return;
+    facts.spans[&site] = { analysis_->ranges->count(*call.arguments[op.argument]),
+                           analysis_->ranges->count(*call.arguments[op.argument + 1]) };
+}
+
+auto BorrowBounds::project(BorrowInterval& interval, const clang::Expr* site) const -> bool {
+    auto it = spans.find(site);
+    if (it == spans.end()) return false;
+    const auto& [offset, count] = it->second;
+    using Limit                 = std::optional<std::uint64_t>;
+    auto add                    = [](Limit base, Limit delta) -> Limit {
+        if (! base || ! delta || *delta > ~std::uint64_t {} - *base) return {};
+        return *base + *delta;
+    };
+    auto start = add(interval.min_start, offset.low);
+    if (! start) return false;
+    interval.start_symbol = interval.max_start == 0 ? offset.symbol : nullptr;
+    interval.min_start    = *start;
+    interval.max_start    = add(interval.max_start, offset.high);
+    interval.end_symbol   = interval.max_start == 0 ? count.symbol : nullptr;
+    interval.empty |= count.high == 0;
+    // A subrange stays inside its parent even when its own upper bound is unknown.
+    if (auto end = add(interval.max_start, count.high);
+        end && (! interval.max_end || *end < *interval.max_end))
+        interval.max_end = *end;
+    return true;
+}
+
+auto BorrowBounds::precedes(const BorrowInterval& left,
+                            const BorrowInterval& right,
+                            const clang::Expr*    site) const -> bool {
+    if (left.max_end && *left.max_end <= right.min_start) return true;
+    if (! left.end_symbol || ! right.start_symbol) return false;
+    if (left.end_symbol == right.start_symbol) return true;
+    auto it = ordered.find(site);
+    return it != ordered.end() &&
+           llvm::is_contained(it->second, std::pair { left.end_symbol, right.start_symbol });
 }
 
 auto bounded_subscript(const clang::ASTContext&         context,

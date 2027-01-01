@@ -9,6 +9,7 @@ sources = [
   "src/main.cpp",
   "src/support/safety.cppm",
   "src/safety/borrow_projections.cpp",
+  "src/safety/borrow_ranges.cpp",
   "src/safety/coroutine_frame.cpp",
   "src/safety/destructor_borrows.cpp",
   "src/safety/function_effects.cpp",

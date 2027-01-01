@@ -14,6 +14,8 @@ inline constexpr char consumes_annotation[]        = "safety::consumes";
 inline constexpr char preserves_owner_annotation[] = "safety::preserves_owner";
 inline constexpr char retains_annotation[]         = "safety::retains";
 
+class BorrowBounds;
+
 enum class SafetyProblem
 {
     InvalidatedBorrow,
@@ -35,6 +37,7 @@ enum class SafetyProblem
     Launder,
     InactivePayload,
     BorrowConflict,
+    UnknownDisjointness,
     ParameterAlias,
     PossibleParameterAlias,
     ExclusiveBorrowCopy,
@@ -64,6 +67,7 @@ auto check_function_effects(const clang::FunctionDecl& function,
                             bool                       uses_owner,
                             const EffectIndex&         effects,
                             const clang::Sema&         sema,
+                            const BorrowBounds*        bounds,
                             SafetyDiagnostic           diagnose) -> void;
 
 } // namespace safety_plugin

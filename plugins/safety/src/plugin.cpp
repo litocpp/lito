@@ -71,6 +71,9 @@ private:
 enum class Marker
 {
     Borrowed,
+    Range,
+    Split,
+    Part,
     NotInvalidating,
     Owner,
     Consumes,
@@ -232,6 +235,9 @@ template<Marker Kind>
 class MarkerAttribute final : public clang::ParsedAttrInfo {
     static constexpr auto name = [] {
         if constexpr (Kind == Marker::Borrowed) return borrowed_annotation;
+        if constexpr (Kind == Marker::Range) return "safety::borrow_range";
+        if constexpr (Kind == Marker::Split) return "safety::borrow_split";
+        if constexpr (Kind == Marker::Part) return "safety::borrow_part";
         if constexpr (Kind == Marker::NotInvalidating) return not_invalidating_annotation;
         if constexpr (Kind == Marker::Owner) return owner_annotation;
         if constexpr (Kind == Marker::Consumes) return consumes_annotation;
@@ -248,7 +254,11 @@ public:
     auto diagAppertainsToDecl(clang::Sema&             sema,
                               const clang::ParsedAttr& attribute,
                               const clang::Decl*       declaration) const -> bool override {
-        if constexpr (Kind == Marker::Retains) {
+        if constexpr (Kind == Marker::Range || Kind == Marker::Split || Kind == Marker::Part) {
+            if (llvm::isa<clang::FunctionDecl>(declaration)) return true;
+            attribute_diagnostic(
+                sema, attribute.getLoc(), std::format("'{}' applies to functions", name));
+        } else if constexpr (Kind == Marker::Retains) {
             if (llvm::isa<clang::ParmVarDecl>(declaration)) return true;
             attribute_diagnostic(
                 sema, attribute.getLoc(), "'safety::retains' applies to parameters");
@@ -365,6 +375,15 @@ public:
 
 } // namespace safety_plugin
 
+static clang::ParsedAttrInfoRegistry::Add<
+    safety_plugin::MarkerAttribute<safety_plugin::Marker::Range>>
+    range_attribute("safety::borrow_range", "projects a borrowed subrange");
+static clang::ParsedAttrInfoRegistry::Add<
+    safety_plugin::MarkerAttribute<safety_plugin::Marker::Split>>
+    split_attribute("safety::borrow_split", "returns two disjoint borrowed views");
+static clang::ParsedAttrInfoRegistry::Add<
+    safety_plugin::MarkerAttribute<safety_plugin::Marker::Part>>
+    part_attribute("safety::borrow_part", "selects a split result by template index");
 static clang::ParsedAttrInfoRegistry::Add<safety_plugin::UnsafeAttribute>
     unsafe_attribute("unsafe", "marks unsafe functions and compound statements");
 static clang::ParsedAttrInfoRegistry::Add<
