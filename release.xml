@@ -1,3 +1,19 @@
+<release version="0.8.24" date="2027-01-02">
+  <description>
+    <ul>
+      <li>Enable experimental module reuse with non-cascading-bmi = true in the global [build-cache] config. Lito can skip recompilation when directly imported BMI files remain byte-for-byte unchanged.</li>
+      <li>Resolve and lock transitive npm dependencies at exact versions. Declare matching peer dependencies directly in [npm-dependencies] and inspect the graph with lito tree.</li>
+      <li>Pass @NPM_PNP@ to build tools through lito.run to locate the action's .pnp.data.json manifest.</li>
+      <li>Apply pkg-config compiler flags to individual files through [source-options]. Lito warns about unsupported flags and omits them from compilation.</li>
+      <li>Keep host tools independent of the target's pkg-config executable, search paths and sysroot when cross-compiling.</li>
+      <li>Install WebView2 headers and the static loader with the Windows x64 cross SDK on Linux.</li>
+      <li>Use licompto for zstd compression and decompression of package archives and shared compile cache entries.</li>
+      <li>Prove array bounds across branches and loops in the safety plugin. Track borrows through structured bindings, iterator conversions and parameter packs.</li>
+      <li>Use safety::disjoint to require non-overlapping views. The safety plugin now checks bit_cast and object lifetimes and requires unsafe blocks for raw memory operations such as memcpy and memset.</li>
+      <li>Show stdout and stderr once when a build tool or documentation command fails.</li>
+    </ul>
+  </description>
+</release>
 <release version="0.8.23" date="2026-12-29">
   <description>
     <ul>

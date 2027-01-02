@@ -4,7 +4,7 @@ members = ["frontend", "core", "pack", "cpp", "tools", "toolchain", "driver", "c
 default-members = ["cli"]
 
 [workspace.package]
-version = "0.8.23"
+version = "0.8.24"
 license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
