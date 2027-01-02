@@ -6,6 +6,7 @@ export module lito.driver:build.generated.error;
 import rstd;
 import lito.core;
 import lito.system;
+import :process_diagnostics;
 
 using namespace rstd::prelude;
 using namespace lito::system;
@@ -64,11 +65,10 @@ struct Impl<fmt::Display, lito::BuildToolActionError> : ImplBase<lito::BuildTool
         }
         if (error.is_Execution()) {
             const auto& value = error.as_Execution();
-            return formatter.write_str(rstd::format("build-tool '{}' exited with {}\n{}",
-                                                    value.alias.as_str(),
-                                                    value.exit_code,
-                                                    value.standard_error.as_str())
-                                           .as_str());
+            return formatter.write_fmt(fmt::Arguments::make(
+                       "build-tool '{}' exited with {}", value.alias.as_str(), value.exit_code)) &&
+                   lito::write_process_diagnostics(
+                       formatter, value.standard_error.as_str(), value.standard_output.as_str());
         }
         if (error.is_Process()) {
             return formatter.write_str(

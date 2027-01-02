@@ -119,7 +119,9 @@ struct Impl<fmt::Display, lito::BuildScriptError> : ImplBase<lito::BuildScriptEr
             return as<fmt::Display>(error.as_HostTool().source).fmt(formatter);
         }
         if (error.is_BuildToolAction()) {
-            return as<fmt::Display>(error.as_BuildToolAction().source).fmt(formatter);
+            const auto& source = error.as_BuildToolAction().source;
+            if (source.is_Execution()) return formatter.write_str("generated action failed"_str);
+            return as<fmt::Display>(source).fmt(formatter);
         }
         if (error.is_Package()) {
             return formatter.write_str("build script package resolution failed"_str);

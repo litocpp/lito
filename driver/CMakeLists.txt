@@ -42,6 +42,7 @@ target_sources(
          TYPE
          CXX_MODULES
          FILES
+         src/process_diagnostics.cppm
          src/dependency/preparation.cppm
          src/build/action_graph/mod.cppm
          src/build/action_graph/native.cppm

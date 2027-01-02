@@ -8,6 +8,7 @@ import licrypto;
 import rstd.json;
 import lito.core;
 import :build.error;
+import :process_diagnostics;
 import lito.system;
 import lito.toolchain.common;
 
@@ -105,18 +106,8 @@ struct Impl<fmt::Display, lito::DocError> : ImplBase<lito::DocError> {
                                                            execution.exit_code,
                                                            execution.executable.as_path())))
                 return false;
-            auto write_output = [&](ref<str> stream, ref<str> output) {
-                output = output.trim_ascii();
-                if (output.is_empty()) return true;
-                auto length = rstd::cmp::min(output.len(), usize(16 * 1024));
-                while (! output.is_char_boundary(length)) --length;
-                if (! formatter.write_fmt(fmt::Arguments::make(
-                        "\n{}:\n{}", stream, output.get(usize {}, length).unwrap())))
-                    return false;
-                return length == output.len() || formatter.write_str("\n[output truncated]"_str);
-            };
-            return write_output("stderr"_str, execution.standard_error.as_str()) &&
-                   write_output("stdout"_str, execution.standard_output.as_str());
+            return lito::write_process_diagnostics(
+                formatter, execution.standard_error.as_str(), execution.standard_output.as_str());
         }
         if (error.is_Protocol()) {
             return formatter.write_fmt(

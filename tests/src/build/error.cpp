@@ -78,3 +78,26 @@ TEST(BuildErrorFactory, PreservesActionBranchesAndScriptWrapper) {
     EXPECT_TRUE(as<rstd::error::Error>(script).source().is_some());
     EXPECT_TRUE(as<rstd::error::Error>(action).source().is_some());
 }
+
+TEST(BuildErrorFactory, ReportsToolDiagnosticsOnceWithBothStreams) {
+    auto error = lito::BuildToolActionError::Execution(
+        "check"_Str, i32(2), "source.ts(1,2): error TS2322\n"_Str, "warning\n"_Str);
+    auto script = lito::BuildScriptError::BuildToolAction(rstd::move(error));
+    EXPECT_EQ(rstd::format("{}", script).as_str(), "generated action failed"_str);
+    auto cause = as<rstd::error::Error>(script).source();
+    ASSERT_TRUE(cause.is_some());
+    EXPECT_EQ(
+        rstd::format("{}", *cause).as_str(),
+        "build-tool 'check' exited with 2\nstderr:\nwarning\nstdout:\nsource.ts(1,2): error TS2322"_str);
+}
+
+TEST(BuildErrorFactory, ReportsStdoutOnlyAndOmitsBinaryOutput) {
+    auto error =
+        lito::BuildToolActionError::Execution("check"_Str, i32(2), "类型错误\n"_Str, "\n"_Str);
+    EXPECT_EQ(rstd::format("{}", error).as_str(),
+              "build-tool 'check' exited with 2\nstdout:\n类型错误"_str);
+    auto binary =
+        lito::BuildToolActionError::Execution("check"_Str, i32(2), "ABC\0DEF"_Str, String {});
+    EXPECT_EQ(rstd::format("{}", binary).as_str(),
+              "build-tool 'check' exited with 2\nstdout:\n[binary output omitted]"_str);
+}
