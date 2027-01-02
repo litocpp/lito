@@ -53,29 +53,38 @@ auto borrow_payloads(clang::QualType type) -> std::optional<BorrowPayloads> {
     return payloads;
 }
 
-auto may_carry_borrow(const clang::ASTContext& context, clang::QualType type, unsigned depth)
-    -> bool {
-    if (type.isNull() || type->isDependentType()) return false;
-    if (type->isPointerType() || type->isReferenceType() || is_borrowed(type)) return true;
-    if (depth == 0) return true;
-    if (const auto payloads = borrow_payloads(type)) {
-        return payloads->opaque || llvm::any_of(payloads->types, [&](auto payload) {
-                   return may_carry_borrow(context, payload, depth - 1);
-               });
+auto may_carry_borrow(const clang::ASTContext& context, clang::QualType type) -> bool {
+    // A recursive carrier can refer back to itself through its payload. Visit each
+    // type once so a deeply nested owned value never becomes a borrow by depth alone.
+    llvm::SmallVector<clang::QualType, 8> pending { type };
+    llvm::SmallVector<clang::QualType, 8> visited;
+    while (! pending.empty()) {
+        auto current = pending.pop_back_val();
+        if (current.isNull() || current->isDependentType()) continue;
+        if (current->isPointerType() || current->isReferenceType()) return true;
+        if (const auto* array = context.getAsArrayType(current)) {
+            pending.push_back(array->getElementType());
+            continue;
+        }
+        const auto* record = current->getAsCXXRecordDecl();
+        if (! record) continue;
+        auto canonical = current.getCanonicalType().getUnqualifiedType();
+        if (llvm::is_contained(visited, canonical)) continue;
+        visited.push_back(canonical);
+        if (is_borrowed(current)) return true;
+        if (const auto payloads = borrow_payloads(current)) {
+            if (payloads->opaque) return true;
+            pending.append(payloads->types.begin(), payloads->types.end());
+            continue;
+        }
+        record = record->getDefinition();
+        if (! record) continue;
+        if (record->isLambda()) return true;
+        if (! record->isAggregate()) continue;
+        for (const auto& base : record->bases()) pending.push_back(base.getType());
+        for (const auto* field : record->fields()) pending.push_back(field->getType());
     }
-    if (const auto* array = context.getAsArrayType(type))
-        return may_carry_borrow(context, array->getElementType(), depth - 1);
-    const auto* record = type->getAsCXXRecordDecl();
-    if (record == nullptr || (record = record->getDefinition()) == nullptr) return false;
-    if (record->isLambda()) return true;
-    if (! record->isAggregate()) return false;
-    return llvm::any_of(record->bases(),
-                        [&](const auto& base) {
-                            return may_carry_borrow(context, base.getType(), depth - 1);
-                        }) ||
-           llvm::any_of(record->fields(), [&](const auto* field) {
-               return may_carry_borrow(context, field->getType(), depth - 1);
-           });
+    return false;
 }
 
 auto element_access(const clang::FunctionDecl& function) -> ElementAccess {
@@ -529,8 +538,7 @@ auto declared_borrow_transfers(const clang::FunctionDecl& function) -> EscapeFac
     if (facts.empty() && pattern != nullptr && pattern != &function &&
         (pattern->getNumParams() == function.getNumParams() || pack.has_value()))
         for (const auto* declaration : pattern->redecls()) read(*declaration);
-    if (! facts.empty() &&
-        ! may_carry_borrow(function.getASTContext(), function.getReturnType(), 8))
+    if (! facts.empty() && ! may_carry_borrow(function.getASTContext(), function.getReturnType()))
         return {};
     return facts;
 }
@@ -539,7 +547,7 @@ auto borrow_transfers(const clang::FunctionDecl& function, const EffectIndex& in
     -> EscapeFacts {
     auto facts = declared_borrow_transfers(function);
     if (! facts.empty() || ! active_call({ &function }) ||
-        ! may_carry_borrow(function.getASTContext(), function.getReturnType(), 8))
+        ! may_carry_borrow(function.getASTContext(), function.getReturnType()))
         return facts;
     if (! index.escapes.empty()) {
         const auto summary = index.escapes.find(effect_symbol(function));
@@ -592,13 +600,13 @@ auto visit_borrow_initializers(const clang::ASTContext& ast,
 
 auto has_escape_operations(const clang::FunctionDecl& function, const EffectIndex* index) -> bool {
     const auto& context = function.getASTContext();
-    if (may_carry_borrow(context, function.getReturnType(), 8) ||
+    if (may_carry_borrow(context, function.getReturnType()) ||
         mentions_static_storage(function.getBody()) || may_have_external_storage(function))
         return true;
     if (mentions_escape_call(function.getBody(), index)) return true;
     if (index != nullptr) return false;
     return llvm::any_of(function.parameters(), [&](const auto* parameter) {
-        return may_carry_borrow(context, parameter->getType(), 8);
+        return may_carry_borrow(context, parameter->getType());
     });
 }
 
@@ -682,7 +690,7 @@ auto BorrowEscapes::initialize(const clang::FunctionDecl& function) -> void {
         auto       place     = destination;
         auto       remaining = 32u;
         const auto walk      = [&](auto&& self, clang::QualType shape, unsigned depth) -> void {
-            if (! may_carry_borrow(context, shape, depth)) return;
+            if (! may_carry_borrow(context, shape)) return;
             const auto* record = shape->getAsCXXRecordDecl();
             if (depth > 0 && remaining > 0 && record != nullptr && ! is_borrowed(shape) &&
                 ! record->isLambda() && record->getDefinition() != nullptr &&
@@ -792,7 +800,7 @@ auto BorrowEscapes::make_call(const Context& context, const Call& call) const ->
             }
         }
         const auto type = carried_type(expression, slot);
-        if (! may_carry_borrow(context.function.getASTContext(), type, 8)) continue;
+        if (! may_carry_borrow(context.function.getASTContext(), type)) continue;
         auto value = recipe_for(context.function, collect(context, expression, type));
         if (! value.direct.empty() || ! value.calls.empty() || value.unknown)
             result.carried.emplace(slot, std::move(value));
@@ -854,6 +862,11 @@ auto BorrowEscapes::collect(const Context&     context,
     const auto add_borrowed = [&] {
         if (! context.origins) return;
         for (const auto& place : context.origins(expression).places) {
+            // Materializing an owned RHS for assignment does not borrow the RHS itself.
+            if (place.temporary && value_type->isRecordType() &&
+                escape_value(place.temporary) == value &&
+                ! may_carry_borrow(context.function.getASTContext(), value_type))
+                continue;
             const auto* parameter = llvm::dyn_cast_or_null<clang::ParmVarDecl>(place.root);
             const auto  caller_storage =
                 parameter != nullptr &&
@@ -884,7 +897,7 @@ auto BorrowEscapes::collect(const Context&     context,
     if (llvm::isa<clang::CallExpr, clang::CXXConstructExpr>(value)) {
         const auto call = call_from(*value);
         if (active_call(call) &&
-            (may_carry_borrow(ast, value_type, 8) || ! lifetime_captures(*call.function).empty())) {
+            (may_carry_borrow(ast, value_type) || ! lifetime_captures(*call.function).empty())) {
             const auto declared = declared_borrow_transfers(*call.function);
             if (! declared.empty()) {
                 for (const auto& fact : declared) append(instantiate(context, call, fact));
@@ -1229,7 +1242,7 @@ auto BorrowEscapes::apply_call(const Context&     context,
             const auto* expression = argument_for(call, slot);
             const auto  type       = writable_carrier(call, slot);
             if (expression == nullptr || type.isNull() || type.isConstQualified() ||
-                ! may_carry_borrow(context.function.getASTContext(), type, 8))
+                ! may_carry_borrow(context.function.getASTContext(), type))
                 continue;
             auto places = argument_uses_pointer(call, slot)
                               ? context.pointers.pointer(context.function, expression)

@@ -397,6 +397,8 @@ may reallocate invalidates borrows of the buffer.
 Track borrows stored in elements separately with `"safety::borrow_carrier"` and the
 template argument indices of the payloads. An index naming a type parameter pack
 covers each type in the pack. With no indices the payloads are opaque.
+The checker follows aggregate fields, bases, arrays and declared payloads, visiting
+each type once. Deep nesting alone does not make an owned value carry a borrow.
 `"safety::borrow_append", i` starts tracking inputs at parameter i,
 `"safety::borrow_element"` reads an element and `"safety::borrow_clear"` clears stored
 dependencies. For returned values, `"safety::borrow_transfer", i, from, to` propagates

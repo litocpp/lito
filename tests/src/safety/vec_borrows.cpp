@@ -118,6 +118,30 @@ Refs forward_external(const int& source) {
     return values;
 }
 
+template<unsigned N, class T>
+struct Nested { Nested<N - 1, T> value; };
+template<class T>
+struct Nested<0, T> { T value; };
+
+void store_owned(alloc::vec::Vec<Nested<10, int>>& output) {
+    Nested<10, int> local { 7 };
+    output.push(rstd::move(local));
+}
+
+struct Owner {
+    alloc::vec::Vec<int> values;
+    Owner() = default;
+    Owner(const Owner& other) : values(other.values.clone()) {}
+    Owner(Owner&&) = default;
+    auto operator=(Owner&&) -> Owner& = default;
+    auto operator=(const Owner& other) -> Owner& {
+        if (this != &other) *this = Owner(other);
+        return *this;
+    }
+};
+
+void replace_owner(Owner& output) { output = {}; }
+
 int split_copies() {
     alloc::vec::Vec<int> values;
     values.push(3);
@@ -139,6 +163,12 @@ int scalar_elements() {
     ASSERT_TRUE(project(files));
     ASSERT_TRUE(passes());
     ASSERT_TRUE(append_probe(R"cpp(
+void store_local_pointer(alloc::vec::Vec<Nested<10, const int*>>& output) {
+    int local = 42;
+    Nested<10, const int*> value { &local };
+    output.push(rstd::move(value)); // expect: safety: storing a borrow in an output that may outlive its source
+}
+
 int split_expires_after_clear() {
     alloc::vec::Vec<int> values;
     values.push(1);

@@ -96,11 +96,10 @@ auto collect_reads(clang::QualType type, unsigned depth) -> Reads {
         return {};
     }
     const auto& ast = record->getASTContext();
-    if (! may_carry_borrow(ast, type, depth) &&
-        ! (record->hasUserDeclaredDestructor() &&
-           llvm::any_of(record->fields(), [&](const auto* field) {
-               return may_carry_borrow(ast, field->getType(), depth - 1);
-           })))
+    if (! may_carry_borrow(ast, type) && ! (record->hasUserDeclaredDestructor() &&
+                                            llvm::any_of(record->fields(), [&](const auto* field) {
+                                                return may_carry_borrow(ast, field->getType());
+                                            })))
         return {};
     Reads      result;
     const auto add = [&](clang::QualType part, Projection projection) {
